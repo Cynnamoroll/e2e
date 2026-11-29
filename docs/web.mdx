@@ -55,21 +55,23 @@ export default {
  ✓ target "web" command at http://localhost:3000/ ready 1.20s
 ```
 
-The command runs directly without a shell (`executable` is resolved from
-`PATH`, and `args` pass as-is). The child process only receives `PATH`,
-`HOME`, temp-directory variables, `inheritEnv`, and `env`.
+- **Reuse a local server or pick a free port.** On a fixed port,
+  `reuseExisting: true` lets you reuse a server, such as one started by an
+  [MCP session](/reference/mcp#running-tests-beside-a-session). CI ignores
+  `reuseExisting` and fails if the readiness URL already answers. To run
+  multiple checkouts, [let the runner pick the port](#let-the-runner-pick-the-port).
+- **Wait for readiness.** Set `app.readyUrl` beside `command` to probe a
+  health endpoint instead of `app.url`. For a slow server, increase
+  `command.startupTimeout`.
+- **Read startup or crash output.** Set `log` to save stdout and stderr
+  to a file relative to the project root. e2e quotes relevant lines on a
+  startup timeout or unexpected exit. The file itself isn't redacted.
+- **Pass environment variables.** Set `env` or return values from a function
+  that reads your [services](/services). `inheritEnv` copies host variables
+  that are set, by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins.
 
-| Option | Purpose |
-| --- | --- |
-| `reuseExisting: true` | Reuse a server that's already running (for example, one started by an [MCP session](/reference/mcp#running-tests-beside-a-session)). Ignored in CI, where an already-running server fails the run. |
-| `log` | Save the app's stdout and stderr to a project-relative file. If the server fails to start or crashes mid-run, e2e prints the relevant lines from this log (`env` and `inheritEnv` values of 4+ characters are redacted in the quote). The log file itself isn't redacted. |
-| `env` | Environment variables for the app, or a function that returns them from the config's [services](/services). |
-| `inheritEnv` | Host variables to pass through when set, by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins over them. |
-| `startupTimeout` | How long to wait for the app to respond. Default 60 seconds. |
-| `readyUrl` | Set beside `command` (not inside it) to probe a health endpoint instead of `app.url`. |
-
-See the [command reference](/reference/config#command) for all options and
-log truncation details.
+See the [command reference](/reference/config#command) for how commands run,
+which variables they inherit by default, timeout defaults, and log quoting.
 
 <Note>
 To start a database, an API mock, or another dependency before the app, add
