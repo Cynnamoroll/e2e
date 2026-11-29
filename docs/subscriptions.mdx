@@ -278,13 +278,13 @@ export default {
   <Tab title="Codex">
 Install the package and the Codex adapter, then sign in with `codex login`,
 or set `OPENAI_API_KEY` or `CODEX_API_KEY`. When Codex has no login,
-`codex()` signs it in with that key and Codex saves it as its login (in
-`CODEX_HOME/auth.json` with the default store) until you run `codex logout`.
-When `APP_SERVER_LOGS` is set, `codex()` skips API-key sign-in so the
-adapter log doesn't write credentials in plaintext (a saved login still
-works). Pass `env: { OPENAI_API_KEY: '' }` to hide a key from Codex when
-your app uses it, and start the first session on a fresh `CODEX_HOME`
-alone so Codex initializes its local state cleanly.
+`codex()` signs it in with that key, and Codex keeps it as its login until
+you run `codex logout`. The
+[environment reference](/reference/environment#model) has the exact rules.
+
+Pass `env: { OPENAI_API_KEY: '' }` to hide a key from Codex when your app
+uses it. On a fresh `CODEX_HOME`, run the first session alone so Codex
+sets up its local state cleanly.
 
 <CodeGroup>
 ```bash npm
@@ -324,18 +324,14 @@ export default {
 
 ### What the agent can use
 
-Because actions taken with a coding agent's own tools (shell, filesystem,
-web search) aren't recorded and can't replay safely, e2e restricts the agent
-strictly to step tools:
+The agent gets the step tools only. An action taken with its own tools
+(shell, filesystem, web search) isn't recorded and can't replay, so:
 
-- Sessions open in an empty temp directory with no filesystem or terminal
-  access.
-- Only step-tool permission requests are approved; all others are rejected.
-- If the agent invokes one of its own tools anyway, e2e immediately fails
-  the step and closes the session so later steps start clean.
-
-Both presets also disable the agent's own tools, user MCP servers, and
-shell/web access for these sessions.
+- Sessions open in an empty temp directory, with the agent's own tools,
+  user MCP servers, and shell and web access turned off.
+- e2e approves permission requests for step tools and rejects all others.
+- If the agent runs one of its own tools anyway, e2e fails the step and
+  closes the session, so later steps start clean.
 
 <Accordion title="Per-preset isolation details">
 - **Claude Code:** no built-in tools, no user/project/local settings, no
