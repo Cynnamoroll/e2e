@@ -283,12 +283,13 @@ you run `codex logout`. The default store saves it in `CODEX_HOME/auth.json`.
 See the [environment reference](/reference/environment#model) for key precedence
 and sign-in rules.
 
-If `APP_SERVER_LOGS` is set, use a saved login. `codex()` skips API-key sign-in
-because the adapter would log credentials in plaintext.
+If `APP_SERVER_LOGS` has a non-empty value, use a saved login. `codex()` skips
+API-key sign-in because the adapter would log credentials in plaintext.
 
-Pass `env: { OPENAI_API_KEY: '' }` to hide a key from Codex when your app
-uses it. On a fresh `CODEX_HOME`, run the first session alone so Codex
-sets up its local state cleanly.
+To keep both environment keys out of Codex, pass
+`env: { CODEX_API_KEY: '', OPENAI_API_KEY: '' }`. This leaves any saved login
+in place. On a fresh `CODEX_HOME`, run the first session alone so Codex sets up
+its local state cleanly.
 
 <CodeGroup>
 ```bash npm
