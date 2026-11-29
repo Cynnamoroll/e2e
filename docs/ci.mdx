@@ -73,15 +73,10 @@ them. GitHub Actions automatically withholds secrets from fork pull requests.
 
 CI mode turns on whenever the `CI` environment variable is set to anything
 other than empty, `0`, or `false`. To test CI behavior locally, run
-`CI=1 npx e2e run`:
+`CI=1 npx e2e run`.
 
-| Setting | Local | CI |
-| --- | --- | --- |
-| `retries` | `0` | `1` |
-| `workers` | half your cores | `1` |
-| `cache` when unset | `read-write` | `read-only` |
-| `.only` | allowed | fails the run |
-| `command.reuseExisting` | honored | ignored |
+See [CI defaults](/reference/config#ci) for retries, workers, caching,
+focused tests, and server reuse.
 
 To change the worker and retry defaults, use flags:
 
