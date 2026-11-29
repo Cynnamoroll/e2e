@@ -64,8 +64,11 @@ export default {
   health endpoint instead of `app.url`. For a slow server, increase
   `command.startupTimeout`.
 - **Read startup or crash output.** Set `log` to save stdout and stderr
-  to a file relative to the project root. e2e quotes relevant lines on a
-  startup timeout or unexpected exit. The file itself isn't redacted.
+  to a file relative to the project root. On a startup timeout or unexpected
+  exit, e2e quotes a limited excerpt of output appended since the command
+  started. Shared logs can include output from other processes. The quote
+  redacts `env` and `inheritEnv` values of at least four characters. The
+  file itself isn't redacted.
 - **Pass environment variables.** Set `env` or return values from a function
   that reads your [services](/services). `inheritEnv` copies host variables
   that are set, by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins.
