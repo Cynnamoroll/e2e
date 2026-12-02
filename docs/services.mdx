@@ -4,7 +4,7 @@ description: "Start the dependencies your app needs, like an email API, an OAuth
 ---
 
 A service starts a dependency your app needs, like an email API, an OAuth
-provider, or a database, and gives your app and tests access to it.
+provider, or a database.
 In `e2e run` and `e2e explore`, services stop after the app commands stop.
 Services also work in
 [`e2e mcp` and `openHost`](#services-in-e2e-mcp-and-openhost).
@@ -109,8 +109,10 @@ export default defineConfig({
 });
 ```
 
-In `e2e run` and `e2e explore`, services start in key order before any app
-commands and stop in reverse order after the app commands stop.
+Services start in the order of their keys in `services` and stop in reverse
+order. This also applies to `e2e mcp` and `openHost`. In `e2e run` and
+`e2e explore`, services start before any app commands and stop after the app
+commands stop.
 
 The `env` function is called one time per run, after services start and before
 any app commands start. For the other `env` rules, see
@@ -193,14 +195,16 @@ Yielded functions run with `this` set to `undefined`. If a method depends on
 you call a service function in a test, the arguments and return value can be
 any of the data types above, but they can't contain functions.
 
-## When a service fails
+## Timeouts and cancellation
 
 If a service needs more time, for example to pull a Docker image, set
 `startupTimeout` or `shutdownTimeout` on `defineService`. As with
 [`app.command`](/reference/config#command), both take milliseconds. See
 [services configuration](/reference/config#services) for defaults and an
-example, and [`ServiceStartContext`](/reference/config#service) for when
-the signal aborts, including startup cancellation with Ctrl+C.
+example. You can cancel startup with Ctrl+C. See
+[`ServiceStartContext`](/reference/config#service) for when the signal aborts.
+
+## When a service fails
 
 The [error reference](/reference/errors#runner-codes) lists the failure codes:
 
