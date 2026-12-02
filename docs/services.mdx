@@ -201,7 +201,9 @@ If a service needs more time, for example to pull a Docker image, set
 `startupTimeout` or `shutdownTimeout` on `defineService`. As with
 [`app.command`](/reference/config#command), both take milliseconds. See
 [services configuration](/reference/config#services) for defaults and an
-example. You can cancel startup with Ctrl+C. See
+example. Ctrl+C cancels startup in `e2e run`, `e2e explore`, and `e2e mcp`.
+For `openHost`, pass an `AbortController`'s `signal` as the `signal` option
+and abort the controller to cancel startup. See
 [`ServiceStartContext`](/reference/config#service) for when the signal aborts.
 
 ## When a service fails
