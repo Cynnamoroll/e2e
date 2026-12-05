@@ -11,10 +11,10 @@
  *   listed, with what is under it.
  * - A run of more than `FOLD_RUN` siblings of one role keeps its first
  *   `FOLD_HEAD` and its last `FOLD_TAIL`, and one line counts the rest. A
- *   member that holds the focus or a selection stays listed, since the
+ *   member that holds the focus or a selection survives the fold, since the
  *   whole screen is the only place focus shows (diffs leave it out): the
  *   stretches on either side of it fold on their own. A state on more than
- *   `MAX_MARKED` nodes marks nothing (the desktop engine can report every
+ *   `MAX_MARKED` visible nodes marks nothing (the desktop engine can report every
  *   cell of a focused outline focused), so it keeps nothing listed.
  * - A run of controls folds only past `FOLD_CONTROL_RUN`: each control is
  *   something to act on, and a keypad folded at twelve hides the keys.
@@ -51,7 +51,7 @@ const NODE_LINE = /^( *)#(\S+)(?: (\S+))?/;
 const STATES = /\[([^\]]*)\]$/;
 /** States that keep a node of a folded run listed: where typing goes, and what the app has chosen. */
 const MARKED_STATES: readonly string[] = ['focused', 'selected'];
-/** A marking state carried by more nodes than this picks out none of them. */
+/** A marking state carried by more visible nodes than this picks out none of them. */
 const MAX_MARKED = 3;
 
 interface ListedNode {
