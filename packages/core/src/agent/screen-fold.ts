@@ -122,10 +122,11 @@ function holdsMark(node: ListedNode, marks: ReadonlySet<string>): boolean {
   return node.marks.some((mark) => marks.has(mark)) || node.children.some((child) => !child.hidden && holdsMark(child, marks));
 }
 
-/** The marking states few enough nodes carry to pick them out. */
+/** The marking states few enough visible nodes carry to pick them out. */
 function markingStates(roots: readonly ListedNode[]): ReadonlySet<string> {
   const counts = new Map<string, number>();
   const count = (node: ListedNode): void => {
+    if (node.hidden) return;
     for (const mark of node.marks) counts.set(mark, (counts.get(mark) ?? 0) + 1);
     for (const child of node.children) count(child);
   };

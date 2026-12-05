@@ -54,6 +54,23 @@ describe('foldListing', () => {
     expect(folded).toContain('  … 12 more rows like these (24 lines folded)');
   });
 
+  it.each([
+    ['hidden siblings', [1, 2, 3].map((id) => `  #h${String(id)} row [selected hidden]`)],
+    ['descendants of a hidden node', ['  #h1 row [hidden]', '   #h2 cell [selected]', '   #h3 cell [selected]', '   #h4 cell [selected]']],
+  ])('keeps a visible selection when %s are selected', (_case, hidden) => {
+    const marked = rows(20).map((line) => line.replace('#r10 row "Row 10"', '#r10 row "Row 10" [selected]'));
+    const folded = foldListing(['#w1 window "Files"', ' #l1 list', ...marked, ...hidden].join('\n'));
+    expect(folded.text.split('\n')).toContain('  #r10 row "Row 10" [selected]');
+    expect(folded.text).toContain(`  … ${String(hidden.length)} hidden nodes (scrolled out or collapsed)`);
+    expect(folded.total).toBe(42 + hidden.length);
+  });
+
+  it.each([3, 4])('keeps selected rows only if at most three visible rows carry the mark (%i marked)', (count) => {
+    const marked = rows(20).map((line, index) => index >= 9 && index < 9 + count ? line.replace('\n', ' [selected]\n') : line);
+    const folded = foldListing(['#w1 window "Files"', ' #l1 list', ...marked].join('\n'));
+    expect(folded.text.match(/\[selected\]/g) ?? []).toHaveLength(count === 3 ? 3 : 0);
+  });
+
   it('keeps a run of controls, such as a keypad or a soft keyboard, whole up to 60, and folds a longer one', () => {
     const keypad = ['#w1 window "Calc"', ...keys(60)].join('\n');
     expect(foldListing(keypad)).toEqual({ text: keypad, shown: 61, total: 61, overLimit: false });

@@ -203,6 +203,9 @@ current path and revision. Takes no arguments.
 On a large screen, hidden nodes and long lists, such as table rows, fold
 into one line that counts them: `… 94 more rows like these`. Folded nodes
 keep their ids, [`locate`](#locate) finds them, and `run_code` reads them.
+Folding keeps focused or selected nodes in long lists when at most three
+visible nodes carry that state. Hidden nodes and their descendants do not
+count toward this limit.
 
 - A link's `href` is its path when it is on the app URL's origin, else
   origin and path.
