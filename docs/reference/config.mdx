@@ -1804,7 +1804,7 @@ secret, and `CI` switches the defaults below.
 
 | Setting | Order |
 | --- | --- |
-| Base URL | the target's `app.url`, otherwise `APP_URL_REQUIRED` at the first navigation. The runner reads no `APP_URL`; the scaffolded config reads it itself |
+| Base URL | The target's `app.url`. An operation that needs a base URL fails with `APP_URL_REQUIRED` if none is set. On a device, `app.open()` can [launch the pinned app](/reference/app#open) without a URL. The runner does not read `APP_URL`; the scaffolded config reads it itself. |
 | Built-in agent model | `agents.<name>.model`, then `MODEL_UNAVAILABLE` at `agent` acquisition |
 | Custom executor model | `agents.<name>.model`, or the model the executor brought; two different values is `INVALID_CONFIG` |
 | Model credential | the provider package's own variable or the key passed at construction, read by the provider on the first model call |
