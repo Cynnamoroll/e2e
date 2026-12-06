@@ -14,7 +14,7 @@ import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { classifyError, codedMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
 import type { Shard, TagMode } from '../collect/select.ts';
-import { listSelection, type ListedPair, type RunOptions, type RunOutcome } from '../run/runner.ts';
+import type { ListedPair, RunOptions, RunOutcome } from '../run/runner.ts';
 import { claimRunnerOutput } from './run-output.ts';
 import { writeTerminal } from '../run/process-output.ts';
 import { STEP_BOUNDS, TIMEOUT_BOUNDS } from '../explore/bounds.ts';
@@ -1049,6 +1049,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         if (options.reporter === 'json') output.leaveStdout();
         let pairs: readonly ListedPair[];
         try {
+          const { listSelection } = await import('../run/runner.ts');
           ({ pairs } = await listSelection(
             {
               files,

@@ -44,3 +44,18 @@ describe('the CLI without the ai package', () => {
     expect(help.stdout).toContain('init');
   });
 });
+
+it.each([['--version'], ['--help'], ['list', '--help']])('boots %j without the runner', async (...args) => {
+  const hook = [
+    "import { registerHooks } from 'node:module';",
+    'registerHooks({',
+    '  load(url, context, next) {',
+    "    if (url.endsWith('/dist/run/runner.js')) throw new Error('runner loaded during CLI startup');",
+    '    return next(url, context);',
+    '  },',
+    '});',
+  ].join('\n');
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(hook)}`, CLI, ...args]);
+  expect(stdout).not.toBe('');
+  expect(stderr).toBe('');
+});
