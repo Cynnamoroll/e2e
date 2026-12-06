@@ -18,10 +18,11 @@ export { type ExplorationOptions as ExploreOptions, type ExplorationResult as Ex
  * selection failures throw the same classified error `run` records, redacted
  * and without its raw cause, as `openHost` throws: a config that loads a key
  * and then fails may quote it. Each call imports the test files again, so a
- * later call sees an edit. With `changedSince` or `sinceLastRun`, the configured test filters
- * then judge the selection, which may call a model: a pair one left out is
- * `filtered`, with its `filter` and `reason`, and a selection they leave empty
- * resolves.
+ * later call sees an edit. With `changedSince`, configured test filters
+ * judge the selection and may call a model. `sinceLastRun` leaves out tests
+ * that passed against the current working tree, without calling configured
+ * filters. Pairs left out this way are `filtered`, with a `filter` and
+ * `reason`; a selection they leave empty resolves.
  */
 export function list(options: ListOptions = {}): Promise<ListResult> {
   return redactOpening(() => listSelection(options));
