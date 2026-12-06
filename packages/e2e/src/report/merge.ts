@@ -54,11 +54,18 @@ function selection({ rows }: ShardRows): 'owner' | 'other-shard' | 'filtered-out
 }
 
 function owner(candidates: readonly ShardRows[], key: string): ShardRows {
-  const states = candidates.map((candidate) => ({ candidate, state: selection(candidate) }));
-  if (states.every(({ state }) => state === 'filtered-out')) return candidates[0]!;
-  const owning = states.filter(({ state }) => state !== 'other-shard');
-  if (owning.length === 1 && owning[0]?.state === 'owner') return owning[0].candidate;
-  const detail = states.map(({ candidate, state }) => `shard ${candidate.input.shard.index}: ${state}`).join(', ');
+  let owning: ShardRows | undefined;
+  let filtered = 0;
+  let other = 0;
+  for (const candidate of candidates) {
+    const state = selection(candidate);
+    if (state === 'filtered-out') filtered += 1;
+    else if (state === 'other-shard') other += 1;
+    else owning = candidate;
+  }
+  if (filtered === candidates.length) return candidates[0]!;
+  if (owning !== undefined && other === candidates.length - 1) return owning;
+  const detail = candidates.map((candidate) => `shard ${candidate.input.shard.index}: ${selection(candidate)}`).join(', ');
   throw new Error(`incompatible shard selection for ${key}: expected one owning shard (${detail})`);
 }
 
