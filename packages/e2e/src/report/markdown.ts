@@ -392,14 +392,14 @@ function missIcon(group: RepeatGroup): string {
 function repeatsSection(entries: readonly Entry[], manyTargets: boolean): string[] {
   const groups = repeatGroups(entries, ({ result, final }) => ({
     key: `${result.testId}@${result.agent}@${result.targetId}`,
-    label: [
+    run: { repeat: result.repeat, status: result.status, code: final.final.error?.code ?? final.lastFailed?.error?.code },
+  }), ({ result }) =>
+    [
       code(result.file, MAX_PATH_CHARS),
       ...(manyTargets ? [`(${cell(result.targetId, MAX_ID_CHARS)})`] : []),
       ...(result.agent === 'default' ? [] : [`as ${cell(result.agent, MAX_ID_CHARS)}`]),
       testName({ ...result, repeat: 0 }),
-    ].join(' '),
-    run: { repeat: result.repeat, status: result.status, code: final.final.error?.code ?? final.lastFailed?.error?.code },
-  }));
+    ].join(' '));
   if (groups.length === 0) return [];
   // A test is listed when it missed a run: a flake first, then one the run cut short.
   const missed = groups.filter((group) => group.passed < group.runs.length).toSorted((a, b) => Number(b.unstable) - Number(a.unstable));

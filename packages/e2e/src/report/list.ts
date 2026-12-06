@@ -1192,7 +1192,7 @@ export class ListReporter {
    */
   private repeatRows(): string[] {
     const { pc } = this;
-    const groups = repeatGroups(this.runs, (entry) => entry);
+    const groups = repeatGroups(this.runs, (entry) => entry, (entry) => entry.label);
     if (groups.length === 0) return [];
     // A test is listed when it missed a run: a flake first, then one the run cut short.
     const missed = groups.filter((group) => group.passed < group.runs.length).toSorted((a, b) => Number(b.unstable) - Number(a.unstable));

@@ -29,16 +29,17 @@ const UNDECIDED = new Set(['interrupted', 'skipped']);
 
 /**
  * Groups runs by `key`, keeping only tests that ran more than once and did
- * not skip every run, in first-seen order.
+ * not skip every run, in first-seen order. Format only the kept groups' labels.
  */
 export function repeatGroups<T>(
   items: readonly T[],
-  describe: (item: T) => { readonly key: string; readonly label: string; readonly run: RepeatRun },
+  describe: (item: T) => { readonly key: string; readonly run: RepeatRun },
+  labelOf: (first: T) => string,
 ): RepeatGroup[] {
-  const groups = new Map<string, { label: string; runs: RepeatRun[] }>();
+  const groups = new Map<string, { first: T; runs: RepeatRun[] }>();
   for (const item of items) {
-    const { key, label, run } = describe(item);
-    const group = groups.get(key) ?? { label, runs: [] };
+    const { key, run } = describe(item);
+    const group = groups.get(key) ?? { first: item, runs: [] };
     group.runs.push(run);
     groups.set(key, group);
   }
@@ -47,7 +48,7 @@ export function repeatGroups<T>(
     .map((group) => {
       const runs = group.runs.toSorted((a, b) => a.repeat - b.repeat);
       return {
-        label: group.label,
+        label: labelOf(group.first),
         runs,
         passed: runs.filter((run) => run.status === 'passed').length,
         unstable: runs.some((run) => run.status !== 'passed' && !UNDECIDED.has(run.status)),

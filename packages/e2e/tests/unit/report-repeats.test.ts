@@ -7,9 +7,10 @@ const run = (key: string, repeat: number, status: string, code?: string) => ({ k
 
 describe('repeat tally', () => {
   it('groups the runs of each test in repeat order and leaves out a test that ran once or skipped every run', () => {
+    const labeled: string[] = [];
     const groups = repeatGroups(
       [
-        run('pays', 1, 'failed', 'ASSERTION_FAILED'),
+        { ...run('pays', 1, 'failed', 'ASSERTION_FAILED'), label: 'pays first seen' },
         run('pays', 0, 'passed'),
         run('pays', 2, 'flaky', 'STEP_TIMEOUT'),
         run('once', 0, 'failed', 'ACTION_FAILED'),
@@ -20,9 +21,14 @@ describe('repeat tally', () => {
         run('stable', 2, 'passed'),
       ],
       (entry) => entry,
+      (entry) => {
+        labeled.push(entry.label);
+        return entry.label;
+      },
     );
+    expect(labeled).toEqual(['pays first seen', 'stable']);
     expect(groups.map((group) => [group.label, group.passed, group.unstable, group.runs.map((entry) => entry.repeat)])).toEqual([
-      ['pays', 1, true, [0, 1, 2]],
+      ['pays first seen', 1, true, [0, 1, 2]],
       ['stable', 3, false, [0, 1, 2]],
     ]);
     expect(repeatSummary(groups)).toBe('1 of 2 tests passed all 3 runs');
@@ -33,6 +39,7 @@ describe('repeat tally', () => {
     const groups = repeatGroups(
       [run('cut', 0, 'passed'), run('cut', 1, 'interrupted', 'INTERRUPTED'), run('cut', 2, 'skipped'), run('flake', 0, 'passed'), run('flake', 1, 'failed', 'ASSERTION_FAILED')],
       (entry) => entry,
+      (entry) => entry.label,
     );
     expect(groups.map((group) => [group.label, group.passed, group.unstable])).toEqual([
       ['cut', 1, false],
