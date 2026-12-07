@@ -269,6 +269,27 @@ for (const title of ['alpha', 'beta', 'gamma', 'delta']) test(title, async () =>
   expect(existsSync(path.join(fixture.dir, 'merged'))).toBe(false);
 }, 60_000);
 
+it('rejects two shards that both own the same test', () => {
+  const fixture = project();
+  writeFileSync(path.join(fixture.dir, 'tests/shop.e2e.ts'), `
+import { test } from 'e2e';
+test('cart', async () => {});
+`);
+  expect(shard(fixture, 1).status).toBe(0);
+  expect(cli(fixture, ['run', '--shard', '1/2', '--output', 'shard-2', '--repeat-each', '2', '--trace', 'on']).status).toBe(0);
+  // Both runs intentionally selected the same slice. Give the second input a
+  // distinct shard index so the merge reaches ownership validation.
+  const second = report(fixture, 'shard-2');
+  const document = { schemaVersion: 'report-1', run: { ...second, shard: { index: 2, total: 2 } } };
+  assertValidReport(document);
+  writeFileSync(path.join(fixture.dir, 'shard-2/report.json'), JSON.stringify(document));
+
+  const merged = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'merged']);
+  expect(merged.status, merged.stderr).toBe(2);
+  expect(merged.stderr).toMatch(/incompatible shard selection .* expected one owning shard \(shard 1: owner, shard 2: owner\)/);
+  expect(existsSync(path.join(fixture.dir, 'merged'))).toBe(false);
+}, 60_000);
+
 it('rejects an input missing a field required by the published report schema', () => {
   const fixture = project();
   expect(shard(fixture, 1).status).toBe(0);
