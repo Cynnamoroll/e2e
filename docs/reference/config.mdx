@@ -1804,7 +1804,7 @@ secret, and `CI` switches the defaults below.
 
 | Setting | Order |
 | --- | --- |
-| Base URL | the target's `app.url`, or [`app.linkBase`](#linkbase) for `app.open(path)` on a device; otherwise `APP_URL_REQUIRED` where a URL is needed ([`app.open()`](/reference/app#open) on a device can launch the pinned app without one) |
+| Base URL | the target's `app.url`, required at config load for `web()` and `bidi()` (`INVALID_CONFIG` if missing); [`app.linkBase`](#linkbase) for `app.open(path)` on a device without `app.url`; [`app.open()`](/reference/app#open) can launch a pinned mobile, Electron, or desktop app without a URL |
 | Built-in agent model | `agents.<name>.model`, then `MODEL_UNAVAILABLE` at `agent` acquisition |
 | Custom executor model | `agents.<name>.model`, or the model the executor brought; two different values is `INVALID_CONFIG` |
 | Model credential | the provider package's own variable or the key passed at construction, read by the provider on the first model call |
