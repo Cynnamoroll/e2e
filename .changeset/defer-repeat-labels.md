@@ -2,4 +2,4 @@
 'e2e': patch
 ---
 
-Avoid formatting repeat labels for results that do not appear in the Markdown repeat summary. Report output is unchanged.
+Format one Markdown label per repeated test group included in the tally, instead of one per result. Report output is unchanged.
