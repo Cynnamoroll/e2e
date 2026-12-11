@@ -11,11 +11,13 @@ function wantsDoctorJson(args: readonly string[]): boolean {
 
 ignoreBrokenPipes([process.stdout, process.stderr]);
 
+const args = process.argv.slice(2);
+
 // Checked before the CLI module loads: that module and its dependencies are
 // what an old runtime would fail on, with a stack trace instead of a sentence.
 const unsupported = unsupportedRuntimeMessage();
 if (unsupported !== undefined) {
-  if (wantsDoctorJson(process.argv.slice(2))) {
+  if (wantsDoctorJson(args)) {
     const version = packageVersion(import.meta.url, '../../package.json', '0.0.0');
     const report: DoctorReport = { schemaVersion: 'doctor-1', version, ok: false, checks: [{ id: 'node', status: 'fail', message: unsupported }] };
     // Exits once the report is flushed: a host reading a pipe would otherwise get it cut short.
@@ -26,8 +28,17 @@ if (unsupported !== undefined) {
   process.exit(2);
 }
 
-const { main } = await import('./index.ts');
-await main(process.argv);
-const { exitAfterGrace, exitIfStopped } = await import('./run-output.ts');
-await exitIfStopped();
-exitAfterGrace();
+// Fast path: `--version` / `-v` alone prints the version with no session, telemetry, or command graph.
+if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) {
+  process.stdout.write(`${packageVersion(import.meta.url, '../../package.json', '0.0.0')}\n`);
+  process.exitCode = 0;
+} else {
+  const { main } = await import('./index.ts');
+  await main(process.argv);
+  const pureHelp = args.length === 0 || (args.length === 1 && (args[0] === '--help' || args[0] === '-h'));
+  if (!pureHelp) {
+    const { exitAfterGrace, exitIfStopped } = await import('./run-output.ts');
+    await exitIfStopped();
+    exitAfterGrace();
+  }
+}

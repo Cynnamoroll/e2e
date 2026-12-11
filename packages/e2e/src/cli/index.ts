@@ -9,45 +9,37 @@ import { existsSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { Argument, Command, CommanderError, Help, InvalidArgumentError, Option } from 'commander';
 import picocolors from 'picocolors';
-import { detectPackageManager, execCommand, runScriptCommand } from '../internal/package-manager.ts';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
-import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
-import { classifyError, codedMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
 import type { Shard, TagMode } from '../collect/select.ts';
 import type { ListedPair, RunOptions, RunOutcome } from '../run/runner.ts';
-import { claimRunnerOutput } from './run-output.ts';
-import { writeTerminal } from '../run/process-output.ts';
 import { STEP_BOUNDS, TIMEOUT_BOUNDS } from '../explore/bounds.ts';
 import { BUILTIN_REPORTERS, isBuiltinReporter } from '../report/builtin-id.ts';
-import { bounded, failureLine } from '../report/format.ts';
 import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { BuiltinReporter } from '../run-types.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '@e2e-dev/core/lib/internal/recording-modes';
-import { discoverConfig } from '../config/load.ts';
-import { isCiMode } from '@e2e-dev/core/lib/config/resolve';
-import { runsFromCheckout } from '../telemetry/checkout.ts';
-import { initCompletedEvent, runCompletedEvent, upgradeCompletedEvent, USAGE_ERROR_CODE } from '../telemetry/events.ts';
-import { Telemetry } from '../telemetry/telemetry.ts';
-import { CACHE_DIR_DESCRIPTION, registerCacheCommand } from './cache.ts';
+import type { Telemetry } from '../telemetry/telemetry.ts';
+import { CACHE_DIR_DESCRIPTION, registerCacheCommand } from './cache-command.ts';
 import { registerMergeReportsCommand } from './merge-reports-command.ts';
 import { docsLine, examples, helpSection, pc } from './help.ts';
 import { EXIT_CODES } from './exit-codes.ts';
 import type { DoctorReport } from './doctor.ts';
-import { ERROR_CODE_LIMIT, feedback, FEEDBACK_LIMITS, FEEDBACK_TYPES, type FeedbackReport } from './feedback.ts';
-import { guide, guideTopics } from './guide.ts';
-import { addInitOptions, checkInitFlags, type InitFlagValues } from './init/flags.ts';
+import type { FeedbackReport } from './feedback.ts';
+import { ERROR_CODE_LIMIT, FEEDBACK_LIMITS, FEEDBACK_TYPES } from './feedback-bounds.ts';
+import type { InitFlagValues } from './init/flags.ts';
 import { parseList, parseNames } from './parse-names.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import { PROVIDER_NAMES } from '../oauth/provider-ids.ts';
 import type { LoginFlags } from '../oauth/cli.ts';
-import { SignalLadder } from './signals.ts';
+import type { SignalLadder } from './signals.ts';
 import { compileTitlePattern } from './title-pattern.ts';
-import { isStepAction } from './step.ts';
-import { stepAddress } from '../run/step-socket.ts';
-import { UpdateCheck } from './update-check.ts';
-import { telemetry as telemetryCommand, TELEMETRY_ACTIONS, type TelemetryAction } from './telemetry.ts';
+import type { UpdateCheck } from './update-check.ts';
+import type { TelemetryAction } from './telemetry.ts';
 import { parseUpgradeTarget, type UpgradeTarget } from './upgrade-target.ts';
 import { wordmarkBanner } from './wordmark.ts';
+
+/** Longest delay `setTimeout` honors; duplicated here so CLI startup avoids importing `@e2e-dev/core/lib/internal/time`. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+const TELEMETRY_ACTIONS: readonly TelemetryAction[] = ['status', 'enable', 'disable'];
 
 /**
  * The decimal digits of a flag value as a number, else NaN. `Number` alone
@@ -147,11 +139,12 @@ const FILES_DESCRIPTION =
  * whole tail from the first such value, so option values stay with their
  * option. A dash-prefixed name that exists is a file, as it always was.
  */
-function rejectForwardedFlags(command: Command, files: readonly string[]): void {
+async function rejectForwardedFlags(command: Command, files: readonly string[]): Promise<void> {
   const cwd = process.cwd();
   const first = files.findIndex((value) => value.startsWith('-') && !existsSync(resolvePath(cwd, value)));
   if (first === -1) return;
   const tail = files.slice(first).join(' ');
+  const { detectPackageManager, execCommand, runScriptCommand } = await import('../internal/package-manager.ts');
   const manager = detectPackageManager(cwd);
   const forwarded = `${runScriptCommand(manager, 'test:e2e')} -- ${tail}`;
   const direct = execCommand(manager, `e2e ${command.name()} ${tail}`);
@@ -260,7 +253,7 @@ type ListReporter = (typeof LIST_REPORTERS)[number];
  * when there is one, or the test filter that left the pair out and why.
  * Titles, tags, and a filter's reason are bounded like every untrusted field.
  */
-function formatListedPair(pair: ListedPair): string {
+function formatListedPair(pair: ListedPair, bounded: (value: string) => string): string {
   const tags = pair.tags.map((tag) => ` #${bounded(tag)}`).join('');
   const line = `${pair.file} › ${pair.titlePath.map(bounded).join(' › ')} [${pair.target}]${tags}`;
   if (pair.filter !== undefined) return `${line} (left out by ${pair.filter}: ${bounded(pair.reason ?? '')})`;
@@ -319,14 +312,15 @@ async function runToOutcome(
   command: Command,
   start: (signals: SignalLadder) => Promise<RunOutcome>,
 ): Promise<void> {
+  const { SignalLadder } = await import('./signals.ts');
   const signals = new SignalLadder();
   const release = signals.arm();
   try {
     const outcome = await start(signals);
     process.exitCode = outcome.exitCode;
-    recordOutcome(telemetry, command, outcome);
+    await recordOutcome(telemetry, command, outcome);
   } catch (cause) {
-    reportFailure(telemetry, cause);
+    await reportFailure(telemetry, cause);
   } finally {
     release();
   }
@@ -336,7 +330,8 @@ async function runToOutcome(
  * Where `--watch` cannot work: CI, where a process that never exits on its
  * own hangs the job, and the json reporter, whose stdout is one document.
  */
-function rejectWatchIn(command: Command, reporters: readonly Reporter[] | undefined): void {
+async function rejectWatchIn(command: Command, reporters: readonly Reporter[] | undefined): Promise<void> {
+  const { isCiMode } = await import('@e2e-dev/core/lib/config/resolve');
   if (isCiMode(process.env)) {
     command.error('error: --watch is for a terminal: it never exits on its own, so it is refused in CI (CI is set)', { exitCode: 2 });
   }
@@ -353,7 +348,8 @@ function rejectWatchIn(command: Command, reporters: readonly Reporter[] | undefi
  * report among the steps. The runner
  * refuses the same for a json reporter the config sets.
  */
-function rejectStepIn(command: Command, options: { watch?: boolean; workers?: number; reporter?: readonly Reporter[] }): void {
+async function rejectStepIn(command: Command, options: { watch?: boolean; workers?: number; reporter?: readonly Reporter[] }): Promise<void> {
+  const { isCiMode } = await import('@e2e-dev/core/lib/config/resolve');
   const refuse = (why: string): never => command.error(`error: --step ${why}`, { exitCode: 2 });
   if (isCiMode(process.env)) refuse('waits at every step, so it is refused in CI (CI is set)');
   if (options.watch === true) refuse('cannot be combined with --watch: both read the keyboard');
@@ -377,6 +373,7 @@ async function driveStepped(command: Command, drive: () => Promise<number>): Pro
   try {
     process.exitCode = await drive();
   } catch (cause) {
+    const { codedMessage } = await import('@e2e-dev/core/lib/internal/errors');
     command.error(`error: ${codedMessage(cause)}`, { exitCode: 2 });
   }
 }
@@ -392,29 +389,38 @@ async function watchToOutcome(
   command: Command,
   start: (signals: SignalLadder, record: (outcome: RunOutcome) => RunOutcome) => Promise<number>,
 ): Promise<void> {
+  const [{ SignalLadder }, { runCompletedEvent }] = await Promise.all([
+    import('./signals.ts'),
+    import('../telemetry/events.ts'),
+  ]);
   const signals = new SignalLadder();
   const release = signals.arm();
   try {
     process.exitCode = await start(signals, (outcome) => {
-      recordOutcome(telemetry, command, outcome);
+      telemetry.record(runCompletedEvent(outcome.report, { command: commandPath(command), flags: usedFlags(command), config: outcome.config }));
       // A session that a signal's last rung or the terminal ends never reaches the flush: each run's event goes out as it happens.
       void telemetry.sendQueued();
       return outcome;
     });
   } catch (cause) {
-    reportFailure(telemetry, cause);
+    await reportFailure(telemetry, cause);
   } finally {
     release();
   }
 }
 
 /** Records a run for telemetry: the report's own numbers; every run has a report, even one that failed before its first test. */
-function recordOutcome(telemetry: Telemetry, command: Command, outcome: RunOutcome): void {
+async function recordOutcome(telemetry: Telemetry, command: Command, outcome: RunOutcome): Promise<void> {
+  const { runCompletedEvent } = await import('../telemetry/events.ts');
   telemetry.record(runCompletedEvent(outcome.report, { command: commandPath(command), flags: usedFlags(command), config: outcome.config }));
 }
 
 /** Prints a failure that stopped a command before it could run, sets the exit code, and names it in the session. */
-function reportFailure(telemetry: Telemetry, cause: unknown): void {
+async function reportFailure(telemetry: Telemetry, cause: unknown): Promise<void> {
+  const [{ classifyError, exitCodeForCategory }, { failureLine }] = await Promise.all([
+    import('@e2e-dev/core/lib/internal/errors'),
+    import('../report/format.ts'),
+  ]);
   const error = classifyError(cause);
   process.stderr.write(failureLine(error));
   process.exitCode = exitCodeForCategory(error.category);
@@ -432,13 +438,17 @@ async function initBeforeExplore(telemetry: Telemetry, command: Command): Promis
   if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return true;
   const cwd = process.cwd();
   try {
+    const { discoverConfig } = await import('../config/load.ts');
     if (discoverConfig(cwd).configPath !== undefined) return true;
   } catch {
     return true;
   }
   // The invocation as typed, goal and flags included, for the line that tells the user what to run next.
   const continueWith = ['e2e', ...(command.parent?.args ?? [command.name()])];
-  const { init } = await import('./init.ts');
+  const [{ init }, { initCompletedEvent }] = await Promise.all([
+    import('./init.ts'),
+    import('../telemetry/events.ts'),
+  ]);
   const { exitCode, ready, ...outcome } = await init(cwd, { interactive: true, continueWith });
   telemetry.record(initCompletedEvent(outcome));
   if (!ready) process.exitCode = exitCode;
@@ -450,8 +460,25 @@ function withSubcommands(command: Command): Command[] {
   return [command, ...command.commands.flatMap(withSubcommands)];
 }
 
+interface CliRuntime {
+  readonly telemetry: Telemetry;
+  readonly updateCheck: UpdateCheck;
+  readonly stopFollowingConfigs: () => void;
+}
+
+interface PreloadedHelpers {
+  readonly addInitOptions?: (command: Command) => Command;
+  readonly checkInitFlags?: (options: InitFlagValues, command: Command) => ReturnType<typeof import('./init/flags.ts').checkInitFlags>;
+  readonly guideTopics?: (options: { readonly version: string }) => readonly string[];
+}
+
 /** Builds the commander program. */
-function createProgram(version: string, telemetry: Telemetry, updateCheck: UpdateCheck): Command {
+function createProgram(
+  version: string,
+  getRuntime: () => Promise<CliRuntime>,
+  recordSubcommand: (name: string) => void,
+  preloaded: PreloadedHelpers,
+): Command {
   const program = new Command('e2e');
   // The help option, the error hint, and the help styles are copied into each
   // subcommand as it is created, so they are set before any `.command()`.
@@ -512,7 +539,8 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
   // summary are a newcomer's first sight of the CLI and should not open with a
   // disclaimer, and `telemetry` itself, where someone who read the notice goes
   // to act on it.
-  program.hook('preAction', (_program, actionCommand) => {
+  program.hook('preAction', async (_program, actionCommand) => {
+    const { telemetry, updateCheck } = await getRuntime();
     const command = commandPath(actionCommand);
     if (command !== 'init' && command !== 'telemetry') telemetry.notice();
     telemetry.session(command, usedFlags(actionCommand));
@@ -527,7 +555,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     )
     .argument('[directory]', 'project directory, created when missing (default: the current directory)')
     .option('-y, --yes', 'skip the prompts; each answer not given as a flag takes its default: web, vercel, every skill and MCP location, no installation');
-  addInitOptions(initCommand)
+  (preloaded.addInitOptions ? preloaded.addInitOptions(initCommand) : initCommand)
     .addHelpText(
       'after',
       [
@@ -546,8 +574,13 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       ].join('\n'),
     )
     .action(async (directory: string | undefined, options: InitFlagValues, command: Command) => {
+      const checkInitFlags = preloaded.checkInitFlags ?? (await import('./init/flags.ts')).checkInitFlags;
       const flags = checkInitFlags(options, command);
-      const { init } = await import('./init.ts');
+      const [{ telemetry }, { init }, { initCompletedEvent }] = await Promise.all([
+        getRuntime(),
+        import('./init.ts'),
+        import('../telemetry/events.ts'),
+      ]);
       const { exitCode, ...outcome } = await init(resolvePath(process.cwd(), directory ?? '.'), {
         ...flags,
         ...(directory === undefined ? {} : { directory }),
@@ -611,9 +644,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .argument('[topic]', 'one topic of the guide; the overview when omitted')
     // Read when help prints: the topics are those of the guide this project gets, which may be an installed copy's.
     .addHelpText('after', () =>
-      ['', `Topics: ${guideTopics({ version }).join(', ')}`, '', examples(['e2e guide', 'e2e guide writing-tests']), '', docsLine('/reference/cli#e2e-guide')].join('\n'),
+      ['', `Topics: ${(preloaded.guideTopics?.({ version }) ?? []).join(', ')}`, '', examples(['e2e guide', 'e2e guide writing-tests']), '', docsLine('/reference/cli#e2e-guide')].join('\n'),
     )
-    .action((topic: string | undefined) => {
+    .action(async (topic: string | undefined) => {
+      const { guide } = await import('./guide.ts');
       process.exitCode = guide(topic, { version });
     });
 
@@ -647,7 +681,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       if (headless === true) {
         process.stderr.write('e2e mcp: --headless is deprecated and does nothing, sessions are headless by default. Remove it; it goes away no earlier than April 1, 2027.\n');
       }
-      const { mcp } = await import('../mcp-command.ts');
+      const [{ telemetry }, { mcp }] = await Promise.all([getRuntime(), import('../mcp-command.ts')]);
       process.exitCode = await mcp(version, options, telemetry);
     });
 
@@ -772,16 +806,19 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         },
         command: Command,
       ) => {
-        rejectForwardedFlags(command, files);
+        await rejectForwardedFlags(command, files);
         // `e2e run --step next`, `rest`, or `stop`: commander reads the word as a file.
-        const stepAction = options.step === true ? files.find(isStepAction) : undefined;
+        const stepAction = options.step === true ? files.find((await import('./step.ts')).isStepAction) : undefined;
         if (stepAction !== undefined) {
           const others = command.options.filter((option) => option.attributeName() !== 'step' && command.getOptionValueSource(option.attributeName()) === 'cli');
           if (files.length > 1 || others.length > 0) {
             command.error(`error: --step ${stepAction} takes no files or other flags: it drives the run e2e run --step started`, { exitCode: 2 });
           }
           await driveStepped(command, async () => {
-            const { sendStep } = await import('./step-control.ts');
+            const [{ sendStep }, { stepAddress }] = await Promise.all([
+              import('./step-control.ts'),
+              import('../run/step-socket.ts'),
+            ]);
             return sendStep(stepAddress(process.cwd()), stepAction);
           });
           return;
@@ -818,22 +855,29 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           trace: recordingOption(options.trace),
           video: recordingOption(options.video),
         };
-        if (options.watch === true) rejectWatchIn(command, options.reporter);
-        if (options.step === true) rejectStepIn(command, options);
+        if (options.watch === true) await rejectWatchIn(command, options.reporter);
+        if (options.step === true) await rejectStepIn(command, options);
         const serveLog = options.step === true ? options.stepServe : undefined;
         if (options.step === true && serveLog === undefined && !hasTerminal()) {
           await driveStepped(command, async () => {
-            const { startStepped } = await import('./step-control.ts');
+            const [{ startStepped }, { stepAddress }] = await Promise.all([
+              import('./step-control.ts'),
+              import('../run/step-socket.ts'),
+            ]);
             return startStepped(stepAddress(process.cwd()), process.argv.slice(2));
           });
           return;
         }
+        const [{ telemetry }, { claimRunnerOutput }] = await Promise.all([getRuntime(), import('./run-output.ts')]);
         const output = claimRunnerOutput();
         try {
           if (options.watch === true) {
             await watchToOutcome(telemetry, command, async (signals, record) => {
-              const { watchSession } = await import('./watch.ts');
-              const { servePauses } = await import('./step-control.ts');
+              const [{ watchSession }, { servePauses }, { writeTerminal }] = await Promise.all([
+                import('./watch.ts'),
+                import('./step-control.ts'),
+                import('../run/process-output.ts'),
+              ]);
               const stdin = process.stdin.isTTY === true ? process.stdin : undefined;
               return watchSession({
                 base: runOptions,
@@ -865,7 +909,10 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           await runToOutcome(telemetry, command, async (signals) => {
             const base = { ...runOptions, interruptSignal: signals.interruptSignal, forceSignal: signals.forceSignal, processOutput: output };
             if (serveLog !== undefined) {
-              const { serveSteps } = await import('./step-control.ts');
+              const [{ serveSteps }, { stepAddress }] = await Promise.all([
+                import('./step-control.ts'),
+                import('../run/step-socket.ts'),
+              ]);
               return serveSteps(base, version, signals, { ...stepAddress(process.cwd()), log: serveLog });
             }
             const { servePauses } = await import('./step-control.ts');
@@ -957,6 +1004,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         },
         command: Command,
       ) => {
+        const [{ telemetry }, { claimRunnerOutput }] = await Promise.all([getRuntime(), import('./run-output.ts')]);
         if (options.config === undefined && !(await initBeforeExplore(telemetry, command))) return;
         const output = claimRunnerOutput();
         await runToOutcome(telemetry, command, async (signals) => {
@@ -1031,8 +1079,13 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         },
         command: Command,
       ) => {
-        rejectForwardedFlags(command, files);
+        await rejectForwardedFlags(command, files);
         // The config and its test filters run in this process and may print a secret, as under `run`.
+        const [{ telemetry }, { claimRunnerOutput }, { bounded }] = await Promise.all([
+          getRuntime(),
+          import('./run-output.ts'),
+          import('../report/format.ts'),
+        ]);
         const output = claimRunnerOutput();
         if (options.reporter === 'json') output.leaveStdout();
         let pairs: readonly ListedPair[];
@@ -1050,14 +1103,18 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
           ));
         } catch (cause) {
           output.end();
-          reportFailure(telemetry, cause);
+          await reportFailure(telemetry, cause);
           return;
         }
         output.end();
         // `list` includes pairs a selection flag removed. The command prints the ones that run or are skipped, and those a test filter left out.
         const listed = pairs.filter((pair) => pair.disposition === 'run' || pair.disposition === 'skip' || pair.filter !== undefined);
-        if (options.reporter === 'json') writeTerminal('stdout', `${JSON.stringify({ pairs: listed }, null, 2)}\n`);
-        else process.stdout.write(listed.map((pair) => `${formatListedPair(pair)}\n`).join(''));
+        if (options.reporter === 'json') {
+          const { writeTerminal } = await import('../run/process-output.ts');
+          writeTerminal('stdout', `${JSON.stringify({ pairs: listed }, null, 2)}\n`);
+        } else {
+          process.stdout.write(listed.map((pair) => `${formatListedPair(pair, bounded)}\n`).join(''));
+        }
         process.exitCode = 0;
       },
     );
@@ -1078,7 +1135,12 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       ['', examples(['e2e doctor', 'e2e doctor --json', 'e2e doctor --check-model', 'e2e doctor --target web --headed']), '', docsLine('/reference/cli#e2e-doctor')].join('\n'),
     )
     .action(async (options: { config?: string; target?: string[]; headed?: boolean; checkModel?: boolean; json?: boolean }) => {
-      const { doctor, formatDoctorReport } = await import('./doctor.ts');
+      const [{ doctor, formatDoctorReport }, { claimRunnerOutput }, { SignalLadder }, { bounded }] = await Promise.all([
+        import('./doctor.ts'),
+        import('./run-output.ts'),
+        import('./signals.ts'),
+        import('../report/format.ts'),
+      ]);
       const output = claimRunnerOutput();
       if (options.json === true) output.leaveStdout();
       // Ctrl-C stops the checks, which then report: an engine releases what
@@ -1103,8 +1165,12 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
         disarm();
       }
       output.end();
-      if (options.json === true) writeTerminal('stdout', `${JSON.stringify(report, null, 2)}\n`);
-      else process.stdout.write(formatDoctorReport(report));
+      if (options.json === true) {
+        const { writeTerminal } = await import('../run/process-output.ts');
+        writeTerminal('stdout', `${JSON.stringify(report, null, 2)}\n`);
+      } else {
+        process.stdout.write(formatDoctorReport(report));
+      }
       process.exitCode = signals.interruptSignal.aborted ? 130 : report.ok ? 0 : 2;
     });
 
@@ -1153,7 +1219,11 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       ].join('\n'),
     )
     .action(async (target: UpgradeTarget | undefined, options: { dryRun?: boolean }) => {
-      const { upgrade } = await import('./upgrade.ts');
+      const [{ telemetry }, { upgrade }, { upgradeCompletedEvent }] = await Promise.all([
+        getRuntime(),
+        import('./upgrade.ts'),
+        import('../telemetry/events.ts'),
+      ]);
       const { exitCode, ...outcome } = await upgrade({
         target: target ?? { kind: 'tag', tag: 'latest' },
         ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
@@ -1196,6 +1266,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       ].join('\n'),
     )
     .action(async (options: FeedbackReport & { dryRun?: boolean; allowOutdated?: boolean }) => {
+      const [{ telemetry }, { feedback }] = await Promise.all([getRuntime(), import('./feedback.ts')]);
       const { dryRun, allowOutdated, ...report } = options;
       process.exitCode = await feedback(report, {
         version,
@@ -1223,6 +1294,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
       ].join('\n'),
     )
     .action(async (action: TelemetryAction, options: { config?: string }) => {
+      const [{ telemetry }, { telemetry: telemetryCommand }] = await Promise.all([getRuntime(), import('./telemetry.ts')]);
       process.exitCode = await telemetryCommand(action, telemetry, { cwd: process.cwd(), config: options.config });
     });
 
@@ -1231,7 +1303,7 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
   // command; `preAction` names it again with the flags. Commander fires the
   // hook on the parent alone, hence one per command that has children.
   for (const parent of withSubcommands(program).filter((command) => command.commands.length > 0)) {
-    parent.hook('preSubcommand', (_parent, subcommand) => telemetry.session(commandPath(subcommand)));
+    parent.hook('preSubcommand', (_parent, subcommand) => recordSubcommand(commandPath(subcommand)));
   }
   return program;
 }
@@ -1239,13 +1311,49 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
 /** CLI entry invoked by the bin wrapper. */
 export async function main(argv: readonly string[]): Promise<void> {
   const version = packageVersion(import.meta.url, '../../package.json', '0.0.0');
-  // Working on e2e itself is not usage: the CLI run from the repository sends nothing.
-  const checkout = runsFromCheckout(import.meta.url);
-  const telemetry = new Telemetry({ version, checkout });
-  // Any command that loads the project config honors its `telemetry: false`: run, explore, mcp, list, doctor, cache, ...
-  const stopFollowingConfigs = telemetry.followConfigs();
-  const updateCheck = new UpdateCheck({ version, checkout });
-  const program = createProgram(version, telemetry, updateCheck);
+  const args = new Set(argv.slice(2));
+  let runtimePromise: Promise<CliRuntime> | undefined;
+  let loadedRuntime: CliRuntime | undefined;
+  let pendingSubcommand: string | undefined;
+
+  const getRuntime = (): Promise<CliRuntime> => {
+    runtimePromise ??= (async () => {
+      const [{ runsFromCheckout }, { Telemetry }, { UpdateCheck }] = await Promise.all([
+        import('../telemetry/checkout.ts'),
+        import('../telemetry/telemetry.ts'),
+        import('./update-check.ts'),
+      ]);
+      // Working on e2e itself is not usage: the CLI run from the repository sends nothing.
+      const checkout = runsFromCheckout(import.meta.url);
+      const telemetry = new Telemetry({ version, checkout });
+      // Any command that loads the project config honors its `telemetry: false`: run, explore, mcp, list, doctor, cache, ...
+      const stopFollowingConfigs = telemetry.followConfigs();
+      const updateCheck = new UpdateCheck({ version, checkout });
+      loadedRuntime = { telemetry, updateCheck, stopFollowingConfigs };
+      return loadedRuntime;
+    })();
+    return runtimePromise;
+  };
+
+  // Load `init` flags and `guide` help topics only when the invocation names those commands.
+  const preloaded: PreloadedHelpers = {};
+  if (args.has('init')) {
+    const flags = await import('./init/flags.ts');
+    Object.assign(preloaded, { addInitOptions: flags.addInitOptions, checkInitFlags: flags.checkInitFlags });
+  }
+  if (args.has('guide')) {
+    const guideMod = await import('./guide.ts');
+    Object.assign(preloaded, { guideTopics: guideMod.guideTopics });
+  }
+
+  const program = createProgram(
+    version,
+    getRuntime,
+    (name) => {
+      pendingSubcommand = name;
+    },
+    preloaded,
+  );
   try {
     await program.parseAsync(argv);
   } catch (cause) {
@@ -1254,17 +1362,27 @@ export async function main(argv: readonly string[]): Promise<void> {
       // `--version` exit 0 and are no session of the command they were asked
       // on; every usage error is a CLI error: exit 2.
       process.exitCode = cause.exitCode === 0 ? 0 : 2;
-      if (cause.exitCode === 0) telemetry.discardSession();
-      else telemetry.failSession(USAGE_ERROR_CODE);
+      if (cause.exitCode === 0) {
+        loadedRuntime?.telemetry.discardSession();
+      } else {
+        const [{ telemetry }, { USAGE_ERROR_CODE }] = await Promise.all([getRuntime(), import('../telemetry/events.ts')]);
+        if (pendingSubcommand !== undefined) telemetry.session(pendingSubcommand);
+        telemetry.failSession(USAGE_ERROR_CODE);
+      }
     } else {
       process.stderr.write(`${cause instanceof Error ? cause.message : String(cause)}\n`);
       process.exitCode = 2;
+      const [{ telemetry }, { classifyError }] = await Promise.all([getRuntime(), import('@e2e-dev/core/lib/internal/errors')]);
+      if (pendingSubcommand !== undefined) telemetry.session(pendingSubcommand);
       telemetry.failSession(classifyError(cause).code);
     }
   } finally {
-    stopFollowingConfigs();
-    telemetry.endSession(typeof process.exitCode === 'number' ? process.exitCode : 0);
-    // Bounded requests; the deadlines, not the network, decide when the CLI is done.
-    await Promise.all([telemetry.flush(), updateCheck.notify()]);
+    if (loadedRuntime !== undefined) {
+      const { telemetry, updateCheck, stopFollowingConfigs } = loadedRuntime;
+      stopFollowingConfigs();
+      telemetry.endSession(typeof process.exitCode === 'number' ? process.exitCode : 0);
+      // Bounded requests; the deadlines, not the network, decide when the CLI is done.
+      await Promise.all([telemetry.flush(), updateCheck.notify()]);
+    }
   }
 }
