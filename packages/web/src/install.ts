@@ -1,13 +1,159 @@
 /** First-run browser provisioning for the Playwright engine. */
 
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { EngineError, InfrastructureError, type EngineDoctorCheck } from '@e2e-dev/core/engine';
 import { browserType, type BrowserName } from './browser-connection.ts';
 import { missingHostLibraries, missingLibrariesMessage, type HostLibraryProbe } from './host-libraries.ts';
+
+type ShortPlatform = 'linux-x64' | 'linux-arm64' | 'mac-x64' | 'mac-arm64' | 'win-x64';
+type DescriptorName = BrowserName | 'chromium-headless-shell';
+
+interface BrowserDescriptor {
+  readonly name: string;
+  readonly revision: string;
+  readonly revisionOverrides?: Readonly<Record<string, string>>;
+}
+
+interface PlaywrightManifest {
+  readonly packageRoot: string;
+  readonly descriptors: ReadonlyMap<string, BrowserDescriptor>;
+}
+
+const EXECUTABLE_PATHS: Readonly<Record<DescriptorName, Readonly<Record<ShortPlatform, readonly string[]>>>> = {
+  chromium: {
+    'linux-x64': ['chrome-linux64', 'chrome'],
+    'linux-arm64': ['chrome-linux-arm64', 'chrome'],
+    'mac-x64': ['chrome-mac-x64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
+    'mac-arm64': ['chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
+    'win-x64': ['chrome-win64', 'chrome.exe'],
+  },
+  'chromium-headless-shell': {
+    'linux-x64': ['chrome-headless-shell-linux64', 'chrome-headless-shell'],
+    'linux-arm64': ['chrome-headless-shell-linux-arm64', 'chrome-headless-shell'],
+    'mac-x64': ['chrome-headless-shell-mac-x64', 'chrome-headless-shell'],
+    'mac-arm64': ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell'],
+    'win-x64': ['chrome-headless-shell-win64', 'chrome-headless-shell.exe'],
+  },
+  firefox: {
+    'linux-x64': ['firefox', 'firefox'],
+    'linux-arm64': ['firefox', 'firefox'],
+    'mac-x64': ['firefox', 'Nightly.app', 'Contents', 'MacOS', 'firefox'],
+    'mac-arm64': ['firefox', 'Nightly.app', 'Contents', 'MacOS', 'firefox'],
+    'win-x64': ['firefox', 'firefox.exe'],
+  },
+  webkit: {
+    'linux-x64': ['pw_run.sh'],
+    'linux-arm64': ['pw_run.sh'],
+    'mac-x64': ['pw_run.sh'],
+    'mac-arm64': ['pw_run.sh'],
+    'win-x64': ['Playwright.exe'],
+  },
+};
+
+let cachedManifest: PlaywrightManifest | null | undefined;
+
+function shortPlatform(): ShortPlatform | undefined {
+  if (process.platform === 'linux') {
+    if (process.arch === 'x64') return 'linux-x64';
+    if (process.arch === 'arm64') return 'linux-arm64';
+  } else if (process.platform === 'darwin') {
+    if (process.arch === 'x64') return 'mac-x64';
+    if (process.arch === 'arm64') return 'mac-arm64';
+  } else if (process.platform === 'win32' && process.arch === 'x64') {
+    return 'win-x64';
+  }
+  return undefined;
+}
+
+/** Reads `playwright-core/browsers.json` once without importing `playwright-core` itself. */
+function playwrightManifest(): PlaywrightManifest | undefined {
+  if (cachedManifest !== undefined) return cachedManifest ?? undefined;
+  try {
+    const require = createRequire(import.meta.url);
+    const packageRoot = path.dirname(require.resolve('playwright-core/package.json'));
+    const parsed: unknown = JSON.parse(readFileSync(path.join(packageRoot, 'browsers.json'), 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || !('browsers' in parsed) || !Array.isArray(parsed.browsers)) {
+      cachedManifest = null;
+      return undefined;
+    }
+    const descriptors = new Map<string, BrowserDescriptor>();
+    for (const entry of parsed.browsers) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const record = entry as Record<string, unknown>;
+      if (typeof record['name'] !== 'string' || typeof record['revision'] !== 'string') continue;
+      const overrides = record['revisionOverrides'];
+      const hasOverrides = typeof overrides === 'object' && overrides !== null && Object.keys(overrides).length > 0;
+      descriptors.set(record['name'], {
+        name: record['name'],
+        revision: record['revision'],
+        ...(hasOverrides ? { revisionOverrides: overrides as Readonly<Record<string, string>> } : {}),
+      });
+    }
+    cachedManifest = { packageRoot, descriptors };
+    return cachedManifest;
+  } catch {
+    cachedManifest = null;
+    return undefined;
+  }
+}
+
+function defaultRegistryDirectory(env: NodeJS.ProcessEnv): string | undefined {
+  if (process.platform === 'linux') {
+    return path.join(env['XDG_CACHE_HOME'] || path.join(os.homedir(), '.cache'), 'ms-playwright');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
+  }
+  if (process.platform === 'win32') {
+    return path.join(env['LOCALAPPDATA'] || path.join(os.homedir(), 'AppData', 'Local'), 'ms-playwright');
+  }
+  return undefined;
+}
+
+function resolveBrowsersPath(packageRoot: string, env: NodeJS.ProcessEnv): string | undefined {
+  const envDefined = env['PLAYWRIGHT_BROWSERS_PATH'];
+  let result: string | undefined;
+  if (envDefined === '0') result = path.join(packageRoot, '.local-browsers');
+  else if (envDefined) result = envDefined;
+  else result = defaultRegistryDirectory(env);
+  if (result === undefined) return undefined;
+  return path.isAbsolute(result) ? result : path.resolve(env['INIT_CWD'] || process.cwd(), result);
+}
+
+/**
+ * Resolves an already-installed browser binary straight from `browsers.json`
+ * and Playwright's cache directory so the coordinator never imports
+ * `playwright-core` (170-500ms) on the common installed path. Returns
+ * `undefined` on any miss or override so the caller falls back to Playwright.
+ */
+function fastInstalledExecutable(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean): string | undefined {
+  if (env['PLAYWRIGHT_HOST_PLATFORM_OVERRIDE']) return undefined;
+  const platform = shortPlatform();
+  if (platform === undefined) return undefined;
+  const manifest = playwrightManifest();
+  if (manifest === undefined) return undefined;
+  const descriptorName: DescriptorName = !headed && name === 'chromium' ? 'chromium-headless-shell' : name;
+  const descriptor = manifest.descriptors.get(descriptorName);
+  if (descriptor === undefined) return undefined;
+  if (descriptor.revisionOverrides !== undefined && Object.keys(descriptor.revisionOverrides).length > 0) {
+    return undefined;
+  }
+  const browsersPath = resolveBrowsersPath(manifest.packageRoot, env);
+  if (browsersPath === undefined) return undefined;
+  const tokens = EXECUTABLE_PATHS[descriptorName][platform];
+  if (descriptorName === 'chromium-headless-shell') {
+    const shellRoot = path.join(browsersPath, `chromium_headless_shell-${descriptor.revision}`);
+    if (!existsSync(path.join(shellRoot, 'INSTALLATION_COMPLETE'))) return undefined;
+    const direct = path.join(shellRoot, ...tokens);
+    return existsSync(direct) ? direct : headlessShellExecutable(browsersPath, descriptor.revision);
+  }
+  const candidate = path.join(browsersPath, `${descriptorName}-${descriptor.revision}`, ...tokens);
+  return existsSync(candidate) ? candidate : undefined;
+}
 
 /** The executable of `chromium_headless_shell-<revision>` under `browsersPath`, once it finished installing. */
 function headlessShellExecutable(browsersPath: string, revision: string): string | undefined {
@@ -27,6 +173,8 @@ function headlessShellExecutable(browsersPath: string, revision: string): string
  */
 async function installedExecutable(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean): Promise<string | false | undefined> {
   if (env['PLAYWRIGHT_BROWSERS_PATH'] !== process.env['PLAYWRIGHT_BROWSERS_PATH']) return undefined;
+  const fast = fastInstalledExecutable(name, env, headed);
+  if (fast !== undefined) return fast;
   try {
     const executable = (await browserType(name)).executablePath();
     if (headed || name !== 'chromium') return existsSync(executable) && executable;
