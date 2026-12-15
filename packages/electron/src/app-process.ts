@@ -282,15 +282,19 @@ export class AppProcess {
     if (main === undefined) {
       if (app.process.ended === undefined) setup.events.log({ type: 'system', level: 'warning', text: `[engine] ${NO_INSPECTOR}` });
       // The browser's own setting, for an app whose main process cannot be asked: it places what the default session downloads.
-      await answerWithin(app.process.browser.root.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads }), Math.min(left(), DOWNLOADS_SETUP_MS));
-    } else {
-      await placeDownloads(main, downloads, Math.min(left(), DOWNLOADS_SETUP_MS));
-      await watchQuit(main, Math.min(left(), ANSWER_MS));
-      await keepWindowsDrawing(main, Math.min(left(), ANSWER_MS));
+      const [, versions] = await Promise.all([
+        answerWithin(app.process.browser.root.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads }), Math.min(left(), DOWNLOADS_SETUP_MS)),
+        answerWithin(readBrowserVersions(app), left()),
+      ]);
+      if (versions !== undefined) setup.events.versions(versions);
+      return undefined;
     }
-    const versions = await answerWithin(readVersions(app, main), left());
-    if (versions !== undefined) setup.events.versions(versions);
-    return main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.getAppPath(), undefined), Math.min(left(), ANSWER_MS));
+    const result = await configureMainProcess(main, downloads, Math.min(left(), DOWNLOADS_SETUP_MS));
+    if (result !== undefined) {
+      setup.events.versions(result.versions);
+      return result.appPath;
+    }
+    return undefined;
   }
 
   /** Starts the binary. Nothing is awaited: a binary that cannot start shows as a process that ended. */
@@ -422,6 +426,7 @@ export class AppProcess {
         return;
       }
       mainFrame = frame.id;
+      page.setMainFrame(frame.id);
       page.documentChanged();
       navigatedTo(frame.url + (frame.urlFragment ?? ''));
     });
@@ -440,6 +445,7 @@ export class AppProcess {
     for (const start of [
       session.send('Page.getFrameTree').then(({ frameTree }) => {
         mainFrame ??= frameTree.frame.id;
+        page.setMainFrame(mainFrame);
       }),
       session.send('Runtime.enable'),
       session.send('Log.enable'),
@@ -592,13 +598,12 @@ async function quitGracefully(app: RunningApp, graceMs: number): Promise<boolean
   } else {
     // A beforeunload guard would keep its window open, and the app's quit handlers from running: Electron ignores one
     // whose will-prevent-unload event is prevented.
-    await answerWithin(
-      main.evaluate(({ webContents }) => {
+    void main
+      .evaluate(({ app: electronApp, webContents }) => {
         for (const contents of webContents.getAllWebContents()) contents.on('will-prevent-unload', (event) => event.preventDefault());
-      }, undefined),
-      Math.min(graceMs, ANSWER_MS),
-    );
-    void main.evaluate(({ app: electronApp }) => electronApp.quit(), undefined).catch(() => undefined);
+        electronApp.quit();
+      }, undefined)
+      .catch(() => undefined);
   }
   return (await answerWithin(process.exited, graceMs)) !== undefined;
 }
@@ -706,25 +711,27 @@ function mediaSourceId({ BrowserWindow, webContents }: ElectronMainModule, targe
   return window?.webContents.id === contents.id ? window.getMediaSourceId() : undefined;
 }
 
-async function readVersions(app: RunningApp, main: MainProcess | undefined): Promise<{ electron: string; chromium: string }> {
-  if (main !== undefined) return await main.evaluate(() => ({ electron: process.versions.electron ?? '', chromium: process.versions.chrome ?? '' }), undefined);
+/** Reads Electron and Chromium versions from the browser protocol when the main process has no inspector. */
+async function readBrowserVersions(app: RunningApp): Promise<{ electron: string; chromium: string }> {
   // Without the main process, the browser's own answer: the app can change its user agent, so this is the fallback.
   const { product, userAgent } = await app.process.browser.root.send('Browser.getVersion');
   return { electron: /Electron\/(\S+)/.exec(userAgent)?.[1] ?? '', chromium: product.replace(/^[^/]*\//, '') };
 }
 
 /**
- * Sends downloads to the handle's own directory, never the user's: Electron
- * saves one without asking in a hidden window. A download the app placed
- * itself, in its own `will-download` handler, stays where the app put it.
- * A name already taken in the directory, by this launch or one before it of
- * the same handle, gets a number (`note (1).txt`), as a browser numbers one, so
- * no download replaces another.
+ * Configures the running main process in one round trip: places downloads in
+ * the handle's own directory, tracks quit vetoes, disables background
+ * throttling so hidden windows keep drawing for screenshots and video, and
+ * reads the Electron/Chromium versions and app path.
  */
-async function placeDownloads(main: MainProcess, directory: string, withinMs: number): Promise<void> {
+async function configureMainProcess(
+  main: MainProcess,
+  directory: string,
+  withinMs: number,
+): Promise<{ readonly versions: { readonly electron: string; readonly chromium: string }; readonly appPath: string } | undefined> {
   const saved = existsSync(directory) ? readdirSync(directory) : [];
-  await answerWithin(
-    main.evaluate(({ app: electronApp, session, webContents }, { downloads, saved: earlier }) => {
+  return await answerWithin(
+    main.evaluate(({ app: electronApp, BrowserWindow, session, webContents }, { downloads, saved: earlier }) => {
       electronApp.setPath('downloads', downloads);
       // Compared without case: two names that differ only in case are one file on macOS and Windows.
       const taken = new Set(earlier.map((name) => name.toLowerCase()));
@@ -762,56 +769,43 @@ async function placeDownloads(main: MainProcess, directory: string, withinMs: nu
         });
       };
       place(session.defaultSession);
-      for (const contents of webContents.getAllWebContents()) place(contents.session);
+      const allContents = webContents.getAllWebContents();
+      for (const contents of allContents) {
+        place(contents.session);
+        contents.setBackgroundThrottling(false);
+      }
       electronApp.on('session-created', place);
       // A session the app made before this ran, with no window on it yet, is placed when a window first uses it.
       electronApp.on('web-contents-created', (_event, contents) => place(contents.session));
-    }, { downloads: directory, saved }),
-    withinMs,
-  );
-}
 
-/** Track a quit until exit, or until the app or one of its windows vetoes it. */
-async function watchQuit(main: MainProcess, withinMs: number): Promise<void> {
-  await answerWithin(main.evaluate(({ app, BrowserWindow }) => {
-    const quitting = Symbol.for('e2e.quitting');
-    const state = globalThis as { [quitting]?: boolean };
-    const veto = (event: { readonly defaultPrevented: boolean }): void => {
-      // Later listeners can prevent the same event.
-      queueMicrotask(() => { if (event.defaultPrevented) state[quitting] = false; });
-    };
-    app.on('before-quit', (event) => {
-      state[quitting] = true;
-      veto(event);
-    });
-    app.on('will-quit', veto);
-    const watch = (window: Electron.BrowserWindow): void => {
-      window.on('close', veto);
-      window.webContents.on('will-prevent-unload', (event) => {
-        // For beforeunload, preventing the event lets the window close.
-        queueMicrotask(() => { if (!event.defaultPrevented) state[quitting] = false; });
+      const quitting = Symbol.for('e2e.quitting');
+      const state = globalThis as { [quitting]?: boolean };
+      const veto = (event: { readonly defaultPrevented: boolean }): void => {
+        // Later listeners can prevent the same event.
+        queueMicrotask(() => { if (event.defaultPrevented) state[quitting] = false; });
+      };
+      electronApp.on('before-quit', (event) => {
+        state[quitting] = true;
+        veto(event);
       });
-    };
-    for (const window of BrowserWindow.getAllWindows()) watch(window);
-    app.on('browser-window-created', (_event, window) => watch(window));
-  }, undefined), withinMs);
-}
-
-/**
- * Keeps the app's windows drawing while the app hides them, as the engine's
- * launch switches keep covered ones. `hide()` stops a window's compositor on
- * Windows and Linux: a screenshot of it then never returns and a recording
- * gets no frame, whatever the DevTools protocol asks for. Electron keeps the
- * compositor of a window whose contents have background throttling off, so
- * it is turned off for every window, the ones opened later too. Only the
- * main process can: an app with no inspector keeps the limit.
- */
-async function keepWindowsDrawing(main: MainProcess, withinMs: number): Promise<void> {
-  await answerWithin(
-    main.evaluate(({ app: electronApp, webContents }) => {
-      for (const contents of webContents.getAllWebContents()) contents.setBackgroundThrottling(false);
-      electronApp.on('browser-window-created', (_event, window) => window.webContents.setBackgroundThrottling(false));
-    }, undefined),
+      electronApp.on('will-quit', veto);
+      const watchWindow = (window: Electron.BrowserWindow): void => {
+        window.on('close', veto);
+        window.webContents.on('will-prevent-unload', (event) => {
+          // For beforeunload, preventing the event lets the window close.
+          queueMicrotask(() => { if (!event.defaultPrevented) state[quitting] = false; });
+        });
+      };
+      for (const window of BrowserWindow.getAllWindows()) watchWindow(window);
+      electronApp.on('browser-window-created', (_event, window) => {
+        watchWindow(window);
+        window.webContents.setBackgroundThrottling(false);
+      });
+      return {
+        versions: { electron: process.versions.electron ?? '', chromium: process.versions.chrome ?? '' },
+        appPath: electronApp.getAppPath(),
+      };
+    }, { downloads: directory, saved }),
     withinMs,
   );
 }

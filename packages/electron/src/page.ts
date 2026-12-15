@@ -35,6 +35,7 @@ export class PageTarget implements InputTarget {
   private address: string;
   private closed = false;
   private isolated: Promise<number> | undefined;
+  private mainFrameId: string | undefined;
   private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
   private documents = 0;
   private withinDocument = 0;
@@ -247,13 +248,19 @@ export class PageTarget implements InputTarget {
     }
   }
 
+  /** Remembers the main frame id so creating an isolated world skips `Page.getFrameTree`. */
+  setMainFrame(frameId: string): void {
+    this.mainFrameId = frameId;
+  }
+
   /** The execution context of the engine's isolated world in the page's main frame, made once per document. */
   world(): Promise<number> {
     if (this.isolated === undefined) {
       const session = this.session;
       const world = (async () => {
-        const { frameTree } = await session.send('Page.getFrameTree');
-        const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: WORLD_NAME, grantUniveralAccess: false });
+        const frameId = this.mainFrameId ?? (await session.send('Page.getFrameTree')).frameTree.frame.id;
+        this.mainFrameId ??= frameId;
+        const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId, worldName: WORLD_NAME, grantUniveralAccess: false });
         return executionContextId;
       })();
       this.isolated = world;
