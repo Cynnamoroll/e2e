@@ -157,7 +157,12 @@ const KEYBOARD_KINDS: ReadonlySet<string> = new Set(['keyboard', 'key']);
  * which XCTest lists beside the keyboard, not inside it.
  */
 function isKeyboardElement(node: RawNode): boolean {
-  return KEYBOARD_KINDS.has(kindOf(node)) || node.identifier === 'SystemInputAssistantView';
+  return node.identifier === 'SystemInputAssistantView' || typeInfoOf(node).isKeyboard;
+}
+
+/** Whether `rect` overlaps a screen of size `screen`. */
+function overlapsScreen(rect: Rect, screen: ViewportSize): boolean {
+  return rect.x < screen.width && rect.x + rect.width > 0 && rect.y < screen.height && rect.y + rect.height > 0;
 }
 
 /**
@@ -171,7 +176,22 @@ function isKeyboardElement(node: RawNode): boolean {
  */
 export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSize | undefined): boolean {
   const screen = viewport ?? screenOf(nodes);
-  return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, (node) => KEYBOARD_KINDS.has(kindOf(node))), screen).length > 0;
+  if (screen === undefined) return false;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!;
+    const rect = node.rect;
+    if (
+      rect !== undefined &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      node.visibleToUser !== false &&
+      typeInfoOf(node).isKeyboard &&
+      overlapsScreen(rect, screen)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -180,20 +200,23 @@ export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSi
  * neither the keys nor the strip; undefined when there is none.
  */
 export function keyboardElementsTop(nodes: readonly RawNode[], viewport: ViewportSize): number | undefined {
-  const onScreen = onScreenRects(drawnKeyboardRects(nodes), viewport);
-  return onScreen.length === 0 ? undefined : Math.min(...onScreen.map((rect) => rect.y));
-}
-
-/** The rects that overlap a screen of this size. */
-function onScreenRects(rects: readonly Rect[], screen: ViewportSize): Rect[] {
-  return rects.filter((rect) => rect.x < screen.width && rect.x + rect.width > 0 && rect.y < screen.height && rect.y + rect.height > 0);
-}
-
-/** The frames of the tree's drawn nodes (a nonzero frame, not hidden from the user) that `include` picks, by default every keyboard element. */
-function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) => boolean = isKeyboardElement): Rect[] {
-  return nodes.flatMap((node) =>
-    node.rect !== undefined && node.rect.width > 0 && node.rect.height > 0 && node.visibleToUser !== false && include(node) ? [node.rect] : [],
-  );
+  let top = Infinity;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!;
+    const rect = node.rect;
+    if (
+      rect !== undefined &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      node.visibleToUser !== false &&
+      isKeyboardElement(node) &&
+      overlapsScreen(rect, viewport) &&
+      rect.y < top
+    ) {
+      top = rect.y;
+    }
+  }
+  return top === Infinity ? undefined : top;
 }
 
 /**
@@ -212,18 +235,27 @@ export function keyboardBand(
 ): Rect | undefined {
   if (fact?.kind === 'visible' || fact?.kind === 'derived') return fact.frame;
   if (fact?.kind === 'absent' || fact?.kind === 'tree-rejected' || (fact?.kind === 'visibility-only' && !fact.visible)) return undefined;
-  const boards = drawnKeyboardRects(nodes);
-  if (boards.length === 0) return undefined;
   let left = Infinity;
   let right = -Infinity;
   let top = Infinity;
-  let bottom = (viewport ?? viewportOf(nodes))?.height ?? 0;
-  for (const rect of boards) {
-    left = Math.min(left, rect.x);
-    right = Math.max(right, rect.x + rect.width);
-    top = Math.min(top, rect.y);
-    bottom = Math.max(bottom, rect.y + rect.height);
+  let bottom = -Infinity;
+  let found = false;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!;
+    const rect = node.rect;
+    if (rect === undefined || rect.width <= 0 || rect.height <= 0 || node.visibleToUser === false) continue;
+    if (node.identifier !== 'SystemInputAssistantView' && !typeInfoOf(node).isKeyboard) continue;
+    found = true;
+    if (rect.x < left) left = rect.x;
+    const r = rect.x + rect.width;
+    if (r > right) right = r;
+    if (rect.y < top) top = rect.y;
+    const b = rect.y + rect.height;
+    if (b > bottom) bottom = b;
   }
+  if (!found) return undefined;
+  const screenHeight = (viewport ?? viewportOf(nodes))?.height ?? 0;
+  if (screenHeight > bottom) bottom = screenHeight;
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
@@ -286,9 +318,12 @@ interface ReactNativeValue {
  */
 function reactNativeValue(value: string | undefined): ReactNativeValue | undefined {
   if (value === undefined) return undefined;
-  const parts = value.split(', ');
-  const role = REACT_NATIVE_ROLE_DESCRIPTIONS[parts[0]?.toLowerCase() ?? ''];
+  const comma = value.indexOf(', ');
+  const first = comma === -1 ? value : value.slice(0, comma);
+  const role = REACT_NATIVE_ROLE_DESCRIPTIONS[first.toLowerCase()];
   if (role === undefined) return undefined;
+  if (comma === -1) return { role, states: {}, value: undefined };
+  const parts = value.split(', ');
   const states: { checked?: boolean; expanded?: boolean } = {};
   const rest: string[] = [];
   let position = 1;
@@ -305,7 +340,7 @@ function reactNativeValue(value: string | undefined): ReactNativeValue | undefin
     }
     break;
   }
-  rest.push(...parts.slice(position));
+  for (; position < parts.length; position += 1) rest.push(parts[position] as string);
   return { role, states, value: rest.length === 0 ? undefined : rest.join(', ') };
 }
 
@@ -360,46 +395,99 @@ const ANDROID_ROLE_MAP: Readonly<Record<string, string>> = {
 /** Identifier suffixes of the view that carries an Android screen's title. */
 const ANDROID_TITLE_IDS = [':id/collapsing_toolbar', ':id/action_bar', ':id/toolbar'];
 
+interface TypeInfo {
+  readonly kind: string;
+  readonly classAttr: string | undefined;
+  readonly android: boolean;
+  readonly iosRole: string | undefined;
+  readonly androidRole: string | undefined;
+  readonly isButton: boolean;
+  readonly isOther: boolean;
+  readonly isStaticText: boolean;
+  readonly isKeyboard: boolean;
+  readonly isKeyboardRoot: boolean;
+  readonly isWindow: boolean;
+  readonly isScreen: boolean;
+  readonly isSecure: boolean;
+  readonly isStatusIcon: boolean;
+}
+
+const EMPTY_TYPE_INFO: TypeInfo = {
+  kind: '',
+  classAttr: undefined,
+  android: false,
+  iosRole: undefined,
+  androidRole: undefined,
+  isButton: false,
+  isOther: false,
+  isStaticText: false,
+  isKeyboard: false,
+  isKeyboardRoot: false,
+  isWindow: false,
+  isScreen: false,
+  isSecure: false,
+  isStatusIcon: false,
+};
+
+const TYPE_CACHE_LIMIT = 2048;
+const typeInfoCache: Record<string, TypeInfo | undefined> = Object.create(null) as Record<string, TypeInfo | undefined>;
+let typeInfoCacheSize = 0;
+
+/** An element type without the `XCUIElementType` prefix a WebDriver-backed iOS snapshot may carry. */
+function stripXcuiPrefix(type: string): string {
+  if (type.startsWith('XCUIElementType') && type.length > 15) {
+    const next = type.charCodeAt(15);
+    if (next >= 65 && next <= 90) return type.slice(15);
+  }
+  return type;
+}
+
+/** One element-type spelling for `NavigationBar`, `XCUIElementTypeNavigationBar`, `navigation-bar`, and `android.widget.NavigationBar` alike. */
+function getTypeInfo(type: string): TypeInfo {
+  if (type === '') return EMPTY_TYPE_INFO;
+  const cached = typeInfoCache[type];
+  if (cached !== undefined) return cached;
+  const dot = type.lastIndexOf('.');
+  const android = dot !== -1;
+  const classAttr = nonEmpty(stripXcuiPrefix(type));
+  const simple = android ? stripXcuiPrefix(type.slice(dot + 1)) : stripXcuiPrefix(type);
+  const kind = simple
+    .replaceAll(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replaceAll(/[\s_]+/g, '-')
+    .toLowerCase();
+  const info: TypeInfo = {
+    kind,
+    classAttr,
+    android,
+    iosRole: kind === '' ? undefined : (ROLE_MAP[kind] ?? kind),
+    androidRole: kind === '' ? undefined : (ANDROID_ROLE_MAP[kind] ?? (kind.endsWith('layout') ? 'group' : kind)),
+    isButton: kind === 'button',
+    isOther: kind === 'other',
+    isStaticText: kind === 'static-text',
+    isKeyboard: KEYBOARD_KINDS.has(kind),
+    isKeyboardRoot: kind === 'keyboard',
+    isWindow: kind === 'window',
+    isScreen: SCREEN_KINDS.has(kind),
+    isSecure: SECURE_KINDS.has(kind),
+    isStatusIcon: STATUS_ICON_KINDS.has(kind),
+  };
+  if (typeInfoCacheSize < TYPE_CACHE_LIMIT) {
+    typeInfoCache[type] = info;
+    typeInfoCacheSize += 1;
+  }
+  return info;
+}
+
 /**
- * Platform element type of one raw node as a kebab-case token: XCTest sends
+ * Platform element type metadata for one raw node: XCTest sends
  * `NavigationBar` and `StaticText` (`XCUIElementTypeNavigationBar` over
  * WebDriver), Android sends `android.widget.TextView`; all read as one
  * vocabulary here, the class and package prefixes dropped. `role` is the
  * fallback some platforms send instead.
  */
-function kindOf(raw: RawNode): string {
-  return normalizeKind(raw.type ?? raw.role ?? '');
-}
-
-/** True when a raw type is a qualified Android class name. */
-function isAndroidClass(type: string | undefined): boolean {
-  return type !== undefined && type.includes('.');
-}
-
-/** An element type without the `XCUIElementType` prefix a WebDriver-backed iOS snapshot may carry. */
-function elementType(type: string): string {
-  return type.replace(/^XCUIElementType(?=[A-Z])/, '');
-}
-
-/** The most raw types `normalizeKind` keeps; one past that is normalized on every use. */
-const KIND_CACHE_LIMIT = 1024;
-/**
- * Each raw type's kind, kept for the process. A capture of a thousand nodes
- * holds a few dozen types, and the projection reads each node's kind several
- * times; the limit keeps a producer's arbitrary strings from growing it.
- */
-const normalizedKinds = new Map<string, string>();
-
-/** One element-type spelling for `NavigationBar`, `XCUIElementTypeNavigationBar`, `navigation-bar`, and `android.widget.NavigationBar` alike. */
-function normalizeKind(type: string): string {
-  const kept = normalizedKinds.get(type);
-  if (kept !== undefined) return kept;
-  const kind = elementType(type.slice(type.lastIndexOf('.') + 1))
-    .replaceAll(/([a-z0-9])([A-Z])/g, '$1-$2')
-    .replaceAll(/[\s_]+/g, '-')
-    .toLowerCase();
-  if (normalizedKinds.size < KIND_CACHE_LIMIT) normalizedKinds.set(type, kind);
-  return kind;
+function typeInfoOf(raw: RawNode): TypeInfo {
+  const type = raw.type ?? raw.role;
+  return type === undefined || type === '' ? EMPTY_TYPE_INFO : getTypeInfo(type);
 }
 
 /** iOS containers whose button children a browser would call tabs. */
@@ -410,11 +498,13 @@ const TAB_CONTAINER_KINDS = new Set(['tab-bar', 'segmented-control']);
  * tab bar or segmented control as plain buttons; the parent says what they
  * are, so a `tablist` scope finds its `tab` children as it does on the web.
  */
-function roleOf(kind: string, android: boolean, parentKind: string | undefined): string | undefined {
-  if (kind === '') return undefined;
-  if (android) return ANDROID_ROLE_MAP[kind] ?? (kind.endsWith('layout') ? 'group' : kind);
-  if (kind === 'button' && parentKind !== undefined && TAB_CONTAINER_KINDS.has(parentKind)) return 'tab';
-  return ROLE_MAP[kind] ?? kind;
+function roleOf(info: TypeInfo, android: boolean, parent: ProjectedNode | undefined): string | undefined {
+  if (android) return info.androidRole;
+  if (info.isButton) {
+    const parentKind = containerKind(parent);
+    if (parentKind !== undefined && TAB_CONTAINER_KINDS.has(parentKind)) return 'tab';
+  }
+  return info.iosRole;
 }
 
 /**
@@ -424,7 +514,7 @@ function roleOf(kind: string, android: boolean, parentKind: string | undefined):
  */
 function containerKind(parent: ProjectedNode | undefined): string | undefined {
   let node = parent;
-  while (node?.kind === 'other') node = node.parent;
+  while (node !== undefined && node.kind === 'other') node = node.parent;
   return node?.kind;
 }
 
@@ -442,13 +532,15 @@ function containerKind(parent: ProjectedNode | undefined): string | undefined {
 function describedRole(source: RawNode, echoesLink: boolean): string | undefined {
   if (source.heading === true) return 'heading';
   if (source.roleDescription === undefined) return undefined;
-  if (describesLink(source)) return echoesLink ? undefined : 'link';
-  return REACT_NATIVE_ROLE_DESCRIPTIONS[source.roleDescription.toLowerCase()];
+  const lowered = source.roleDescription.toLowerCase();
+  if (lowered === 'link') return echoesLink ? undefined : 'link';
+  return REACT_NATIVE_ROLE_DESCRIPTIONS[lowered];
 }
 
 /** Whether React Native described a node as a `Link` (`role="link"`). */
 function describesLink(node: RawNode): boolean {
-  return node.roleDescription?.toLowerCase() === 'link';
+  const desc = node.roleDescription;
+  return desc !== undefined && (desc === 'Link' || desc === 'link' || desc.toLowerCase() === 'link');
 }
 
 /**
@@ -459,16 +551,27 @@ function describesLink(node: RawNode): boolean {
  * that button, so the button is the link and the text keeps its class role,
  * also when an `accessibilityLabel` gives the text a different name.
  */
-function echoedLinks(raw: readonly RawNode[], parents: readonly (number | undefined)[]): ReadonlyMap<number, number> {
-  const echoes = new Map<number, number>();
-  raw.forEach((node, position) => {
-    const parent = parents[position];
-    if (parent === undefined || !describesLink(node) || kindOf(node) !== 'button') return;
-    const text = raw[parent] as RawNode;
+function echoedLinks(
+  raw: readonly RawNode[],
+  parents: Int32Array,
+): { readonly echoes: Map<number, number>; readonly echoedTexts: Set<number> } | undefined {
+  let echoes: Map<number, number> | undefined;
+  let echoedTexts: Set<number> | undefined;
+  for (let position = 0; position < raw.length; position += 1) {
+    const node = raw[position]!;
+    if (node.roleDescription === undefined) continue;
+    const parent = parents[position]!;
+    if (parent === -1 || !describesLink(node) || !typeInfoOf(node).isButton) continue;
+    const text = raw[parent]!;
     const name = rawName(node);
-    if (name !== undefined && describesLink(text) && nonEmpty(text.label) === name) echoes.set(position, parent);
-  });
-  return echoes;
+    if (name !== undefined && describesLink(text) && nonEmpty(text.label) === name) {
+      echoes ??= new Map<number, number>();
+      echoedTexts ??= new Set<number>();
+      echoes.set(position, parent);
+      echoedTexts.add(parent);
+    }
+  }
+  return echoes === undefined ? undefined : { echoes, echoedTexts: echoedTexts! };
 }
 
 /** The name an Android node goes by: its content description, else its label. */
@@ -501,17 +604,18 @@ function showsHint(source: RawNode, android: boolean, editable: boolean): boolea
  */
 function foldedPlaceholder(
   source: RawNode,
-  kids: readonly number[],
+  firstChild: Int32Array,
+  nextSibling: Int32Array,
+  position: number,
   raw: readonly RawNode[],
-  children: ReadonlyMap<number, readonly number[]>,
 ): { label: string; placeholder: string; child: number } | undefined {
-  if (kids.length !== 1) return undefined;
-  const child = kids[0] as number;
-  const text = raw[child] as RawNode;
-  if (children.has(child)) return undefined;
+  const child = firstChild[position]!;
+  if (child === -1 || nextSibling[child] !== -1) return undefined;
+  if (firstChild[child] !== -1) return undefined;
+  const text = raw[child]!;
   const placeholder = nonEmpty(text.label);
   const label = source.label;
-  if (kindOf(text) !== 'static-text' || placeholder === undefined || label === undefined) return undefined;
+  if (placeholder === undefined || label === undefined || !typeInfoOf(text).isStaticText) return undefined;
   if (!label.endsWith(`, ${placeholder}`) || label.length === placeholder.length + 2) return undefined;
   return { label: label.slice(0, -(placeholder.length + 2)), placeholder, child };
 }
@@ -539,35 +643,37 @@ function nonEmpty(value: string | undefined): string | undefined {
 function nodeAttributes(
   source: RawNode,
   android: boolean,
-  projected: { readonly identifier: string | undefined; readonly placeholder: string | undefined },
+  classAttr: string | undefined,
+  identifier: string | undefined,
+  placeholder: string | undefined,
 ): Record<string, string> | undefined {
-  const description = nonEmpty(source.contentDescription);
-  const descriptionOnly = source.text === '' ? nonEmpty(source.label) : undefined;
-  const contentDescription = android ? (description ?? descriptionOnly) : undefined;
-  const ownText = source.hintShowing === true ? undefined : nonEmpty(source.label);
-  const label = android ? (contentDescription ?? ownText) : nonEmpty(source.label);
-  const type = nonEmpty(source.type === undefined ? undefined : elementType(source.type));
-  const attributes: Record<string, string> = {};
-  if (label !== undefined) attributes.label = label;
-  if (projected.identifier !== undefined) attributes['resource-id'] = projected.identifier;
-  if (type !== undefined) attributes.class = type;
-  if (contentDescription !== undefined) attributes['content-desc'] = contentDescription;
-  if (projected.placeholder !== undefined) attributes.placeholder = projected.placeholder;
-  return Object.keys(attributes).length === 0 ? undefined : attributes;
+  let contentDescription: string | undefined;
+  let labelAttr: string | undefined;
+  if (android) {
+    contentDescription = nonEmpty(source.contentDescription) ?? (source.text === '' ? nonEmpty(source.label) : undefined);
+    labelAttr = contentDescription ?? (source.hintShowing === true ? undefined : nonEmpty(source.label));
+  } else {
+    labelAttr = nonEmpty(source.label);
+  }
+  if (
+    labelAttr === undefined &&
+    identifier === undefined &&
+    classAttr === undefined &&
+    contentDescription === undefined &&
+    placeholder === undefined
+  ) {
+    return undefined;
+  }
+  const attrs: Record<string, string> = {};
+  if (labelAttr !== undefined) attrs.label = labelAttr;
+  if (identifier !== undefined) attrs['resource-id'] = identifier;
+  if (classAttr !== undefined) attrs.class = classAttr;
+  if (contentDescription !== undefined) attrs['content-desc'] = contentDescription;
+  if (placeholder !== undefined) attrs.placeholder = placeholder;
+  return attrs;
 }
 
-/**
- * A node the platform reports as editable takes typed text whatever its
- * class, so a custom input view, or a class the maps do not know, is a
- * `textbox` rather than its verbatim kind; a role that already takes text
- * is kept. The flag outranks a control role too: Android sets it from
- * `TextView.isTextEditable()`, so a `Button` reporting it is a text view
- * configured for input, and typed text and secrets have to reach it.
- */
-function editableRole(role: string | undefined, editable: boolean | undefined): string | undefined {
-  if (editable !== true) return role;
-  return role !== undefined && TEXT_INPUT_ROLES.has(role) ? role : 'textbox';
-}
+
 
 /**
  * A text field's read-only state, where the platform says whether it takes
@@ -579,7 +685,7 @@ function editableRole(role: string | undefined, editable: boolean | undefined): 
  * platform says it takes text; a picker that takes none is not read-only, so
  * it gets no state.
  */
-function readOnlyState(role: string | undefined, editable: boolean | undefined, android: boolean): boolean | undefined {
+function readOnlyValue(role: string | undefined, editable: boolean | undefined, android: boolean): boolean | undefined {
   if (!android || editable === undefined) return undefined;
   if (role === 'combobox') return editable ? false : undefined;
   if (role !== 'textbox' && role !== 'searchbox') return undefined;
@@ -594,37 +700,121 @@ function checkedOf(role: string | undefined, value: string | undefined): boolean
   return undefined;
 }
 
-function stripRef(ref: string | undefined): string {
-  if (ref === undefined) return '';
-  return ref.startsWith('@') ? ref.slice(1) : ref;
+
+
+/**
+ * Parent position of every raw node (`-1` for a root). `parentIndex` is
+ * authoritative when it names a node in the list; otherwise `depth`
+ * reconstructs nesting from the document order agent-device emits; a node
+ * with neither is a root.
+ */
+let scratchParents = new Int32Array(256);
+let scratchFirstChild = new Int32Array(256);
+let scratchLastChild = new Int32Array(256);
+let scratchNextSibling = new Int32Array(256);
+let scratchInUse = false;
+
+function acquireScratch(n: number): {
+  parents: Int32Array;
+  firstChild: Int32Array;
+  lastChild: Int32Array;
+  nextSibling: Int32Array;
+  shared: boolean;
+} {
+  if (scratchInUse) {
+    return {
+      parents: new Int32Array(n),
+      firstChild: new Int32Array(n),
+      lastChild: new Int32Array(n),
+      nextSibling: new Int32Array(n),
+      shared: false,
+    };
+  }
+  scratchInUse = true;
+  if (scratchParents.length < n) {
+    const size = Math.max(n, scratchParents.length * 2);
+    scratchParents = new Int32Array(size);
+    scratchFirstChild = new Int32Array(size);
+    scratchLastChild = new Int32Array(size);
+    scratchNextSibling = new Int32Array(size);
+  }
+  return {
+    parents: scratchParents,
+    firstChild: scratchFirstChild,
+    lastChild: scratchLastChild,
+    nextSibling: scratchNextSibling,
+    shared: true,
+  };
 }
 
 /**
- * Parent position of every raw node. `parentIndex` is authoritative when it
- * names a node in the list; otherwise `depth` reconstructs nesting from the
- * document order agent-device emits; a node with neither is a root.
+ * Parent position of every raw node (`-1` for a root). `parentIndex` is
+ * authoritative when it names a node in the list; otherwise `depth`
+ * reconstructs nesting from the document order agent-device emits; a node
+ * with neither is a root.
  */
-function parentPositions(raw: readonly RawNode[]): (number | undefined)[] {
-  const byIndex = new Map<number, number>();
-  raw.forEach((node, position) => {
-    if (typeof node.index === 'number') byIndex.set(node.index, position);
-  });
+function fillTreeStructure(
+  raw: readonly RawNode[],
+  parents: Int32Array,
+  firstChild: Int32Array,
+  lastChild: Int32Array,
+  nextSibling: Int32Array,
+  roots: number[],
+): boolean {
+  const n = raw.length;
+  let hasRoleDescription = false;
+  let byIndex: Map<number, number> | undefined;
   const lastAtDepth: number[] = [];
-  return raw.map((node, position) => {
-    let parent: number | undefined;
-    if (typeof node.parentIndex === 'number' && node.parentIndex >= 0) {
-      const resolved = byIndex.get(node.parentIndex);
+  for (let position = 0; position < n; position += 1) {
+    firstChild[position] = -1;
+    lastChild[position] = -1;
+    nextSibling[position] = -1;
+    const node = raw[position]!;
+    if (node.roleDescription !== undefined) hasRoleDescription = true;
+    const idx = node.index;
+    if (typeof idx === 'number') {
+      if (byIndex !== undefined) {
+        byIndex.set(idx, position);
+      } else if (idx !== position) {
+        byIndex = new Map<number, number>();
+        for (let k = 0; k < position; k += 1) {
+          const prevIdx = raw[k]!.index;
+          if (typeof prevIdx === 'number') byIndex.set(prevIdx, k);
+        }
+        byIndex.set(idx, position);
+      }
+    }
+    let parent = -1;
+    const pIdx = node.parentIndex;
+    if (typeof pIdx === 'number' && pIdx >= 0) {
+      let resolved: number | undefined;
+      if (byIndex !== undefined) {
+        resolved = byIndex.get(pIdx);
+      } else if (pIdx < position && raw[pIdx]!.index === pIdx) {
+        resolved = pIdx;
+      }
       if (resolved !== undefined && resolved < position) parent = resolved;
     }
-    if (parent === undefined && typeof node.depth === 'number' && node.depth > 0) {
-      parent = lastAtDepth[node.depth - 1];
+    const depth = node.depth;
+    if (parent === -1 && typeof depth === 'number' && depth > 0) {
+      const atDepth = lastAtDepth[depth - 1];
+      if (atDepth !== undefined) parent = atDepth;
     }
-    if (typeof node.depth === 'number') {
-      lastAtDepth[node.depth] = position;
-      lastAtDepth.length = node.depth + 1;
+    if (typeof depth === 'number') {
+      lastAtDepth[depth] = position;
+      lastAtDepth.length = depth + 1;
     }
-    return parent;
-  });
+    parents[position] = parent;
+    if (parent === -1) {
+      roots.push(position);
+    } else {
+      const prev = lastChild[parent]!;
+      if (prev === -1) firstChild[parent] = position;
+      else nextSibling[prev] = position;
+      lastChild[parent] = position;
+    }
+  }
+  return hasRoleDescription;
 }
 
 /** The package that owns Android's system bars, and the share of the screen a bar stays under. */
@@ -678,10 +868,8 @@ function underKeyboard(rect: Rect | undefined, keyboard: Rect | undefined): bool
   return x >= keyboard.x && x <= keyboard.x + keyboard.width && y >= keyboard.y && y <= keyboard.y + keyboard.height;
 }
 
-/** A `SemanticNode` built one property at a time, so an absent one is left out rather than spread in. */
-type MutableNode = { -readonly [Key in keyof SemanticNode]: SemanticNode[Key] };
-type NodeStates = NonNullable<SemanticNode['states']>;
-type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
+type MutableSemanticNode = { -readonly [K in keyof SemanticNode]: SemanticNode[K] };
+type MutableStates = { -readonly [K in keyof NonNullable<SemanticNode['states']>]: NonNullable<SemanticNode['states']>[K] };
 
 /**
  * Projects one snapshot. `mintId` is called once per node in document order,
@@ -697,6 +885,185 @@ type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
  * the platform keeps it above the keyboard, and on iOS its reported frame can
  * lag behind where it moved to.
  */
+interface ProjectContext {
+  readonly raw: readonly RawNode[];
+  readonly firstChild: Int32Array;
+  readonly nextSibling: Int32Array;
+  readonly keyboardBandRect: Rect | undefined;
+  readonly keyboard: Set<number> | undefined;
+  readonly echoes: Map<number, number> | undefined;
+  readonly echoedTexts: Set<number> | undefined;
+  readonly index: ProjectedNode[];
+  readonly mintId: () => string;
+}
+
+function isTextInputRole(role: string | undefined): boolean {
+  return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+}
+
+function buildProjectedNode(
+  ctx: ProjectContext,
+  position: number,
+  parent: ProjectedNode | undefined,
+  parentOnKeyboard: boolean,
+): SemanticNode {
+  const raw = ctx.raw;
+  const firstChild = ctx.firstChild;
+  const nextSibling = ctx.nextSibling;
+  const source = raw[position]!;
+  const id = ctx.mintId();
+  const rawType = source.type;
+  const typeInfo = rawType !== undefined && rawType !== '' ? getTypeInfo(rawType) : undefined;
+  const info = typeInfo ?? (source.role !== undefined && source.role !== '' ? getTypeInfo(source.role) : EMPTY_TYPE_INFO);
+  const kind = info.kind;
+  const keyboard = ctx.keyboard;
+  const onKeyboard =
+    parentOnKeyboard ||
+    (keyboard !== undefined && keyboard.has(position)) ||
+    source.keyboardOwned === true ||
+    source.identifier === 'SystemInputAssistantView' ||
+    info.isKeyboard;
+  const android = typeInfo !== undefined && typeInfo.android;
+  // The role React Native spelled into the value outranks the platform's
+  // `Other`: it is the role the app declared, and iOS had no trait for it.
+  // Only an `Other` carries that encoding; a native control's value is its own.
+  const spelled = android || !info.isOther || source.value === undefined ? undefined : reactNativeValue(source.value);
+  let baseRole: string | undefined;
+  if (spelled !== undefined) {
+    baseRole = spelled.role;
+  } else if (source.heading === true || source.roleDescription !== undefined) {
+    const echoedTexts = ctx.echoedTexts;
+    baseRole =
+      describedRole(source, echoedTexts !== undefined && echoedTexts.has(position)) ?? roleOf(info, android, parent);
+  } else {
+    baseRole = roleOf(info, android, parent);
+  }
+  const role = source.editable === true ? (isTextInputRole(baseRole) ? baseRole : 'textbox') : baseRole;
+  const editable = source.editable === true || isTextInputRole(role);
+  const showingHint = source.hintShowing === true || (!android && editable && showsHint(source, android, editable));
+  const value = showingHint ? '' : spelled === undefined ? source.value : spelled.value;
+  // iOS names a secure field by class; UIAutomator flags a password
+  // `EditText` by attribute, the class being the plain one.
+  const secure = info.isSecure || source.password === true;
+  const checked =
+    spelled?.states.checked ??
+    source.checked ??
+    (value !== undefined && (role === 'switch' || role === 'checkbox') ? checkedOf(role, value) : undefined);
+  const identifier = source.identifier !== undefined && source.identifier !== '' ? source.identifier : undefined;
+  const rawPlaceholder = source.placeholder !== undefined && source.placeholder !== '' ? source.placeholder : undefined;
+  const blank = editable && !secure && (value === undefined || value === '') && rawPlaceholder === undefined;
+  const folded = !android && blank ? foldedPlaceholder(source, firstChild, nextSibling, position, raw) : undefined;
+  const label = folded === undefined ? (source.label !== undefined && source.label !== '' ? source.label : undefined) : folded.label;
+  const name = source.contentDescription !== undefined && source.contentDescription !== '' ? source.contentDescription : label;
+  const placeholder = folded !== undefined ? folded.placeholder : rawPlaceholder;
+  const attributes = nodeAttributes(source, android, typeInfo?.classAttr, identifier, placeholder);
+
+  const node: MutableSemanticNode = { ref: { id, revision: '' } };
+  if (role !== undefined) node.role = role;
+  // A device label is the node's visible text and, unless the platform
+  // carries an accessible name beside it, its name too: Android names a
+  // node by its text and reports the content description an app set
+  // beside visible text separately, so a labeled text view or a filled
+  // field answers `getByLabel` by that description and `getByText` by
+  // what it shows. The model rendering elides `text` whenever it equals `name`.
+  if (name !== undefined) node.name = name;
+  if (label !== undefined) node.text = label;
+  // A secure field's value is never observed; the tree carries that it is
+  // secure, not what it holds. Android echoes a text view's label as its
+  // value, which would render every line twice, so that echo is dropped;
+  // a field keeps a value equal to its label, since iOS names an
+  // unlabeled field by its text and the value is what a test reads.
+  if (!secure && value !== undefined && value !== '' && !(android && !editable && value === source.label)) {
+    node.value = value;
+  }
+  if (secure) node.inputPurpose = 'password';
+
+  const rawRef = source.ref;
+  const entry: ProjectedNode = {
+    id,
+    ref: rawRef === undefined ? '' : rawRef.charCodeAt(0) === 64 ? rawRef.slice(1) : rawRef,
+    kind,
+    raw: source,
+    parent,
+    node,
+  };
+  ctx.index.push(entry);
+
+  const foldedChild = folded === undefined ? -1 : folded.child;
+  let childNodes: SemanticNode[] | undefined;
+  let allChildrenHidden = true;
+  for (let child = firstChild[position]!; child !== -1; child = nextSibling[child]!) {
+    if (child === foldedChild) continue;
+    const built = buildProjectedNode(ctx, child, entry, onKeyboard);
+    if (childNodes === undefined) childNodes = [built];
+    else childNodes.push(built);
+    if (built.states?.hidden !== true) allChildrenHidden = false;
+  }
+
+  const keyboardBandRect = ctx.keyboardBandRect;
+  const covered =
+    keyboardBandRect !== undefined &&
+    !onKeyboard &&
+    source.focused !== true &&
+    allChildrenHidden &&
+    underKeyboard(source.rect, keyboardBandRect);
+  // An echoing link span takes the disabled state of its `Text`, which
+  // React Native sets on the `Text` alone.
+  const echoes = ctx.echoes;
+  const echoedText = echoes !== undefined ? echoes.get(position) : undefined;
+  const disabled = source.enabled === false || (echoedText !== undefined && raw[echoedText]!.enabled === false);
+  const hidden = source.visibleToUser === false || covered;
+  const expanded = spelled?.states.expanded;
+  const readOnly = android && source.editable !== undefined ? readOnlyValue(role, source.editable, true) : undefined;
+
+  if (
+    disabled ||
+    source.selected === true ||
+    source.focused === true ||
+    hidden ||
+    secure ||
+    checked !== undefined ||
+    expanded !== undefined ||
+    readOnly !== undefined
+  ) {
+    const states: MutableStates = {};
+    if (disabled) states.disabled = true;
+    if (source.selected === true) states.selected = true;
+    if (source.focused === true) states.focused = true;
+    if (hidden) states.hidden = true;
+    if (secure) states.secure = true;
+    if (checked !== undefined) states.checked = checked;
+    if (expanded !== undefined) states.expanded = expanded;
+    if (readOnly !== undefined) states.readonly = readOnly;
+    node.states = states;
+  }
+  if (attributes !== undefined) node.attributes = attributes;
+  // The accessibility identifier (iOS) or resource id (Android) is the node's test id.
+  if (identifier !== undefined) node.testId = identifier;
+  const rect = source.rect;
+  if (rect !== undefined) node.rect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  // Structural hint for tuned replay policies: an identifier survives relabeling; a label does not anchor.
+  if (identifier !== undefined) node.selector = `id=${quoteTerm(identifier)}`;
+  if (childNodes !== undefined) node.children = childNodes;
+
+  return node;
+}
+
+/** Whether every node from `position` down is a class that only shows (`STATUS_ICON_KINDS`). */
+function isDisplayOnlySubtree(
+  raw: readonly RawNode[],
+  firstChild: Int32Array,
+  nextSibling: Int32Array,
+  position: number,
+): boolean {
+  const node = raw[position]!;
+  if (node.editable === true || !getTypeInfo(node.type ?? '').isStatusIcon) return false;
+  for (let child = firstChild[position]!; child !== -1; child = nextSibling[child]!) {
+    if (!isDisplayOnlySubtree(raw, firstChild, nextSibling, child)) return false;
+  }
+  return true;
+}
+
 export function projectSnapshot(
   raw: readonly RawNode[],
   options: {
@@ -706,116 +1073,45 @@ export function projectSnapshot(
     readonly keyboard?: Rect | undefined;
   },
 ): ProjectedSnapshot {
+  const n = raw.length;
   const viewport = options.viewport ?? viewportOf(raw);
-  const parents = parentPositions(raw);
-  const echoes = echoedLinks(raw, parents);
-  const echoedTexts = new Set(echoes.values());
-  const children = new Map<number, number[]>();
-  const roots: number[] = [];
-  parents.forEach((parent, position) => {
-    if (parent === undefined) {
-      roots.push(position);
-      return;
-    }
-    const siblings = children.get(parent);
-    if (siblings === undefined) children.set(parent, [position]);
-    else siblings.push(position);
-  });
-
-  const keyboard = options.keyboard === undefined ? new Set<number>() : keyboardSide(raw, parents, roots, children, options.keyboard);
-  const index: ProjectedNode[] = [];
-  const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
-    const source = raw[position] as RawNode;
-    const id = options.mintId();
-    const kind = kindOf(source);
-    const onKeyboard = parentOnKeyboard || keyboard.has(position) || source.keyboardOwned === true || isKeyboardElement(source);
-    const android = isAndroidClass(source.type);
-    // The role React Native spelled into the value outranks the platform's
-    // `Other`: it is the role the app declared, and iOS had no trait for it.
-    // Only an `Other` carries that encoding; a native control's value is its own.
-    const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source.value);
-    const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts.has(position)) ?? roleOf(kind, android, containerKind(parent)), source.editable);
-    const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
-    const value = showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
-    // iOS names a secure field by class; UIAutomator flags a password
-    // `EditText` by attribute, the class being the plain one.
-    const secure = SECURE_KINDS.has(kind) || source.password === true;
-    const checked = spelled?.states.checked ?? source.checked ?? checkedOf(role, value);
-    const identifier = nonEmpty(source.identifier);
-    const kids = children.get(position) ?? [];
-    const blank = editable && !secure && (value === undefined || value === '') && nonEmpty(source.placeholder) === undefined;
-    const folded = !android && blank ? foldedPlaceholder(source, kids, raw, children) : undefined;
-    const label = folded === undefined ? nonEmpty(source.label) : folded.label;
-    const name = nonEmpty(source.contentDescription) ?? label;
-    const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
-    const attributes = nodeAttributes(source, android, { identifier, placeholder });
-    const projected: { node: SemanticNode | undefined } = { node: undefined };
-    const entry: ProjectedNode = {
-      id,
-      ref: stripRef(source.ref),
-      kind,
-      raw: source,
-      parent,
-      get node(): SemanticNode {
-        return projected.node as SemanticNode;
-      },
+  const scratch = acquireScratch(n);
+  const { parents, firstChild, lastChild, nextSibling } = scratch;
+  try {
+    const roots: number[] = [];
+    const hasRoleDescription = fillTreeStructure(raw, parents, firstChild, lastChild, nextSibling, roots);
+    const echoInfo = hasRoleDescription ? echoedLinks(raw, parents) : undefined;
+    const keyboardBandRect = options.keyboard;
+    const keyboard =
+      keyboardBandRect === undefined ? undefined : keyboardSide(raw, parents, roots, firstChild, nextSibling, keyboardBandRect);
+    const index: ProjectedNode[] = [];
+    const ctx: ProjectContext = {
+      raw,
+      firstChild,
+      nextSibling,
+      keyboardBandRect,
+      keyboard,
+      echoes: echoInfo?.echoes,
+      echoedTexts: echoInfo?.echoedTexts,
+      index,
+      mintId: options.mintId,
     };
-    index.push(entry);
-    const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
-    const covered = !onKeyboard && source.focused !== true && underKeyboard(source.rect, options.keyboard) && childNodes.every((child) => child.states?.hidden === true);
-    // An echoing link span takes the disabled state of its `Text`, which
-    // React Native sets on the `Text` alone.
-    const echoedText = echoes.get(position);
-    const disabled = source.enabled === false || (echoedText !== undefined && (raw[echoedText] as RawNode).enabled === false);
-    const states: MutableStates = {};
-    if (disabled) states.disabled = true;
-    if (source.selected === true) states.selected = true;
-    if (source.focused === true) states.focused = true;
-    if (source.visibleToUser === false || covered) states.hidden = true;
-    if (secure) states.secure = true;
-    if (checked !== undefined) states.checked = checked;
-    if (spelled?.states.expanded !== undefined) states.expanded = spelled.states.expanded;
-    const readonly = readOnlyState(role, source.editable, android);
-    if (readonly !== undefined) states.readonly = readonly;
-    const node: MutableNode = { ref: { id, revision: '' } };
-    if (role !== undefined) node.role = role;
-    // A device label is the node's visible text and, unless the platform
-    // carries an accessible name beside it, its name too: Android names a
-    // node by its text and reports the content description an app set
-    // beside visible text separately, so a labeled text view or a filled
-    // field answers `getByLabel` by that description and `getByText` by
-    // what it shows. The model rendering elides `text` whenever it equals `name`.
-    if (name !== undefined) node.name = name;
-    if (label !== undefined) node.text = label;
-    // A secure field's value is never observed; the tree carries that it is
-    // secure, not what it holds. Android echoes a text view's label as its
-    // value, which would render every line twice, so that echo is dropped;
-    // a field keeps a value equal to its label, since iOS names an
-    // unlabeled field by its text and the value is what a test reads.
-    const echoesLabel = android && !editable && value === source.label;
-    if (!secure && value !== undefined && value !== '' && !echoesLabel) node.value = value;
-    if (secure) node.inputPurpose = 'password';
-    if (Object.keys(states).length > 0) node.states = states;
-    if (attributes !== undefined) node.attributes = attributes;
-    // The accessibility identifier (iOS) or resource id (Android) is the node's test id.
-    if (identifier !== undefined) node.testId = identifier;
-    if (source.rect !== undefined) node.rect = { ...source.rect };
-    // Structural hint for tuned replay policies: an identifier survives relabeling; a label does not anchor.
-    if (identifier !== undefined) node.selector = `id=${quoteTerm(identifier)}`;
-    if (childNodes.length > 0) node.children = childNodes;
-    projected.node = node;
-    return node;
-  };
-  /** Whether every node from `position` down is a class that only shows (`STATUS_ICON_KINDS`). */
-  const displayOnly = (position: number): boolean => {
-    const node = raw[position] as RawNode;
-    if (node.editable === true || !STATUS_ICON_KINDS.has(normalizeKind(node.type ?? ''))) return false;
-    return (children.get(position) ?? []).every(displayOnly);
-  };
-  const rootNodes = roots
-    .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, () => displayOnly(position)))
-    .map((position) => build(position, undefined, false));
-  return { roots: rootNodes, index, viewport, refsGeneration: options.refsGeneration };
+
+    const rootNodes: SemanticNode[] = [];
+    for (let i = 0; i < roots.length; i += 1) {
+      const position = roots[i]!;
+      const rootRaw = raw[position]!;
+      if (
+        rootRaw.bundleId !== SYSTEM_UI_PACKAGE ||
+        !isSystemBar(rootRaw, viewport, () => isDisplayOnlySubtree(raw, firstChild, nextSibling, position))
+      ) {
+        rootNodes.push(buildProjectedNode(ctx, position, undefined, false));
+      }
+    }
+    return { roots: rootNodes, index, viewport, refsGeneration: options.refsGeneration };
+  } finally {
+    if (scratch.shared) scratchInUse = false;
+  }
 }
 
 /**
@@ -831,32 +1127,48 @@ export function projectSnapshot(
  */
 function keyboardSide(
   raw: readonly RawNode[],
-  parents: readonly (number | undefined)[],
+  parents: Int32Array,
   roots: readonly number[],
-  children: ReadonlyMap<number, readonly number[]>,
+  firstChild: Int32Array,
+  nextSibling: Int32Array,
   band: Rect,
-): Set<number> {
-  const side = new Set<number>();
-  raw.forEach((node, position) => {
-    if (kindOf(node) !== 'keyboard') return;
-    const parent = parents[position];
-    for (const sibling of parent === undefined ? roots : (children.get(parent) ?? [])) {
-      const rect = (raw[sibling] as RawNode).rect;
-      if (sibling > position && rect !== undefined && rect.y >= band.y) side.add(sibling);
+): Set<number> | undefined {
+  let side: Set<number> | undefined;
+  for (let position = 0; position < raw.length; position += 1) {
+    if (!typeInfoOf(raw[position]!).isKeyboardRoot) continue;
+    side ??= new Set<number>();
+    const parent = parents[position]!;
+    if (parent === -1) {
+      for (let i = 0; i < roots.length; i += 1) {
+        const sibling = roots[i]!;
+        const rect = raw[sibling]!.rect;
+        if (sibling > position && rect !== undefined && rect.y >= band.y) side.add(sibling);
+      }
+    } else {
+      for (let sibling = firstChild[parent]!; sibling !== -1; sibling = nextSibling[sibling]!) {
+        const rect = raw[sibling]!.rect;
+        if (sibling > position && rect !== undefined && rect.y >= band.y) side.add(sibling);
+      }
     }
-    for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) {
-      if (kindOf(raw[ancestor] as RawNode) === 'window') {
+    for (let ancestor = parent; ancestor !== -1; ancestor = parents[ancestor]!) {
+      if (typeInfoOf(raw[ancestor]!).isWindow) {
         side.add(ancestor);
         break;
       }
     }
-  });
+  }
   return side;
 }
 
 /** Quotes one selector term value the way agent-device's parser reads it back. */
 function quoteTerm(value: string): string {
-  return /[\s"]/.test(value) ? JSON.stringify(value) : value;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 32 || code === 34 || code >= 127) {
+      return /[\s"]/.test(value) ? JSON.stringify(value) : value;
+    }
+  }
+  return value;
 }
 
 /**
@@ -869,10 +1181,13 @@ export function viewportOf(raw: readonly RawNode[]): ViewportSize | undefined {
   if (screen !== undefined) return screen;
   let width = 0;
   let height = 0;
-  for (const node of raw) {
-    if (node.rect === undefined) continue;
-    width = Math.max(width, node.rect.x + node.rect.width);
-    height = Math.max(height, node.rect.y + node.rect.height);
+  for (let i = 0; i < raw.length; i += 1) {
+    const rect = raw[i]!.rect;
+    if (rect === undefined) continue;
+    const r = rect.x + rect.width;
+    const b = rect.y + rect.height;
+    if (r > width) width = r;
+    if (b > height) height = b;
   }
   return width > 0 && height > 0 ? { width, height } : undefined;
 }
@@ -881,14 +1196,23 @@ export function viewportOf(raw: readonly RawNode[]): ViewportSize | undefined {
 function screenOf(raw: readonly RawNode[]): ViewportSize | undefined {
   // The largest window, not the first: a system bar can be a window too, and
   // a 63-pixel screen would keep every bar as "too tall to be a bar".
-  let screen: ViewportSize | undefined;
-  for (const node of raw) {
-    if (!SCREEN_KINDS.has(kindOf(node)) || node.rect === undefined) continue;
-    const { width, height } = node.rect;
+  let bestWidth = 0;
+  let bestHeight = 0;
+  let bestArea = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const node = raw[i]!;
+    const rect = node.rect;
+    if (rect === undefined || !typeInfoOf(node).isScreen) continue;
+    const { width, height } = rect;
     if (width <= 0 || height <= 0) continue;
-    if (screen === undefined || width * height > screen.width * screen.height) screen = { width, height };
+    const area = width * height;
+    if (area > bestArea) {
+      bestArea = area;
+      bestWidth = width;
+      bestHeight = height;
+    }
   }
-  return screen;
+  return bestArea > 0 ? { width: bestWidth, height: bestHeight } : undefined;
 }
 
 /**
