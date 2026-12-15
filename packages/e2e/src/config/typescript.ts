@@ -129,14 +129,134 @@ function position(text: string): string {
  * bare `SyntaxError` from Node.js with no location. Each check only parses
  * a file whose text could hold the construct.
  */
+/** Whether `code` is an ASCII identifier start character. */
+function isIdentifierStart(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
+}
+
+/** Whether `code` is an ASCII identifier continuation character. */
+function isIdentifierPart(code: number): boolean {
+  return isIdentifierStart(code) || (code >= 48 && code <= 57);
+}
+
+/**
+ * Fast lexical pre-filter for `Decorator` and `AccessorProperty` tokens
+ * outside comments, string literals, and template text. Both constructs only
+ * parse inside or on a `class`, so files without `\bclass\b` skip the scan
+ * altogether, and string-heavy test files (e.g. `@smoke` tags, CSS `@keyframes`)
+ * avoid loading and running `oxc-parser` on false positives.
+ */
+function mayContainUnsupportedClassSyntax(source: string, checkDecorators: boolean): boolean {
+  const wantDec = checkDecorators && source.includes('@');
+  const wantAcc = source.includes('accessor');
+  if (!wantDec && !wantAcc) return false;
+  if (!/\bclass\b/.test(source)) return false;
+
+  const len = source.length;
+  const templateBraceDepths: number[] = [];
+  let braceDepth = 0;
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = source.charCodeAt(i);
+
+    if (ch === 47 /* / */) {
+      const next = source.charCodeAt(i + 1);
+      if (next === 47 /* / */) {
+        const end = source.indexOf('\n', i + 2);
+        if (end === -1) return false;
+        i = end;
+        continue;
+      }
+      if (next === 42 /* * */) {
+        const end = source.indexOf('*/', i + 2);
+        if (end === -1) return false;
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Stop at unescaped newline so regex literals containing a quote cannot swallow subsequent lines.
+    if (ch === 39 /* ' */ || ch === 34 /* " */) {
+      for (i += 1; i < len; i += 1) {
+        const c = source.charCodeAt(i);
+        if (c === 92 /* \ */) {
+          i += 1;
+        } else if (c === ch || c === 10 /* \n */ || c === 13 /* \r */) {
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (ch === 96 /* ` */) {
+      for (i += 1; i < len; i += 1) {
+        const c = source.charCodeAt(i);
+        if (c === 92 /* \ */) {
+          i += 1;
+        } else if (c === 96 /* ` */) {
+          break;
+        } else if (c === 36 /* $ */ && source.charCodeAt(i + 1) === 123 /* { */) {
+          templateBraceDepths.push(braceDepth);
+          braceDepth += 1;
+          i += 1;
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (ch === 123 /* { */) {
+      braceDepth += 1;
+      continue;
+    }
+
+    if (ch === 125 /* } */) {
+      if (braceDepth > 0) braceDepth -= 1;
+      if (templateBraceDepths.length > 0 && templateBraceDepths.at(-1) === braceDepth) {
+        templateBraceDepths.pop();
+        for (i += 1; i < len; i += 1) {
+          const c = source.charCodeAt(i);
+          if (c === 92 /* \ */) {
+            i += 1;
+          } else if (c === 96 /* ` */) {
+            break;
+          } else if (c === 36 /* $ */ && source.charCodeAt(i + 1) === 123 /* { */) {
+            templateBraceDepths.push(braceDepth);
+            braceDepth += 1;
+            i += 1;
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (wantDec && ch === 64 /* @ */ && i + 1 < len && isIdentifierStart(source.charCodeAt(i + 1))) {
+      return true;
+    }
+
+    if (
+      wantAcc &&
+      ch === 97 /* a */ &&
+      source.startsWith('accessor', i) &&
+      (i === 0 || !isIdentifierPart(source.charCodeAt(i - 1))) &&
+      (i + 8 >= len || !isIdentifierPart(source.charCodeAt(i + 8)))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function rejectUnsupportedSyntax(file: string, source: string, kind: CompiledExtension, options: CompilerOptions): void {
   const legacyDecorators = options.experimentalDecorators === true;
   const commonJs = kind.format === 'commonjs';
-  // A decorator's `@` starts a line or follows whitespace or punctuation, which rules out a package import ('@scope/pkg').
   const mayHold =
-    (commonJs && /\b(?:import|export)\b/.test(source)) || /\baccessor\b/.test(source) || (!legacyDecorators && /(?:^|[\s(,;{}])@[A-Za-z_$]/m.test(source));
+    (commonJs && /\b(?:import|export)\b/.test(source)) || mayContainUnsupportedClassSyntax(source, !legacyDecorators);
   if (!mayHold) return;
-  const parsed = oxcParser().parseSync(file, source, { lang: kind.lang, sourceType: kind.format });
+  const { parseSync, Visitor } = oxcParser();
+  const parsed = parseSync(file, source, { lang: kind.lang, sourceType: kind.format });
   const problems: { start: number; message: string }[] = [];
   if (commonJs) {
     for (const declaration of parsed.module.staticImports) {
@@ -150,7 +270,6 @@ function rejectUnsupportedSyntax(file: string, source: string, kind: CompiledExt
       problems.push({ start: declaration.start, message: 'a .cts file is CommonJS, and e2e does not turn an export declaration into module.exports: write `export = ...`' });
     }
   }
-  const { Visitor } = oxcParser();
   new Visitor({
     AccessorProperty(node) {
       problems.push({ start: node.start, message: '`accessor` class fields (auto-accessors) are not supported: oxc, which compiles e2e\'s TypeScript, does not lower them yet; write a getter and setter over a private field' });

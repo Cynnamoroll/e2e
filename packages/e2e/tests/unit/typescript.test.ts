@@ -175,6 +175,16 @@ describe('compileTypeScript', () => {
     const file = path.join(dir, 'broken.e2e.ts');
     expect(() => compileTypeScript(file, 'const s = "żółć";\nconst a: = 1;\n', KINDS['.ts']!, {})).toThrow(new SyntaxError(`${file}:2:10: Unexpected token`));
   });
+
+  it('still rejects decorators and auto-accessors after comments, strings, templates, and regex literals', () => {
+    const file = path.join(dir, 'tricky.ts');
+    const afterRegex = "const r = /'/;\nconst tpl = `@keyframes a { from {} }`;\n/* @doc */\n@d export class B {}\n";
+    expect(() => compileTypeScript(file, afterRegex, KINDS['.ts']!, {})).toThrow(`${file}:4:1: decorators need`);
+    const insideTemplate = 'const d = (t: unknown) => t;\nconst s = `${(@d class C {})}`;\n';
+    expect(() => compileTypeScript(file, insideTemplate, KINDS['.ts']!, {})).toThrow(`${file}:2:15: decorators need`);
+    const accessorAfterString = 'const label = "class accessor";\nexport class A {\n  accessor x = 1;\n}\n';
+    expect(() => compileTypeScript(file, accessorAfterString, KINDS['.ts']!, {})).toThrow(`${file}:3:3: \`accessor\` class fields`);
+  });
 });
 
 /** Compiles a module that an earlier loader left `map` (raw text) inlined on, and returns the source map of the output. */
