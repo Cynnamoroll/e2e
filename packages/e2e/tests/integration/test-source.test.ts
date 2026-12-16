@@ -10,7 +10,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Report } from '../../src/index.ts';
@@ -18,6 +18,19 @@ import { createProject } from '../helpers/run-project.ts';
 
 const execFileAsync = promisify(execFile);
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
+const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+/** Builds a base64 inline Source Map v3 comment for synthetic compiled `.js` fixtures. */
+function inlineMap(sources: readonly string[], mappings: string, sourceRoot?: string): string {
+  const payload = {
+    version: 3,
+    sources,
+    names: [],
+    mappings,
+    ...(sourceRoot === undefined ? {} : { sourceRoot }),
+  };
+  return `//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(payload)).toString('base64')}`;
+}
 
 const CONFIG = `import { defineEngine } from 'e2e/engine';
 
@@ -314,5 +327,379 @@ describe('test source location of a call that wraps onto more lines', () => {
     });
     const { pairs } = JSON.parse(listed.stdout) as { pairs: { title: string }[] };
     expect(pairs.map((pair) => pair.title)).toEqual(['row a', 'row b']);
+  });
+});
+
+const PARITY_CONFIG = `import { defineEngine } from 'e2e/engine';
+
+export default {
+  tests: ['tests/**/*.e2e.ts', 'tests/**/*.e2e.js', 'tests/**/*.e2e.cts'],
+  targets: [
+    {
+      name: 'fake',
+      engine: defineEngine({
+        name: 'fake',
+        version: '1',
+        platform: 'custom',
+        start: async () => ({ launch: async () => ({ observe: async () => snapshot([]), dispose: async () => undefined }), dispose: async () => undefined }),
+      }),
+    },
+  ],
+  cache: 'off',
+};
+`;
+
+const DIRECT_JS = `import { test } from 'e2e';
+
+test('declares its source in js', async () => {});
+`;
+
+const DIRECT_CTS = `import e2e = require('e2e');
+
+const { test } = e2e;
+test('declares its source in cts', async () => {});
+`;
+
+const DEEP_HELPER = `import { test } from 'e2e';
+
+export function deepTest(depth: number, title: string, body: () => Promise<void>): void {
+  if (depth > 0) {
+    deepTest(depth - 1, title, body);
+    return;
+  }
+  test(title, body);
+}
+`;
+
+const DEEP_TEST = `import { deepTest } from '../support/deep.ts';
+
+deepTest(250, 'declares its source past 200 frames', async () => {});
+`;
+
+const ASYNC_HELPER = `import { test } from 'e2e';
+
+export async function asyncTest(title: string, body: () => Promise<void>): Promise<void> {
+  await Promise.resolve();
+  test(title, body);
+}
+`;
+
+const ASYNC_TEST = `import { asyncTest } from '../support/async-helper.ts';
+
+await asyncTest('declares its source through an async helper', async () => {});
+`;
+
+const DYNAMIC_REGISTRAR = `import { test } from 'e2e';
+
+test('declares its source via dynamic import', async () => {});
+test.each(['x', 'y'])('dynamic each %s', async () => {});
+`;
+
+const DYNAMIC_IMPORT_A = `// Dynamic import of a registrar must match V8 Error.stack parity and track the registrar.
+
+await import('./shared/dynamic-registrar.ts');
+`;
+
+const DYNAMIC_IMPORT_B = `// A second file dynamically importing the same registrar must also receive its tests.
+
+await import('./shared/dynamic-registrar.ts');
+`;
+
+const CJS_REGISTRAR = `const { test } = require('e2e');
+
+test('declares its source via async cjs require', async () => {});
+`;
+
+const ASYNC_CJS_HELPER = `import { createRequire } from 'node:module';
+
+export async function loadCjsRegistrar(): Promise<void> {
+  await Promise.resolve();
+  createRequire(import.meta.url)('../tests/shared/cjs-registrar.cjs');
+}
+`;
+
+const ASYNC_CJS_TEST = `import { loadCjsRegistrar } from '../support/async-cjs.ts';
+
+await loadCjsRegistrar();
+`;
+
+const SHARED_REGISTRAR = `import { test } from 'e2e';
+
+test('from shared registrar', async () => {});
+`;
+
+const SHARED_IMPORTER_A = `import './shared/shared-registrar.ts';
+`;
+
+const SHARED_IMPORTER_B = `import './shared/shared-registrar.ts';
+`;
+
+const MULTI_HELPER_A = `import { viaB } from './multi-b.ts';
+
+export function viaA(title: string): void {
+  viaB(title);
+}
+`;
+
+const MULTI_HELPER_B = `import { test } from 'e2e';
+
+export function viaB(title: string): void {
+  test(title, async () => {});
+}
+`;
+
+const MULTI_HELPER_TEST = `import { viaA } from '../support/multi-a.ts';
+
+viaA('multi helper one');
+viaA('multi helper two');
+`;
+
+const WRAPPED_EACH_HELPER = `import { test } from 'e2e';
+
+export function wrappedEachHelper(items: readonly string[]): void {
+  test.each([
+    [items[0]],
+    [items[1]],
+  ])('helper wrapped each %s', async () => {});
+
+  test.for([
+    items[0],
+    items[1],
+  ])('helper wrapped for %s', async () => {});
+}
+`;
+
+const WRAPPED_HELPER_TEST = `import { wrappedEachHelper } from '../support/wrapped-each-helper.ts';
+
+wrappedEachHelper(['alpha', 'beta']);
+`;
+
+/** Compiled `.js` with a same-file relative source map + `sourceRoot` mapping line 3 to line 11, col 1. */
+const SAME_FILE_MAP_JS = `import { test } from 'e2e';
+
+test('same-file relative source map', async () => {});
+${inlineMap(['same-file-map.e2e.js'], ';;AAUA', '../tests/')}
+`;
+
+/** Compiled `.js` helper whose inline source map relocates its frame into `moduleFile` line 11, col 1. */
+const SM_INTO_MODULE_HELPER = `import { test } from 'e2e';
+export function runMapped(title) {
+  test(title, async () => {});
+}
+${inlineMap(['../tests/sm-into-module.e2e.ts'], ';;AAUA')}
+`;
+
+const SM_INTO_MODULE_TEST = `import { runMapped } from '../support/sm-into-module.js';
+
+runMapped('relocated into moduleFile');
+`;
+
+/** Compiled `.js` helper whose inline source map relocates its frame into `RUNNER_ROOTS`. */
+const SM_INTO_RUNNER_HELPER = `import { test } from 'e2e';
+export function callInsideMappedToRunner(title) {
+  test(title, async () => {});
+}
+${inlineMap([pathToFileURL(path.join(PACKAGE_ROOT, 'src', 'virtual-runner.ts')).href], ';;AAUA')}
+`;
+
+const SM_RUNNER_OUTER = `import { callInsideMappedToRunner } from '../../support/sm-into-runner.js';
+
+callInsideMappedToRunner('relocated into runner');
+`;
+
+const SM_RUNNER_ENTRY = `import './shared/sm-runner-outer.ts';
+`;
+
+/** Compiled `.js` helper whose inline source map relocates its frame into `node_modules`. */
+const SM_INTO_NM_HELPER = `import { test } from 'e2e';
+export function callInsideMappedToNodeModules(title) {
+  test(title, async () => {});
+}
+${inlineMap(['../node_modules/fake-pkg/index.ts'], ';;AAUA')}
+`;
+
+const SM_NM_OUTER = `import { callInsideMappedToNodeModules } from '../../support/sm-into-nm.js';
+
+callInsideMappedToNodeModules('relocated into node_modules');
+`;
+
+const SM_NM_ENTRY = `import './shared/sm-nm-outer.ts';
+`;
+
+describe('test source location fast-path parity', () => {
+  const project = createProject({
+    'e2e.config.ts': PARITY_CONFIG,
+    'support/deep.ts': DEEP_HELPER,
+    'support/async-helper.ts': ASYNC_HELPER,
+    'support/async-cjs.ts': ASYNC_CJS_HELPER,
+    'support/multi-a.ts': MULTI_HELPER_A,
+    'support/multi-b.ts': MULTI_HELPER_B,
+    'support/wrapped-each-helper.ts': WRAPPED_EACH_HELPER,
+    'support/sm-into-module.js': SM_INTO_MODULE_HELPER,
+    'support/sm-into-runner.js': SM_INTO_RUNNER_HELPER,
+    'support/sm-into-nm.js': SM_INTO_NM_HELPER,
+    'tests/shared/dynamic-registrar.ts': DYNAMIC_REGISTRAR,
+    'tests/shared/cjs-registrar.cjs': CJS_REGISTRAR,
+    'tests/shared/shared-registrar.ts': SHARED_REGISTRAR,
+    'tests/shared/sm-runner-outer.ts': SM_RUNNER_OUTER,
+    'tests/shared/sm-nm-outer.ts': SM_NM_OUTER,
+    'tests/direct-js.e2e.js': DIRECT_JS,
+    'tests/direct-cjs.e2e.cts': DIRECT_CTS,
+    'tests/deep.e2e.ts': DEEP_TEST,
+    'tests/async-helper.e2e.ts': ASYNC_TEST,
+    'tests/async-cjs.e2e.ts': ASYNC_CJS_TEST,
+    'tests/dynamic-import-a.e2e.ts': DYNAMIC_IMPORT_A,
+    'tests/dynamic-import-b.e2e.ts': DYNAMIC_IMPORT_B,
+    'tests/registrar-a.e2e.ts': SHARED_IMPORTER_A,
+    'tests/registrar-b.e2e.ts': SHARED_IMPORTER_B,
+    'tests/multi-helper.e2e.ts': MULTI_HELPER_TEST,
+    'tests/wrapped-helper.e2e.ts': WRAPPED_HELPER_TEST,
+    'tests/same-file-map.e2e.js': SAME_FILE_MAP_JS,
+    'tests/sm-into-module.e2e.ts': SM_INTO_MODULE_TEST,
+    'tests/sm-runner-entry.e2e.ts': SM_RUNNER_ENTRY,
+    'tests/sm-nm-entry.e2e.ts': SM_NM_ENTRY,
+  });
+  const env = { ...process.env, CI: '' };
+  let report: Report;
+
+  afterAll(() => {
+    project.cleanup();
+  });
+
+  const sourceOf = (title: string) => {
+    const result = report.run.results.find((candidate) => candidate.titlePath.at(-1) === title);
+    expect(result, title).toBeDefined();
+    return result!.source;
+  };
+
+  it('runs every format, helper, async, dynamic import, registrar, and source-map parity fixture', async () => {
+    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
+      cwd: project.dir,
+      env,
+    }).catch((error: { stdout?: string; stderr?: string }) => error);
+    report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report;
+    expect(report.run.status, `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`).toBe('passed');
+    // 1 js + 1 cts + 1 deep + 1 async + 1 async-cjs + 3*2 dynamic + 1*2 shared registrar + 2 multi + 4 wrapped helper + 4 source-map = 23
+    expect(report.run.results).toHaveLength(23);
+  });
+
+  it('captures direct .js and .cts test declarations', () => {
+    expect(sourceOf('declares its source in js')).toEqual({
+      file: 'tests/direct-js.e2e.js',
+      line: 3,
+      column: 1,
+    });
+    expect(sourceOf('declares its source in cts')).toEqual({
+      file: 'tests/direct-cjs.e2e.cts',
+      line: 4,
+      column: 1,
+    });
+  });
+
+  it('handles deep helpers (>200 frames), async helpers, multi-file helpers, and wrapped test.each/test.for helpers', () => {
+    expect(sourceOf('declares its source past 200 frames')).toEqual({
+      file: 'tests/deep.e2e.ts',
+      line: 3,
+      column: 1,
+    });
+    expect(sourceOf('declares its source through an async helper')).toEqual({
+      file: 'tests/async-helper.e2e.ts',
+      line: 3,
+      column: expect.any(Number),
+    });
+    expect(sourceOf('multi helper one')).toEqual({
+      file: 'tests/multi-helper.e2e.ts',
+      line: 3,
+      column: 1,
+    });
+    expect(sourceOf('multi helper two')).toEqual({
+      file: 'tests/multi-helper.e2e.ts',
+      line: 4,
+      column: 1,
+    });
+    for (const title of ['helper wrapped each alpha', 'helper wrapped each beta', 'helper wrapped for alpha', 'helper wrapped for beta']) {
+      expect(sourceOf(title), title).toEqual({
+        file: 'tests/wrapped-helper.e2e.ts',
+        line: 3,
+        column: 1,
+      });
+    }
+  });
+
+  it('matches V8 Error.stack for dynamic registrars and async CJS require while tracking static and dynamic registrars', () => {
+    const shared = report.run.results.filter((result) => result.titlePath.at(-1) === 'from shared registrar');
+    expect(shared).toHaveLength(2);
+    expect(shared.map((result) => result.source)).toEqual([
+      { file: 'tests/shared/shared-registrar.ts', line: 3, column: 1 },
+      { file: 'tests/shared/shared-registrar.ts', line: 3, column: 1 },
+    ]);
+
+    expect(sourceOf('declares its source via async cjs require')).toEqual({
+      file: 'tests/async-cjs.e2e.ts',
+      line: 3,
+      column: 1,
+    });
+
+    const dynamicA = report.run.results.filter((result) => result.file === 'tests/dynamic-import-a.e2e.ts');
+    const dynamicB = report.run.results.filter((result) => result.file === 'tests/dynamic-import-b.e2e.ts');
+    expect(dynamicA.map((result) => [result.titlePath.at(-1), result.source])).toEqual([
+      ['declares its source via dynamic import', { file: 'tests/shared/dynamic-registrar.ts', line: 3, column: 1 }],
+      ['dynamic each x', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+      ['dynamic each y', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+    ]);
+    expect(dynamicB.map((result) => [result.titlePath.at(-1), result.source])).toEqual([
+      ['declares its source via dynamic import', { file: 'tests/shared/dynamic-registrar.ts', line: 3, column: 1 }],
+      ['dynamic each x', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+      ['dynamic each y', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+    ]);
+  });
+
+  it('matches V8 source-mapped stacks for same-file and cross-file inline source maps', () => {
+    expect(sourceOf('same-file relative source map')).toEqual({
+      file: 'tests/same-file-map.e2e.js',
+      line: 11,
+      column: 1,
+    });
+    expect(sourceOf('relocated into moduleFile')).toEqual({
+      file: 'tests/sm-into-module.e2e.ts',
+      line: 11,
+      column: 1,
+    });
+    expect(sourceOf('relocated into runner')).toEqual({
+      file: 'tests/shared/sm-runner-outer.ts',
+      line: 3,
+      column: 1,
+    });
+    expect(sourceOf('relocated into node_modules')).toEqual({
+      file: 'tests/shared/sm-nm-outer.ts',
+      line: 3,
+      column: 1,
+    });
+  });
+
+  it('selects .js, .cts, deep, async, and async-cjs tests via file:line CLI positionals', async () => {
+    const listed = await execFileAsync(
+      process.execPath,
+      [
+        CLI,
+        'list',
+        '--reporter',
+        'json',
+        'tests/direct-js.e2e.js:3',
+        'tests/direct-cjs.e2e.cts:4',
+        'tests/deep.e2e.ts:3',
+        'tests/async-helper.e2e.ts:3',
+        'tests/async-cjs.e2e.ts:3',
+      ],
+      { cwd: project.dir, env },
+    );
+    const { pairs } = JSON.parse(listed.stdout) as { pairs: { title: string }[] };
+    expect(pairs.map((pair) => pair.title)).toEqual([
+      'declares its source via async cjs require',
+      'declares its source through an async helper',
+      'declares its source past 200 frames',
+      'declares its source in cts',
+      'declares its source in js',
+    ]);
   });
 });

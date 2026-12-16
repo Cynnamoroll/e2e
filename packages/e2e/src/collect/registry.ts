@@ -1,8 +1,10 @@
 /** Synchronous registration during module evaluation. */
 
 import { realPath } from './real-path.ts';
+import { findSourceMap, type SourceMap, type SourceOrigin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getCallSites, type CallSiteObject } from 'node:util';
 import { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
@@ -20,7 +22,8 @@ import { unknownKeyMessage } from '@e2e-dev/core/lib/internal/options';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import { fixtureNames, type FixtureUserFn } from './fixture-names.ts';
 import { checkDeclaredFixtures, describeFixture, describeUser } from './fixture-plan.ts';
-import { evaluatingModule } from './evaluating-module.ts';
+import { DIRECT_FRAMES, evaluatingModule, MODULE_LOADER } from './evaluating-module.ts';
+import { onBun } from '../internal/runtime.ts';
 import { fixtureIdentities } from './fixture-identity.ts';
 import { checkParallel, checkParallelNesting, configuredParallel } from './parallel.ts';
 import type { Engine } from '@e2e-dev/core/lib/engine/index';
@@ -168,7 +171,9 @@ class Collector {
   private fileParallel: boolean | undefined = undefined;
   private readonly groups: GroupNode[] = [];
   /** Real path of the module being collected, the file a test's source prefers. */
-  private readonly moduleFile: string | undefined;
+  readonly moduleFile: string | undefined;
+  /** Per-collection cache of call-site script paths and source-map checks. */
+  readonly scriptCache: ScriptCache = new Map();
 
   constructor(
     moduleFile: string | undefined,
@@ -177,6 +182,11 @@ class Collector {
     readonly activeConfig?: ActiveConfigContext,
   ) {
     this.moduleFile = moduleFile === undefined ? undefined : realPath(moduleFile);
+  }
+
+  /** Releases cached `SourceMap` and script metadata when collection finishes. */
+  clearCache(): void {
+    this.scriptCache.clear();
   }
 
   close(): ModuleRegistration {
@@ -216,7 +226,7 @@ class Collector {
    * Registers one test. Its fixtures are the ones `fn` names in its first
    * parameter, unless `namedBy` says which function and parameter name them:
    * a `test.each` row runs a wrapper, and the body it wraps takes the
-   * fixtures after the row. `frames` is the stack its source is read from,
+   * fixtures after the row. `captured` is the stack its source is read from,
    * when the caller already chose it (`rowFrames`).
    */
   registerTest(
@@ -228,7 +238,7 @@ class Collector {
     fn: TestBody,
     fixtures: readonly FixtureDefinition[],
     namedBy?: { readonly fn: FixtureUserFn; readonly position: number },
-    frames?: readonly SourceLocation[],
+    captured?: CapturedFrames,
   ): TestCase {
     this.assertOpen(kind === 'setup' ? 'test.setup()' : 'test()');
     const normalizedTitle = this.title(title);
@@ -258,7 +268,7 @@ class Collector {
     }
     validateTestOptions(options, this.currentGroup, kind);
     const titlePath = [...groupTitles(this.currentGroup), normalizedTitle];
-    const source = captureSource(this.moduleFile, frames);
+    const source = captureSource(this.moduleFile, this.scriptCache, captured);
     const registered: RegisteredTest = {
       kind,
       title: normalizedTitle,
@@ -326,7 +336,7 @@ class Collector {
     if (typeof hook.fn !== 'function') {
       throw new CollectionError(`${hook.kind} hook must be a function`);
     }
-    const source = captureSource(this.moduleFile);
+    const source = captureSource(this.moduleFile, this.scriptCache);
     this.hooks.push({
       ...hook,
       names: fixtureNames(hook.fn, describeUser(hook), source),
@@ -690,6 +700,7 @@ export async function collectModule(
     await load();
   } finally {
     collectorSlot.delete(globalThis);
+    collector.clearCache();
   }
   return collector.close();
 }
@@ -720,15 +731,199 @@ const NODE_MODULES_SEGMENT = /[\\/]node_modules[\\/]/;
  */
 const STACK_FRAME = /^at (?:async )?(?:[^(]*? \()?(.+?):(\d+)(?::(\d+))?\)?$/;
 
+/** A non-`file:` URL scheme (two or more chars before `:`, excluding Windows drive letters like `C:`). */
+const OTHER_URL_SCHEME = /^[a-zA-Z][a-zA-Z\d+\-.]+:/;
+
 /**
- * Every frame of the current stack as a source location, the async frames
- * of awaiting callers included (a test file that awaits a helper declaring
- * tests is one), at the source positions Node.js's source maps give them.
- * Read from the stack text: `util.getCallSites` leaves the async frames out,
- * and with source maps on Node.js does not hand `Error.prepareStackTrace`
- * the call sites at all.
+ * Cached classification of one V8 `CallSiteObject.scriptName` for a single
+ * collection, avoiding repeated URL parsing, `realPath`, and `findSourceMap`
+ * lookups across tests and helpers.
  */
-function stackLocations(): SourceLocation[] {
+interface ScriptInfo {
+  readonly file: string | undefined;
+  readonly real: string | undefined;
+  readonly runner: boolean;
+  readonly nodeModules: boolean;
+  /**
+   * Source-map classification when `process.sourceMapsEnabled` is true:
+   * - `'unchecked'`: not inspected yet.
+   * - `'none'`: no source map exists for this script.
+   * - `'same-file'`: single-source map whose resolved path equals `file`.
+   * - `'runner'`: `runner` is true and every source in the map resolves under `RUNNER_ROOTS`.
+   * - `'relocated'`: source map may relocate frames to another file; fall back to `userFramesSlow()`.
+   */
+  sourceMapState: 'unchecked' | 'none' | 'same-file' | 'runner' | 'relocated';
+  sourceMap: SourceMap | undefined;
+}
+
+type ScriptCache = Map<string, ScriptInfo>;
+
+/** User frames captured for `test.each`/`test.for`, paired with registrar metadata from the same walk. */
+interface CapturedFrames {
+  readonly frames: readonly SourceLocation[];
+  /** Number of user frames before `MODULE_LOADER`; `undefined` if no loader frame was seen. */
+  readonly loaderCut: number | undefined;
+  /** Whether `frames` stopped at `MODULE_LOADER` via the synchronous `getCallSites` fast path. */
+  readonly fast: boolean;
+  /** Unmapped outermost file before `MODULE_LOADER`, when `hasLoader` was true during this walk. */
+  readonly evaluating: { readonly file: string | undefined; readonly hasLoader: boolean };
+  /** Whether `reportRegistrar` has already run for this registration call. */
+  registrarReported: boolean;
+}
+
+/** Whether `file` is inside the runner's own `src/` or `dist/` roots. */
+function isRunnerPath(file: string): boolean {
+  return RUNNER_ROOTS.some((root) => file.startsWith(root));
+}
+
+/** Converts a `file:` URL or absolute path from a call site to a filesystem path, or `undefined`. */
+function scriptPath(scriptName: string): string | undefined {
+  if (scriptName.startsWith('file:')) {
+    try {
+      return fileURLToPath(scriptName);
+    } catch {
+      return undefined;
+    }
+  }
+  return path.isAbsolute(scriptName) ? scriptName : undefined;
+}
+
+/** Drops a URL query or fragment suffix from a source-map path for filesystem comparison. */
+function stripQueryAndHash(raw: string): string {
+  const query = raw.indexOf('?');
+  const hash = raw.indexOf('#');
+  const cut = query === -1 ? hash : hash === -1 ? query : Math.min(query, hash);
+  return cut === -1 ? raw : raw.slice(0, cut);
+}
+
+/**
+ * Resolves one source-map source entry (with optional `sourceRoot`) against
+ * `scriptFile`'s directory to an absolute filesystem path, or `undefined` when
+ * it does not resolve to a local path.
+ */
+function resolveMapSource(source: string, sourceRoot: string | undefined, scriptFile: string): string | undefined {
+  if (source === '') return undefined;
+  if (source.startsWith('file:')) return scriptPath(source);
+  if (OTHER_URL_SCHEME.test(source)) return undefined;
+  const cleanSource = stripQueryAndHash(source);
+  if (path.isAbsolute(cleanSource)) return path.normalize(cleanSource);
+  if (sourceRoot !== undefined && sourceRoot !== '') {
+    if (sourceRoot.startsWith('file:')) {
+      const rootDir = scriptPath(sourceRoot);
+      return rootDir === undefined ? undefined : path.resolve(rootDir, cleanSource);
+    }
+    if (OTHER_URL_SCHEME.test(sourceRoot)) return undefined;
+    const baseDir = path.resolve(path.dirname(scriptFile), stripQueryAndHash(sourceRoot));
+    return path.resolve(baseDir, cleanSource);
+  }
+  return path.resolve(path.dirname(scriptFile), cleanSource);
+}
+
+/** Whether `SourceMap.prototype.findOrigin` returned a mapped origin rather than `{}`. */
+function isSourceOrigin(origin: SourceOrigin | object): origin is SourceOrigin {
+  return (
+    'fileName' in origin &&
+    typeof origin.fileName === 'string' &&
+    origin.fileName !== '' &&
+    'lineNumber' in origin &&
+    typeof origin.lineNumber === 'number' &&
+    'columnNumber' in origin &&
+    typeof origin.columnNumber === 'number'
+  );
+}
+
+/** Inspects `scriptName`'s source map once and records whether it preserves the frame's file/runner classification. */
+function inspectScriptSourceMap(scriptName: string, info: ScriptInfo): void {
+  if (scriptName === '' || scriptName.startsWith('node:')) {
+    info.sourceMapState = 'none';
+    return;
+  }
+  const map = findSourceMap(scriptName);
+  if (map === undefined) {
+    info.sourceMapState = 'none';
+    return;
+  }
+  info.sourceMap = map;
+  if (info.file === undefined) {
+    info.sourceMapState = 'relocated';
+    return;
+  }
+  // Indexed source maps (`sections`) omit `sources`; fall back when `sources` is absent.
+  const rawSources: unknown = map.payload.sources;
+  if (!Array.isArray(rawSources)) {
+    info.sourceMapState = 'relocated';
+    return;
+  }
+  const sourceRoot = typeof map.payload.sourceRoot === 'string' ? map.payload.sourceRoot : undefined;
+  if (info.runner) {
+    // Runner `dist/` maps into `src/`: both sit inside `RUNNER_ROOTS`, so every mapped frame is still skipped.
+    const allInRunner = rawSources.every((entry) => {
+      if (typeof entry !== 'string') return false;
+      const resolved = resolveMapSource(entry, sourceRoot, info.file!);
+      return resolved !== undefined && isRunnerPath(resolved);
+    });
+    info.sourceMapState = allInRunner ? 'runner' : 'relocated';
+    return;
+  }
+  const first: unknown = rawSources[0];
+  if (rawSources.length === 1 && typeof first === 'string' && resolveMapSource(first, sourceRoot, info.file) === info.file) {
+    info.sourceMapState = 'same-file';
+    return;
+  }
+  info.sourceMapState = 'relocated';
+}
+
+/** Returns cached metadata for `scriptName`, lazily inspecting its source map when `sourceMapsEnabled` is true. */
+function scriptInfo(scriptName: string, sourceMapsEnabled: boolean, cache: ScriptCache): ScriptInfo {
+  let info = cache.get(scriptName);
+  if (info === undefined) {
+    const file = scriptPath(scriptName);
+    const runner = file !== undefined && isRunnerPath(file);
+    info = {
+      file,
+      real: file === undefined || runner ? undefined : realPath(file),
+      runner,
+      nodeModules: file !== undefined && NODE_MODULES_SEGMENT.test(file),
+      sourceMapState: 'unchecked',
+      sourceMap: undefined,
+    };
+    cache.set(scriptName, info);
+  }
+  if (sourceMapsEnabled && info.sourceMapState === 'unchecked') {
+    inspectScriptSourceMap(scriptName, info);
+  }
+  return info;
+}
+
+/**
+ * Resolves a single call site to its `SourceLocation`, calling `findOrigin`
+ * only when a verified same-file source map is active. Returns `undefined` if
+ * the mapped position cannot be verified, signaling fallback.
+ */
+function siteLocation(site: CallSiteObject, info: ScriptInfo, sourceMapsEnabled: boolean): SourceLocation | undefined {
+  const { file } = info;
+  if (file === undefined || site.lineNumber < 1 || site.columnNumber < 1) return undefined;
+  if (!sourceMapsEnabled || info.sourceMapState === 'none' || info.sourceMap === undefined) {
+    return { file, line: site.lineNumber, column: site.columnNumber };
+  }
+  const origin = info.sourceMap.findOrigin(site.lineNumber, site.columnNumber);
+  if (!isSourceOrigin(origin)) {
+    return { file, line: site.lineNumber, column: site.columnNumber };
+  }
+  if (origin.lineNumber < 1 || origin.columnNumber < 1) return undefined;
+  const originFile = resolveMapSource(origin.fileName, undefined, file);
+  if (originFile !== file) return undefined;
+  return { file: originFile, line: origin.lineNumber, column: origin.columnNumber };
+}
+
+/**
+ * Every user frame of the current stack as a source location, the async frames
+ * of awaiting callers included (a test file that awaits a helper declaring
+ * tests is one), at the source positions Node.js's source maps give them,
+ * excluding runner and `node:` frames. Also notes how many user frames came
+ * before `MODULE_LOADER` so `rowFrames` can align fast and fallback captures.
+ */
+function userFramesSlow(): { readonly frames: SourceLocation[]; readonly loaderCut: number | undefined } {
   // The default limit of 10 frames cuts the test file's frame off a stack
   // that reaches the runner through a helper, a describe, and `test.each`.
   const limit = Error.stackTraceLimit;
@@ -739,30 +934,28 @@ function stackLocations(): SourceLocation[] {
   } finally {
     Error.stackTraceLimit = limit;
   }
-  return stack.split('\n').slice(1).flatMap((line) => {
+  const frames: SourceLocation[] = [];
+  let loaderCut: number | undefined;
+  for (const line of stack.split('\n').slice(1)) {
     const text = line.trim();
     const match = STACK_FRAME.exec(text);
-    if (match === null) return [];
+    if (match === null) continue;
+    const raw = match[1]!;
+    if (loaderCut === undefined && raw.startsWith(MODULE_LOADER)) {
+      loaderCut = frames.length;
+      continue;
+    }
     // An ES module names itself by URL, the loader's cache-busting query included; a mapped frame or CommonJS by path.
-    const file = match[1]!.startsWith('file:') ? fileURLToPath(match[1]!) : match[1]!;
+    const file = raw.startsWith('file:') ? fileURLToPath(raw) : raw;
     // A runtime's own code is no file: Bun names its builtins `native`.
-    if (!path.isAbsolute(file)) return [];
-    return [{ file, line: Number(match[2]), column: Number(match[3] ?? 1) }];
-  });
+    if (!path.isAbsolute(file) || isRunnerPath(file) || file.startsWith('node:')) continue;
+    frames.push({ file, line: Number(match[2]), column: Number(match[3] ?? 1) });
+  }
+  return { frames, loaderCut };
 }
 
-/**
- * Where a test was declared, read off the stack of its `test()` call. The
- * innermost frame in the module being collected wins, so a test declared
- * through a project helper (`dashboardTest()` in `support/test.ts`) points at
- * the helper's call in the test file. When no frame is in that module (the
- * file imports a module that declares the tests), the innermost frame outside
- * the runner and outside `node_modules` stands. The runner's own frames,
- * whether source maps relocate them to `src/` or not, and an installed
- * package's frames are never a test's location.
- */
-function captureSource(moduleFile: string | undefined, frames: readonly SourceLocation[] = userFrames()): SourceLocation | undefined {
-  reportRegistrar(moduleFile);
+/** Picks the winning declaration location from already-filtered user frames. */
+function selectSource(moduleFile: string | undefined, frames: readonly SourceLocation[]): SourceLocation | undefined {
   let inModule: SourceLocation | undefined;
   let outsideModule: SourceLocation | undefined;
   for (const location of frames) {
@@ -774,9 +967,164 @@ function captureSource(moduleFile: string | undefined, frames: readonly SourceLo
   return inModule ?? outsideModule;
 }
 
-/** The current stack without the runner's own frames and Node.js's. */
-function userFrames(): SourceLocation[] {
-  return stackLocations().filter(({ file }) => !RUNNER_ROOTS.some((root) => file.startsWith(root)) && !file.startsWith('node:'));
+/**
+ * Where a test was declared, read off the stack of its `test()` call. The
+ * innermost frame in the module being collected wins, so a test declared
+ * through a project helper (`dashboardTest()` in `support/test.ts`) points at
+ * the helper's call in the test file. When no frame is in that module (the
+ * file imports a module that declares the tests), the innermost frame outside
+ * the runner and outside `node_modules` stands. The runner's own frames,
+ * whether source maps relocate them to `src/` or not, and an installed
+ * package's frames are never a test's location.
+ *
+ * Uses a single `util.getCallSites` walk on Node.js to find both the
+ * declaration site and the evaluating module (for registrar tracking), falling
+ * back to `userFramesSlow()` whenever async frames, Bun, deep stacks, cross-file
+ * source maps, or dynamic `await import()` could change the winner.
+ */
+function captureSource(
+  moduleFile: string | undefined,
+  cache?: ScriptCache,
+  captured?: CapturedFrames,
+): SourceLocation | undefined {
+  if (captured !== undefined) {
+    if (!captured.registrarReported) {
+      captured.registrarReported = true;
+      if (captured.evaluating.hasLoader) reportRegistrarFile(moduleFile, captured.evaluating.file);
+      else reportRegistrar(moduleFile);
+    }
+    return selectSource(moduleFile, captured.frames);
+  }
+  if (!onBun) {
+    const activeCache = cache ?? new Map<string, ScriptInfo>();
+    const sites = getCallSites(DIRECT_FRAMES, { sourceMap: false });
+    const sourceMapsEnabled = process.sourceMapsEnabled;
+    let hasLoader = false;
+    let outermostFile: string | undefined;
+    let inModuleSite: CallSiteObject | undefined;
+    let inModuleInfo: ScriptInfo | undefined;
+    let outsideModuleSite: CallSiteObject | undefined;
+    let outsideModuleInfo: ScriptInfo | undefined;
+    let sourceMapMismatch = false;
+    for (const site of sites) {
+      const { scriptName } = site;
+      if (scriptName.startsWith(MODULE_LOADER)) {
+        hasLoader = true;
+        break;
+      }
+      const info = scriptInfo(scriptName, sourceMapsEnabled, activeCache);
+      if (info.file !== undefined) outermostFile = info.file;
+      if (sourceMapsEnabled && info.sourceMapState === 'relocated') {
+        if (inModuleSite === undefined && (moduleFile !== undefined || outsideModuleSite === undefined)) {
+          sourceMapMismatch = true;
+        }
+        continue;
+      }
+      if (info.file === undefined || info.runner) continue;
+      const own = moduleFile !== undefined && (info.file === moduleFile || info.real === moduleFile);
+      if (own) {
+        if (inModuleSite === undefined) {
+          inModuleSite = site;
+          inModuleInfo = info;
+        }
+      } else if (!info.nodeModules && outsideModuleSite === undefined) {
+        outsideModuleSite = site;
+        outsideModuleInfo = info;
+      }
+    }
+    if (hasLoader) reportRegistrarFile(moduleFile, outermostFile);
+    else reportRegistrar(moduleFile);
+    if (hasLoader && !sourceMapMismatch) {
+      // With `moduleFile` set, never return `outsideModuleSite` on the fast path:
+      // a test file doing `await import('./registrar.ts')` has an async `moduleFile`
+      // caller above `MODULE_LOADER` that `getCallSites` cannot see and `userFramesSlow()` prefers.
+      const winnerSite = moduleFile !== undefined ? inModuleSite : outsideModuleSite;
+      const winnerInfo = moduleFile !== undefined ? inModuleInfo : outsideModuleInfo;
+      if (winnerSite !== undefined && winnerInfo !== undefined) {
+        const location = siteLocation(winnerSite, winnerInfo, sourceMapsEnabled);
+        if (location !== undefined) return location;
+      }
+    }
+    return selectSource(moduleFile, userFramesSlow().frames);
+  }
+  reportRegistrar(moduleFile);
+  return selectSource(moduleFile, userFramesSlow().frames);
+}
+
+/**
+ * Captures user frames (excluding runner and `node:` frames) for `test.each` /
+ * `test.for` in a single `util.getCallSites` walk on Node.js when the stack
+ * reaches `MODULE_LOADER` synchronously with only same-file source maps and
+ * (when `moduleFile` is set) a frame inside `moduleFile`. Falls back to
+ * `userFramesSlow()` on any ambiguity while retaining registrar metadata.
+ */
+function userFramesFast(moduleFile: string | undefined, cache?: ScriptCache): CapturedFrames {
+  if (!onBun) {
+    const activeCache = cache ?? new Map<string, ScriptInfo>();
+    const sites = getCallSites(DIRECT_FRAMES, { sourceMap: false });
+    const sourceMapsEnabled = process.sourceMapsEnabled;
+    let hasLoader = false;
+    let outermostFile: string | undefined;
+    let hasInModule = false;
+    let sourceMapMismatch = false;
+    const candidates: Array<{ readonly site: CallSiteObject; readonly info: ScriptInfo }> = [];
+    for (const site of sites) {
+      const { scriptName } = site;
+      if (scriptName.startsWith(MODULE_LOADER)) {
+        hasLoader = true;
+        break;
+      }
+      const info = scriptInfo(scriptName, sourceMapsEnabled, activeCache);
+      if (info.file !== undefined) outermostFile = info.file;
+      if (sourceMapsEnabled && info.sourceMapState === 'relocated') {
+        sourceMapMismatch = true;
+        continue;
+      }
+      if (info.file === undefined || info.runner) continue;
+      if (moduleFile !== undefined && (info.file === moduleFile || info.real === moduleFile)) {
+        hasInModule = true;
+      }
+      candidates.push({ site, info });
+    }
+    const evaluating = { file: outermostFile, hasLoader };
+    if (hasLoader && !sourceMapMismatch && (moduleFile === undefined ? candidates.length > 0 : hasInModule)) {
+      const frames: SourceLocation[] = [];
+      let allMapped = true;
+      for (const { site, info } of candidates) {
+        const location = siteLocation(site, info, sourceMapsEnabled);
+        if (location === undefined) {
+          allMapped = false;
+          break;
+        }
+        frames.push(location);
+      }
+      if (allMapped) {
+        return { frames, loaderCut: frames.length, fast: true, evaluating, registrarReported: false };
+      }
+    }
+    const slow = userFramesSlow();
+    return { frames: slow.frames, loaderCut: slow.loaderCut, fast: false, evaluating, registrarReported: false };
+  }
+  const slow = userFramesSlow();
+  return {
+    frames: slow.frames,
+    loaderCut: slow.loaderCut,
+    fast: false,
+    evaluating: { file: undefined, hasLoader: false },
+    registrarReported: false,
+  };
+}
+
+/** Whether two caller stacks match frame for frame. */
+function callersEqual(a: readonly SourceLocation[], b: readonly SourceLocation[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left === undefined || right === undefined) return false;
+    if (left.file !== right.file || left.line !== right.line || left.column !== right.column) return false;
+  }
+  return true;
 }
 
 /**
@@ -786,16 +1134,32 @@ function userFrames(): SourceLocation[] {
  * `opened`, when both calls come from the same function call in the same
  * file. A table made in a helper or another module keeps the second call's.
  */
-function rowFrames(opened: readonly SourceLocation[]): readonly SourceLocation[] {
-  const frames = userFrames();
-  const [opening, ...openingCallers] = opened;
-  const [call, ...callers] = frames;
-  if (opening === undefined || call === undefined || opening.file !== call.file) return frames;
-  const sameCallers = callers.length === openingCallers.length && callers.every(({ file, line, column }, index) => {
-    const other = openingCallers[index]!;
-    return file === other.file && line === other.line && column === other.column;
-  });
-  return sameCallers ? [opening, ...callers] : frames;
+function rowFrames(opened: CapturedFrames, current: CapturedFrames): CapturedFrames {
+  const opening = opened.frames[0];
+  const call = current.frames[0];
+  if (opening === undefined || call === undefined || opening.file !== call.file) return current;
+  let openingCallers: readonly SourceLocation[];
+  let callers: readonly SourceLocation[];
+  if (opened.fast === current.fast) {
+    openingCallers = opened.frames.slice(1);
+    callers = current.frames.slice(1);
+  } else if (opened.loaderCut !== undefined && current.loaderCut !== undefined) {
+    openingCallers = opened.frames.slice(1, opened.loaderCut);
+    callers = current.frames.slice(1, current.loaderCut);
+  } else {
+    return current;
+  }
+  return callersEqual(callers, openingCallers)
+    ? { ...current, frames: [opening, ...current.frames.slice(1)] }
+    : current;
+}
+
+/** Reports an already-identified evaluating module as a registrar when it is imported by `moduleFile`. */
+function reportRegistrarFile(moduleFile: string | undefined, file: string | undefined): void {
+  const report = registrarModuleSlot.get(globalThis);
+  if (moduleFile === undefined || report === undefined) return;
+  if (file === undefined || file === moduleFile || realPath(file) === moduleFile) return;
+  if (!NODE_MODULES_SEGMENT.test(file) && !isRunnerPath(file)) report(file);
 }
 
 /**
@@ -806,9 +1170,7 @@ function rowFrames(opened: readonly SourceLocation[]): readonly SourceLocation[]
 function reportRegistrar(moduleFile: string | undefined): void {
   const report = registrarModuleSlot.get(globalThis);
   if (moduleFile === undefined || report === undefined) return;
-  const file = evaluatingModule();
-  if (file === undefined || file === moduleFile || realPath(file) === moduleFile) return;
-  if (!NODE_MODULES_SEGMENT.test(file) && !RUNNER_ROOTS.some((root) => file.startsWith(root))) report(file);
+  reportRegistrarFile(moduleFile, evaluatingModule());
 }
 
 function normalizeArgs<Fn extends TestBody | EachFn<unknown[]>>(
@@ -847,9 +1209,10 @@ function validateFixtureDefinitions(
   }
   const added: FixtureDefinition[] = [];
   const layer = (chain.at(-1)?.layer ?? -1) + 1;
+  const collector = collectorSlot.get(globalThis);
   // The innermost frame outside the runner: the `test.extend()` call itself, wherever a test file imports it from.
-  const source = captureSource(undefined);
-  const identify = fixtureIdentities(collectorSlot.get(globalThis), source);
+  const source = captureSource(undefined, collector?.scriptCache);
+  const identify = fixtureIdentities(collector, source);
   for (const [name, fn] of Object.entries(definitions)) {
     if (name === '') throw new CollectionError('test.extend(): a fixture name must not be empty');
     const definition = fixtureDefinition(name, fn);
@@ -899,7 +1262,7 @@ function createTestAPI(
    * skipped, keeping any reason its `skip` option gives. `fixme` and `todo`
    * use their own skip cause and reason. Any registered skip rejects a test
    * in a serial group, so a file collects the same on every platform.
-   * `namedBy` and `frames` are passed on to `registerTest`.
+   * `namedBy` and `captured` are passed on to `registerTest`.
    */
   const registerOne = (
     api: string,
@@ -908,7 +1271,7 @@ function createTestAPI(
     given: TestOptions,
     fn: TestBody,
     namedBy?: { readonly fn: FixtureUserFn; readonly position: number },
-    frames?: readonly SourceLocation[],
+    captured?: CapturedFrames,
   ): TestCase => {
     const collector = activeCollector(api);
     if (skip !== undefined && collector.inSerialGroup) {
@@ -925,7 +1288,7 @@ function createTestAPI(
     const mode: TestMode = typeof skip === 'string'
       ? skip
       : options.skip ? 'skip' : 'normal';
-    return collector.registerTest('test', mode, title, options, [], fn, chain, namedBy, frames);
+    return collector.registerTest('test', mode, title, options, [], fn, chain, namedBy, captured);
   };
   /** The `test()` call forms. */
   const registrar = (api: string, skip?: boolean | 'fixme'): TestRegistrar<object> => (
@@ -949,16 +1312,17 @@ function createTestAPI(
   const eachRegistrar = (api: string, rows: readonly unknown[], spread: boolean): EachRegistrar<unknown[]> => {
     // Array.from, not every: a hole in the rows is a row too, `undefined`.
     const spreadRows = spread && Array.from(rows).every((row) => Array.isArray(row));
-    const opened = userFrames();
+    const openingCollector = collectorSlot.get(globalThis);
+    const opened = userFramesFast(openingCollector?.moduleFile, openingCollector?.scriptCache);
     return (
       title: string,
       optionsOrFn: TestOptions | EachFn<unknown[]>,
       maybeFn?: EachFn<unknown[]>,
     ): readonly TestCase[] => {
-      activeCollector(api);
+      const collector = activeCollector(api);
       const { options, fn: body } = normalizeArgs(optionsOrFn, maybeFn);
       if (typeof body !== 'function') throw new CollectionError('test body must be a function');
-      const frames = rowFrames(opened);
+      const captured = rowFrames(opened, userFramesFast(collector.moduleFile, collector.scriptCache));
       return Array.from(rows, (row, index) => {
         const args: unknown[] = spreadRows ? [...(row as unknown[])] : [row];
         const rowTitle = typeof title === 'string' ? formatEachTitle(title, row, index) : title;
@@ -966,7 +1330,7 @@ function createTestAPI(
         return registerOne(api, undefined, rowTitle, options, (fixtures) => body(...args, fixtures), {
           fn: body,
           position: args.length,
-        }, frames);
+        }, captured);
       });
     };
   };

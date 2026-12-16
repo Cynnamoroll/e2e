@@ -7,9 +7,9 @@ import util from 'node:util';
 /** `at name (location:line:column)` or `at location:line:column`, either one after `async`. */
 const FRAME = /^at (?:async )?(?:[^(]*? \()?(.+?):\d+(?::\d+)?\)?$/;
 /** A frame of Node.js's ES module loader: the frame before it is a module's top level, evaluating. */
-const MODULE_LOADER = 'node:internal/modules/esm/';
+export const MODULE_LOADER = 'node:internal/modules/esm/';
 /** How many frames `getCallSites` reads at most. */
-const DIRECT_FRAMES = 200;
+export const DIRECT_FRAMES = 200;
 
 /**
  * The file of the module evaluating now, read off the stack: the frame the

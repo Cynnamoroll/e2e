@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { collectFromRegistration } from '../../src/collect/collect.ts';
 import * as registry from '../../src/collect/registry.ts';
 import { collectModule, test } from '../../src/collect/registry.ts';
+import { registrarModuleSlot } from '../../src/internal/registrar-modules.ts';
 import { CollectionError } from '@e2e-dev/core/lib/internal/errors';
 
 const noop = async () => {};
@@ -711,6 +712,27 @@ describe('declaration sites from a JavaScriptCore stack', () => {
 
   it("never takes Bun's builtin code for a file", async () => {
     expect(await sourceUnder(['processTicksAndRejections (native:7:39)'])).toBeUndefined();
+  });
+
+  it('reports imported registrars once per test.each table and on hooks without leaking state across collections', async () => {
+    const thisFile = fileURLToPath(import.meta.url);
+    const reported: string[] = [];
+    const previous = registrarModuleSlot.get(globalThis);
+    const originalPrepare = Error.prepareStackTrace;
+    registrarModuleSlot.set(globalThis, (entry) => reported.push(entry));
+    Error.prepareStackTrace = () => `Error\n    at ${thisFile}:1:1`;
+    try {
+      await collectModule(async () => {
+        test('plain', noop);
+        test.each(['a', 'b', 'c'])('row %s', noop);
+        test.beforeEach(noop);
+      }, file);
+    } finally {
+      Error.prepareStackTrace = originalPrepare;
+      if (previous === undefined) registrarModuleSlot.delete(globalThis);
+      else registrarModuleSlot.set(globalThis, previous);
+    }
+    expect(reported).toEqual([thisFile, thisFile, thisFile]);
   });
 });
 
