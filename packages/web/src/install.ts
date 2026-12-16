@@ -1,13 +1,131 @@
 /** First-run browser provisioning for the Playwright engine. */
 
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { EngineError, InfrastructureError, type EngineDoctorCheck } from '@e2e-dev/core/engine';
 import { browserType, type BrowserName } from './browser-connection.ts';
 import { missingHostLibraries, missingLibrariesMessage, type HostLibraryProbe } from './host-libraries.ts';
+
+type LinuxPlatform = 'linux-x64' | 'linux-arm64';
+type DescriptorName = BrowserName | 'chromium-headless-shell';
+
+/** Relative executable segments inside each Playwright browser directory on Linux, matching `playwright-core`'s `EXECUTABLE_PATHS`. */
+const EXECUTABLE_PATHS: Readonly<Record<DescriptorName, Readonly<Record<LinuxPlatform, readonly string[]>>>> = {
+  chromium: {
+    'linux-x64': ['chrome-linux64', 'chrome'],
+    'linux-arm64': ['chrome-linux-arm64', 'chrome'],
+  },
+  'chromium-headless-shell': {
+    'linux-x64': ['chrome-headless-shell-linux64', 'chrome-headless-shell'],
+    'linux-arm64': ['chrome-headless-shell-linux-arm64', 'chrome-headless-shell'],
+  },
+  firefox: {
+    'linux-x64': ['firefox', 'firefox'],
+    'linux-arm64': ['firefox', 'firefox'],
+  },
+  webkit: {
+    'linux-x64': ['pw_run.sh'],
+    'linux-arm64': ['pw_run.sh'],
+  },
+};
+
+interface BrowserDescriptor {
+  readonly revision: string;
+  readonly hasRevisionOverrides: boolean;
+}
+
+interface PlaywrightManifest {
+  readonly packageRoot: string;
+  readonly descriptors: ReadonlyMap<string, BrowserDescriptor>;
+}
+
+let cachedManifest: PlaywrightManifest | null | undefined;
+
+/** True for a non-null, non-array object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Reads `name` from `env` using Playwright's `getFromENV` lookup order. */
+function playwrightEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  return env[name] ?? env[`npm_config_${lower}`] ?? env[`npm_package_config_${lower}`];
+}
+
+/**
+ * Maps this host to Playwright's Linux `EXECUTABLE_PATHS` key, or `undefined`
+ * outside Linux x64/arm64. Playwright inspects physical Apple CPUs on macOS
+ * (which differs from `process.arch` under Rosetta), so macOS and Windows stay
+ * on the legacy Playwright path.
+ */
+function linuxPlatform(): LinuxPlatform | undefined {
+  if (process.platform !== 'linux') return undefined;
+  if (process.arch === 'x64') return 'linux-x64';
+  if (process.arch === 'arm64') return 'linux-arm64';
+  return undefined;
+}
+
+/**
+ * Resolves Playwright's Linux browser cache directory from `env`, matching
+ * `playwright-core`'s `registryDirectory` rules. Returns `undefined` when the
+ * root cannot be determined (for example, `'0'` without a package root, or if
+ * `os.homedir()` / `process.cwd()` throws).
+ */
+function resolveLinuxBrowsersPath(packageRoot: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    const configured = playwrightEnv(env, 'PLAYWRIGHT_BROWSERS_PATH');
+    let result: string;
+    if (configured === '0') {
+      if (packageRoot === undefined) return undefined;
+      result = path.join(packageRoot, '.local-browsers');
+    } else if (configured !== undefined && configured !== '') {
+      result = configured;
+    } else {
+      result = path.join(env['XDG_CACHE_HOME'] || path.join(os.homedir(), '.cache'), 'ms-playwright');
+    }
+    if (!path.isAbsolute(result)) {
+      return path.resolve(playwrightEnv(env, 'INIT_CWD') || process.cwd(), result);
+    }
+    return result;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves `playwright-core`'s package root and reads its `browsers.json` once
+ * without importing `playwright-core`.
+ */
+function playwrightManifest(): PlaywrightManifest | undefined {
+  if (cachedManifest !== undefined) return cachedManifest ?? undefined;
+  try {
+    const require = createRequire(import.meta.url);
+    const packageRoot = path.dirname(require.resolve('playwright-core/package.json'));
+    const parsed: unknown = JSON.parse(readFileSync(path.join(packageRoot, 'browsers.json'), 'utf8'));
+    if (!isRecord(parsed) || !Array.isArray(parsed['browsers'])) {
+      cachedManifest = null;
+      return undefined;
+    }
+    const descriptors = new Map<string, BrowserDescriptor>();
+    for (const entry of parsed['browsers']) {
+      if (!isRecord(entry)) continue;
+      const name = entry['name'];
+      const revision = entry['revision'];
+      const revisionOverrides = entry['revisionOverrides'];
+      if (typeof name !== 'string' || typeof revision !== 'string' || revision === '') continue;
+      const hasRevisionOverrides = isRecord(revisionOverrides) && Object.keys(revisionOverrides).length > 0;
+      descriptors.set(name, { revision, hasRevisionOverrides });
+    }
+    cachedManifest = { packageRoot, descriptors };
+    return cachedManifest;
+  } catch {
+    cachedManifest = null;
+    return undefined;
+  }
+}
 
 /** The executable of `chromium_headless_shell-<revision>` under `browsersPath`, once it finished installing. */
 function headlessShellExecutable(browsersPath: string, revision: string): string | undefined {
@@ -21,12 +139,69 @@ function headlessShellExecutable(browsersPath: string, revision: string): string
 }
 
 /**
+ * Resolves an installed Linux x64/arm64 browser executable from
+ * `playwright-core/browsers.json` without importing `playwright-core`. Only
+ * returns a verified on-disk path; any miss, override, or error returns
+ * `undefined` so the caller falls back to Playwright.
+ */
+function fastInstalledExecutable(
+  name: BrowserName,
+  env: NodeJS.ProcessEnv,
+  headed: boolean,
+  browsersPath: string,
+  manifest: PlaywrightManifest | undefined,
+): string | undefined {
+  try {
+    if (
+      playwrightEnv(env, 'PLAYWRIGHT_HOST_PLATFORM_OVERRIDE') ||
+      playwrightEnv(process.env, 'PLAYWRIGHT_HOST_PLATFORM_OVERRIDE')
+    ) {
+      return undefined;
+    }
+    const platform = linuxPlatform();
+    if (platform === undefined || manifest === undefined) return undefined;
+    const descriptorName: DescriptorName = !headed && name === 'chromium' ? 'chromium-headless-shell' : name;
+    const descriptor = manifest.descriptors.get(descriptorName);
+    if (descriptor === undefined || descriptor.revision === '' || descriptor.hasRevisionOverrides) return undefined;
+    const relativePath = EXECUTABLE_PATHS[descriptorName][platform];
+    if (descriptorName === 'chromium-headless-shell') {
+      const shellRoot = path.join(browsersPath, `chromium_headless_shell-${descriptor.revision}`);
+      if (!existsSync(path.join(shellRoot, 'INSTALLATION_COMPLETE'))) return undefined;
+      const expected = path.join(shellRoot, ...relativePath);
+      if (existsSync(expected)) return expected;
+      return headlessShellExecutable(browsersPath, descriptor.revision);
+    }
+    const candidate = path.join(browsersPath, `${descriptorName}-${descriptor.revision}`, ...relativePath);
+    return existsSync(candidate) ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The executable of the build the run launches (headless shell for headless chromium, else the
  * full build), false when it is not on disk, or undefined when `env` points at another cache
  * than this process loaded.
  */
 async function installedExecutable(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean): Promise<string | false | undefined> {
-  if (env['PLAYWRIGHT_BROWSERS_PATH'] !== process.env['PLAYWRIGHT_BROWSERS_PATH']) return undefined;
+  if (playwrightEnv(env, 'PLAYWRIGHT_BROWSERS_PATH') !== playwrightEnv(process.env, 'PLAYWRIGHT_BROWSERS_PATH')) {
+    return undefined;
+  }
+  if (process.platform === 'linux') {
+    const manifest = playwrightManifest();
+    const envRoot = resolveLinuxBrowsersPath(manifest?.packageRoot, env);
+    const processRoot = resolveLinuxBrowsersPath(manifest?.packageRoot, process.env);
+    // Relative `PLAYWRIGHT_BROWSERS_PATH` (via `INIT_CWD` and its npm-config aliases) and
+    // default caches (via `XDG_CACHE_HOME`) can still resolve to different directories even
+    // when the raw `PLAYWRIGHT_BROWSERS_PATH` strings match; defer on a known mismatch.
+    if (envRoot !== undefined && processRoot !== undefined) {
+      if (envRoot !== processRoot) return undefined;
+      const fast = fastInstalledExecutable(name, env, headed, envRoot, manifest);
+      if (fast !== undefined) return fast;
+    }
+    // If either root could not be resolved, never claim a fast-path hit; fall through to
+    // legacy Playwright where safe.
+  }
   try {
     const executable = (await browserType(name)).executablePath();
     if (headed || name !== 'chromium') return existsSync(executable) && executable;
