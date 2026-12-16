@@ -1,7 +1,7 @@
 /** Synchronous registration during module evaluation. */
 
 import { realPath } from './real-path.ts';
-import { findSourceMap, type SourceMap, type SourceOrigin } from 'node:module';
+import { findSourceMap, type SourceMap, type SourceMapping } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCallSites, type CallSiteObject } from 'node:util';
@@ -736,8 +736,8 @@ const OTHER_URL_SCHEME = /^[a-zA-Z][a-zA-Z\d+\-.]+:/;
 
 /**
  * Cached classification of one V8 `CallSiteObject.scriptName` for a single
- * collection, avoiding repeated URL parsing, `realPath`, and `findSourceMap`
- * lookups across tests and helpers.
+ * collection, avoiding repeated URL parsing, `realPath`, and source-map
+ * classification across tests and helpers.
  */
 interface ScriptInfo {
   readonly file: string | undefined;
@@ -819,31 +819,26 @@ function resolveMapSource(source: string, sourceRoot: string | undefined, script
   return path.resolve(path.dirname(scriptFile), cleanSource);
 }
 
-/** Whether `SourceMap.prototype.findOrigin` returned a mapped origin rather than `{}`. */
-function isSourceOrigin(origin: SourceOrigin | object): origin is SourceOrigin {
+/** Whether `SourceMap.prototype.findEntry` returned a mapped entry rather than `{}`. */
+function isSourceMapping(entry: SourceMapping | object): entry is SourceMapping {
   return (
-    'fileName' in origin &&
-    typeof origin.fileName === 'string' &&
-    origin.fileName !== '' &&
-    'lineNumber' in origin &&
-    typeof origin.lineNumber === 'number' &&
-    'columnNumber' in origin &&
-    typeof origin.columnNumber === 'number'
+    'originalSource' in entry &&
+    typeof entry.originalSource === 'string' &&
+    entry.originalSource !== '' &&
+    'originalLine' in entry &&
+    typeof entry.originalLine === 'number' &&
+    'originalColumn' in entry &&
+    typeof entry.originalColumn === 'number'
   );
 }
 
-/** Inspects `scriptName`'s source map once and records whether it preserves the frame's file/runner classification. */
-function inspectScriptSourceMap(scriptName: string, info: ScriptInfo): void {
-  if (scriptName === '' || scriptName.startsWith('node:')) {
-    info.sourceMapState = 'none';
-    return;
-  }
-  const map = findSourceMap(scriptName);
+/** Classifies `map` for `info` and records whether it preserves the frame's file/runner classification. */
+function inspectScriptSourceMap(info: ScriptInfo, map: SourceMap | undefined): void {
+  info.sourceMap = map;
   if (map === undefined) {
     info.sourceMapState = 'none';
     return;
   }
-  info.sourceMap = map;
   if (info.file === undefined) {
     info.sourceMapState = 'relocated';
     return;
@@ -873,7 +868,7 @@ function inspectScriptSourceMap(scriptName: string, info: ScriptInfo): void {
   info.sourceMapState = 'relocated';
 }
 
-/** Returns cached metadata for `scriptName`, lazily inspecting its source map when `sourceMapsEnabled` is true. */
+/** Returns cached metadata for `scriptName`, revalidating its source map when `sourceMapsEnabled` is true. */
 function scriptInfo(scriptName: string, sourceMapsEnabled: boolean, cache: ScriptCache): ScriptInfo {
   let info = cache.get(scriptName);
   if (info === undefined) {
@@ -889,16 +884,26 @@ function scriptInfo(scriptName: string, sourceMapsEnabled: boolean, cache: Scrip
     };
     cache.set(scriptName, info);
   }
-  if (sourceMapsEnabled && info.sourceMapState === 'unchecked') {
-    inspectScriptSourceMap(scriptName, info);
+  if (sourceMapsEnabled) {
+    if (scriptName === '' || scriptName.startsWith('node:')) {
+      if (info.sourceMapState === 'unchecked') info.sourceMapState = 'none';
+    } else {
+      // A CJS module cleared from require.cache and re-required within one collection can gain or replace its source map.
+      const map = findSourceMap(scriptName);
+      if (info.sourceMapState === 'unchecked' || map !== info.sourceMap) {
+        inspectScriptSourceMap(info, map);
+      }
+    }
   }
   return info;
 }
 
 /**
- * Resolves a single call site to its `SourceLocation`, calling `findOrigin`
- * only when a verified same-file source map is active. Returns `undefined` if
- * the mapped position cannot be verified, signaling fallback.
+ * Resolves a single call site to its `SourceLocation`, calling `findEntry`
+ * only when a verified same-file source map is active. Uses `findEntry` rather
+ * than `findOrigin` because V8's `Error.stack` reports the entry's original
+ * position verbatim without extrapolating offsets past the segment start.
+ * Returns `undefined` if the mapped position cannot be verified, signaling fallback.
  */
 function siteLocation(site: CallSiteObject, info: ScriptInfo, sourceMapsEnabled: boolean): SourceLocation | undefined {
   const { file } = info;
@@ -906,14 +911,16 @@ function siteLocation(site: CallSiteObject, info: ScriptInfo, sourceMapsEnabled:
   if (!sourceMapsEnabled || info.sourceMapState === 'none' || info.sourceMap === undefined) {
     return { file, line: site.lineNumber, column: site.columnNumber };
   }
-  const origin = info.sourceMap.findOrigin(site.lineNumber, site.columnNumber);
-  if (!isSourceOrigin(origin)) {
+  const entry = info.sourceMap.findEntry(site.lineNumber - 1, site.columnNumber - 1);
+  if (!isSourceMapping(entry)) {
     return { file, line: site.lineNumber, column: site.columnNumber };
   }
-  if (origin.lineNumber < 1 || origin.columnNumber < 1) return undefined;
-  const originFile = resolveMapSource(origin.fileName, undefined, file);
+  const line = entry.originalLine + 1;
+  const column = entry.originalColumn + 1;
+  if (line < 1 || column < 1) return undefined;
+  const originFile = resolveMapSource(entry.originalSource, undefined, file);
   if (originFile !== file) return undefined;
-  return { file: originFile, line: origin.lineNumber, column: origin.columnNumber };
+  return { file: originFile, line, column };
 }
 
 /**

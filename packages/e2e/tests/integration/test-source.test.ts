@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Report } from '../../src/index.ts';
 import { createProject } from '../helpers/run-project.ts';
 
@@ -88,6 +88,18 @@ describe('test source location', () => {
     'tests/shared/declarations.ts': SHARED,
   });
   let report: Report;
+  let runOutput = '';
+
+  beforeAll(async () => {
+    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
+      cwd: project.dir,
+      env: { ...process.env, CI: '' },
+    }).catch((error: { stdout?: string; stderr?: string }) => error);
+    runOutput = `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`;
+    report = JSON.parse(
+      readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'),
+    ) as Report;
+  });
 
   afterAll(() => {
     project.cleanup();
@@ -99,15 +111,8 @@ describe('test source location', () => {
     return result!.source;
   };
 
-  it('runs the project once with source maps as users see them', async () => {
-    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
-      cwd: project.dir,
-      env: { ...process.env, CI: '' },
-    }).catch((error: { stdout?: string; stderr?: string }) => error);
-    report = JSON.parse(
-      readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'),
-    ) as Report;
-    expect(report.run.status, `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`).toBe('passed');
+  it('runs the project once with source maps as users see them', () => {
+    expect(report.run.status, runOutput).toBe('passed');
     expect(report.run.results).toHaveLength(3);
   });
 
@@ -481,6 +486,45 @@ test('same-file relative source map', async () => {});
 ${inlineMap(['same-file-map.e2e.js'], ';;AAUA', '../tests/')}
 `;
 
+/** Compiled `.js` with `;;AAUA` (3:1 -> 11:1) where `test()` sits on line 4 col 1 and `test.each()` on line 5. */
+const SAME_FILE_MAP_AFTER_LINE_JS = `import { test } from 'e2e';
+
+
+test('same-file map past mapped line', async () => {});
+test.each(['p'])('same-file map each past mapped line %s', async () => {});
+${inlineMap(['same-file-map-after-line.e2e.js'], ';;AAUA', '../tests/')}
+`;
+
+/** Compiled `.js` with `;;AAUA` (3:1 -> 11:1) where `test()` sits at line 3 col 5 (indented). */
+const SAME_FILE_MAP_INDENTED_JS = `import { test } from 'e2e';
+
+    test('same-file map indented column', async () => {});
+${inlineMap(['same-file-map-indented.e2e.js'], ';;AAUA', '../tests/')}
+`;
+
+/** CJS helper initially carrying no source map, then rewritten with an inline map and re-required in one collection. */
+const RELOADABLE_CJS = `const { test } = require('e2e');
+
+test('from cjs helper before reload', async () => {});
+`;
+
+const RELOAD_CJS_TEST = `import { readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const helperPath = require.resolve('../support/reloadable.cjs');
+const original = readFileSync(helperPath, 'utf8');
+require(helperPath);
+try {
+  const map = ${JSON.stringify(inlineMap(['../tests/reload-cjs.e2e.ts'], ';;AAUA'))};
+  writeFileSync(helperPath, \`const { test } = require('e2e');\\n\\ntest('from cjs helper after reload', async () => {});\\n\${map}\\n\`, 'utf8');
+  delete require.cache[helperPath];
+  require(helperPath);
+} finally {
+  writeFileSync(helperPath, original, 'utf8');
+}
+`;
+
 /** Compiled `.js` helper whose inline source map relocates its frame into `moduleFile` line 11, col 1. */
 const SM_INTO_MODULE_HELPER = `import { test } from 'e2e';
 export function runMapped(title) {
@@ -538,6 +582,7 @@ describe('test source location fast-path parity', () => {
     'support/sm-into-module.js': SM_INTO_MODULE_HELPER,
     'support/sm-into-runner.js': SM_INTO_RUNNER_HELPER,
     'support/sm-into-nm.js': SM_INTO_NM_HELPER,
+    'support/reloadable.cjs': RELOADABLE_CJS,
     'tests/shared/dynamic-registrar.ts': DYNAMIC_REGISTRAR,
     'tests/shared/cjs-registrar.cjs': CJS_REGISTRAR,
     'tests/shared/shared-registrar.ts': SHARED_REGISTRAR,
@@ -554,13 +599,26 @@ describe('test source location fast-path parity', () => {
     'tests/registrar-b.e2e.ts': SHARED_IMPORTER_B,
     'tests/multi-helper.e2e.ts': MULTI_HELPER_TEST,
     'tests/wrapped-helper.e2e.ts': WRAPPED_HELPER_TEST,
+    'tests/reload-cjs.e2e.ts': RELOAD_CJS_TEST,
     'tests/same-file-map.e2e.js': SAME_FILE_MAP_JS,
+    'tests/same-file-map-after-line.e2e.js': SAME_FILE_MAP_AFTER_LINE_JS,
+    'tests/same-file-map-indented.e2e.js': SAME_FILE_MAP_INDENTED_JS,
     'tests/sm-into-module.e2e.ts': SM_INTO_MODULE_TEST,
     'tests/sm-runner-entry.e2e.ts': SM_RUNNER_ENTRY,
     'tests/sm-nm-entry.e2e.ts': SM_NM_ENTRY,
   });
   const env = { ...process.env, CI: '' };
   let report: Report;
+  let runOutput = '';
+
+  beforeAll(async () => {
+    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
+      cwd: project.dir,
+      env,
+    }).catch((error: { stdout?: string; stderr?: string }) => error);
+    runOutput = `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`;
+    report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report;
+  });
 
   afterAll(() => {
     project.cleanup();
@@ -572,15 +630,10 @@ describe('test source location fast-path parity', () => {
     return result!.source;
   };
 
-  it('runs every format, helper, async, dynamic import, registrar, and source-map parity fixture', async () => {
-    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
-      cwd: project.dir,
-      env,
-    }).catch((error: { stdout?: string; stderr?: string }) => error);
-    report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report;
-    expect(report.run.status, `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`).toBe('passed');
-    // 1 js + 1 cts + 1 deep + 1 async + 1 async-cjs + 3*2 dynamic + 1*2 shared registrar + 2 multi + 4 wrapped helper + 4 source-map = 23
-    expect(report.run.results).toHaveLength(23);
+  it('runs every format, helper, async, dynamic import, registrar, and source-map parity fixture', () => {
+    expect(report.run.status, runOutput).toBe('passed');
+    // 1 js + 1 cts + 1 deep + 1 async + 1 async-cjs + 3*2 dynamic + 1*2 shared registrar + 2 multi + 4 wrapped helper + 2 reload-cjs + 7 source-map = 28
+    expect(report.run.results).toHaveLength(28);
   });
 
   it('captures direct .js and .cts test declarations', () => {
@@ -660,6 +713,31 @@ describe('test source location fast-path parity', () => {
       line: 11,
       column: 1,
     });
+    expect(sourceOf('same-file map past mapped line')).toEqual({
+      file: 'tests/same-file-map-after-line.e2e.js',
+      line: 11,
+      column: 1,
+    });
+    expect(sourceOf('same-file map each past mapped line p')).toEqual({
+      file: 'tests/same-file-map-after-line.e2e.js',
+      line: 11,
+      column: 1,
+    });
+    expect(sourceOf('same-file map indented column')).toEqual({
+      file: 'tests/same-file-map-indented.e2e.js',
+      line: 11,
+      column: 1,
+    });
+    expect(sourceOf('from cjs helper before reload')).toEqual({
+      file: 'tests/reload-cjs.e2e.ts',
+      line: 7,
+      column: 1,
+    });
+    expect(sourceOf('from cjs helper after reload')).toEqual({
+      file: 'tests/reload-cjs.e2e.ts',
+      line: 11,
+      column: 1,
+    });
     expect(sourceOf('relocated into moduleFile')).toEqual({
       file: 'tests/sm-into-module.e2e.ts',
       line: 11,
@@ -677,7 +755,7 @@ describe('test source location fast-path parity', () => {
     });
   });
 
-  it('selects .js, .cts, deep, async, and async-cjs tests via file:line CLI positionals', async () => {
+  it('selects .js, .cts, deep, async, async-cjs, and source-mapped tests via file:line CLI positionals', async () => {
     const listed = await execFileAsync(
       process.execPath,
       [
@@ -690,6 +768,7 @@ describe('test source location fast-path parity', () => {
         'tests/deep.e2e.ts:3',
         'tests/async-helper.e2e.ts:3',
         'tests/async-cjs.e2e.ts:3',
+        'tests/same-file-map-after-line.e2e.js:11',
       ],
       { cwd: project.dir, env },
     );
@@ -700,6 +779,8 @@ describe('test source location fast-path parity', () => {
       'declares its source past 200 frames',
       'declares its source in cts',
       'declares its source in js',
+      'same-file map past mapped line',
+      'same-file map each past mapped line p',
     ]);
   });
 });
