@@ -731,8 +731,39 @@ const NODE_MODULES_SEGMENT = /[\\/]node_modules[\\/]/;
  */
 const STACK_FRAME = /^at (?:async )?(?:[^(]*? \()?(.+?):(\d+)(?::(\d+))?\)?$/;
 
-/** A non-`file:` URL scheme (two or more chars before `:`, excluding Windows drive letters like `C:`). */
-const OTHER_URL_SCHEME = /^[a-zA-Z][a-zA-Z\d+\-.]+:/;
+/**
+ * Matches Node.js's built-in `Error.prepareStackTrace` wrapper (`lib/internal/errors.js`),
+ * which delegates directly to V8/Node's default formatter rather than installing user formatting.
+ */
+const DEFAULT_PREPARE_STACK_TRACE = /^function ErrorPrepareStackTrace\(\s*error\s*,\s*trace\s*\)\s*\{\s*return internalPrepareStackTrace\(\s*error\s*,\s*trace\s*\);\s*\}$/;
+
+/** Cached verified reference to Node.js's built-in `ErrorPrepareStackTrace` wrapper. */
+let verifiedDefaultPrepareStackTrace: typeof Error.prepareStackTrace;
+
+/**
+ * Whether `Error.prepareStackTrace` is unset or still Node.js's built-in
+ * default wrapper. Any custom formatter (installed before or after this module
+ * loads, e.g. via `--import` preload) returns `false` so registration falls
+ * back to `userFramesSlow()` and honors the custom formatter.
+ */
+function usesDefaultStackFormatter(): boolean {
+  const prepare = Error.prepareStackTrace;
+  if (prepare === undefined) return true;
+  if (prepare === verifiedDefaultPrepareStackTrace) return true;
+  if (typeof prepare !== 'function' || prepare.name !== 'ErrorPrepareStackTrace') return false;
+  // Inspect Function.prototype.toString rather than capturing at module load so
+  // a pre-import custom formatter is never accepted as default, then cache the
+  // verified native reference so steady-state calls are a single === check.
+  try {
+    if (DEFAULT_PREPARE_STACK_TRACE.test(Function.prototype.toString.call(prepare))) {
+      verifiedDefaultPrepareStackTrace = prepare;
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 
 /**
  * Cached classification of one V8 `CallSiteObject.scriptName` for a single
@@ -788,35 +819,13 @@ function scriptPath(scriptName: string): string | undefined {
   return path.isAbsolute(scriptName) ? scriptName : undefined;
 }
 
-/** Drops a URL query or fragment suffix from a source-map path for filesystem comparison. */
-function stripQueryAndHash(raw: string): string {
-  const query = raw.indexOf('?');
-  const hash = raw.indexOf('#');
-  const cut = query === -1 ? hash : hash === -1 ? query : Math.min(query, hash);
-  return cut === -1 ? raw : raw.slice(0, cut);
-}
-
 /**
- * Resolves one source-map source entry (with optional `sourceRoot`) against
- * `scriptFile`'s directory to an absolute filesystem path, or `undefined` when
- * it does not resolve to a local path.
+ * Converts a normalized source-map `sources` or `originalSource` URL to a
+ * filesystem path when it is a `file:` URL, or `undefined` for any non-`file:`
+ * source so the caller falls back conservatively.
  */
-function resolveMapSource(source: string, sourceRoot: string | undefined, scriptFile: string): string | undefined {
-  if (source === '') return undefined;
-  if (source.startsWith('file:')) return scriptPath(source);
-  if (OTHER_URL_SCHEME.test(source)) return undefined;
-  const cleanSource = stripQueryAndHash(source);
-  if (path.isAbsolute(cleanSource)) return path.normalize(cleanSource);
-  if (sourceRoot !== undefined && sourceRoot !== '') {
-    if (sourceRoot.startsWith('file:')) {
-      const rootDir = scriptPath(sourceRoot);
-      return rootDir === undefined ? undefined : path.resolve(rootDir, cleanSource);
-    }
-    if (OTHER_URL_SCHEME.test(sourceRoot)) return undefined;
-    const baseDir = path.resolve(path.dirname(scriptFile), stripQueryAndHash(sourceRoot));
-    return path.resolve(baseDir, cleanSource);
-  }
-  return path.resolve(path.dirname(scriptFile), cleanSource);
+function resolveMapSource(source: string): string | undefined {
+  return source.startsWith('file:') ? scriptPath(source) : undefined;
 }
 
 /** Whether `SourceMap.prototype.findEntry` returned a mapped entry rather than `{}`. */
@@ -849,19 +858,18 @@ function inspectScriptSourceMap(info: ScriptInfo, map: SourceMap | undefined): v
     info.sourceMapState = 'relocated';
     return;
   }
-  const sourceRoot = typeof map.payload.sourceRoot === 'string' ? map.payload.sourceRoot : undefined;
   if (info.runner) {
     // Runner `dist/` maps into `src/`: both sit inside `RUNNER_ROOTS`, so every mapped frame is still skipped.
     const allInRunner = rawSources.every((entry) => {
       if (typeof entry !== 'string') return false;
-      const resolved = resolveMapSource(entry, sourceRoot, info.file!);
+      const resolved = resolveMapSource(entry);
       return resolved !== undefined && isRunnerPath(resolved);
     });
     info.sourceMapState = allInRunner ? 'runner' : 'relocated';
     return;
   }
   const first: unknown = rawSources[0];
-  if (rawSources.length === 1 && typeof first === 'string' && resolveMapSource(first, sourceRoot, info.file) === info.file) {
+  if (rawSources.length === 1 && typeof first === 'string' && resolveMapSource(first) === info.file) {
     info.sourceMapState = 'same-file';
     return;
   }
@@ -918,7 +926,7 @@ function siteLocation(site: CallSiteObject, info: ScriptInfo, sourceMapsEnabled:
   const line = entry.originalLine + 1;
   const column = entry.originalColumn + 1;
   if (line < 1 || column < 1) return undefined;
-  const originFile = resolveMapSource(entry.originalSource, undefined, file);
+  const originFile = resolveMapSource(entry.originalSource);
   if (originFile !== file) return undefined;
   return { file: originFile, line, column };
 }
@@ -1002,7 +1010,7 @@ function captureSource(
     }
     return selectSource(moduleFile, captured.frames);
   }
-  if (!onBun) {
+  if (!onBun && usesDefaultStackFormatter()) {
     const activeCache = cache ?? new Map<string, ScriptInfo>();
     const sites = getCallSites(DIRECT_FRAMES, { sourceMap: false });
     const sourceMapsEnabled = process.sourceMapsEnabled;
@@ -1066,7 +1074,7 @@ function captureSource(
  * `userFramesSlow()` on any ambiguity while retaining registrar metadata.
  */
 function userFramesFast(moduleFile: string | undefined, cache?: ScriptCache): CapturedFrames {
-  if (!onBun) {
+  if (!onBun && usesDefaultStackFormatter()) {
     const activeCache = cache ?? new Map<string, ScriptInfo>();
     const sites = getCallSites(DIRECT_FRAMES, { sourceMap: false });
     const sourceMapsEnabled = process.sourceMapsEnabled;
@@ -1150,9 +1158,11 @@ function rowFrames(opened: CapturedFrames, current: CapturedFrames): CapturedFra
   if (opened.fast === current.fast) {
     openingCallers = opened.frames.slice(1);
     callers = current.frames.slice(1);
-  } else if (opened.loaderCut !== undefined && current.loaderCut !== undefined) {
+  } else if (opened.loaderCut !== undefined) {
+    // A table opened before top-level `await` has `loaderCut`, while the
+    // post-`await` invocation runs in a microtask whose stack may omit `MODULE_LOADER`.
     openingCallers = opened.frames.slice(1, opened.loaderCut);
-    callers = current.frames.slice(1, current.loaderCut);
+    callers = current.loaderCut === undefined ? current.frames.slice(1) : current.frames.slice(1, current.loaderCut);
   } else {
     return current;
   }
