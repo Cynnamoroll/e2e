@@ -5,10 +5,12 @@
  */
 
 import nodeModule from 'node:module';
+import { captureTrustedDefaultStackFormatter } from '../../internal/default-stack-formatter.ts';
 import { onBun } from '../../internal/runtime.ts';
 import type { ChildProcessInbound } from './protocol.ts';
 
 if (!onBun) nodeModule.enableCompileCache?.();
+captureTrustedDefaultStackFormatter();
 
 if (process.send === undefined) {
   process.stderr.write('e2e worker requires an IPC channel\n');

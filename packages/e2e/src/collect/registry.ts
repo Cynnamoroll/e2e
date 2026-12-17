@@ -4,7 +4,7 @@ import { realPath } from './real-path.ts';
 import { findSourceMap, type SourceMap, type SourceMapping } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getCallSites, types, type CallSiteObject } from 'node:util';
+import { getCallSites, type CallSiteObject } from 'node:util';
 import { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
@@ -23,6 +23,7 @@ import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import { fixtureNames, type FixtureUserFn } from './fixture-names.ts';
 import { checkDeclaredFixtures, describeFixture, describeUser } from './fixture-plan.ts';
 import { DIRECT_FRAMES, evaluatingModule, MODULE_LOADER } from './evaluating-module.ts';
+import { usesDefaultStackFormatter } from '../internal/default-stack-formatter.ts';
 import { onBun } from '../internal/runtime.ts';
 import { fixtureIdentities } from './fixture-identity.ts';
 import { checkParallel, checkParallelNesting, configuredParallel } from './parallel.ts';
@@ -730,41 +731,6 @@ const NODE_MODULES_SEGMENT = /[\\/]node_modules[\\/]/;
  * column out of a module's top-level frame.
  */
 const STACK_FRAME = /^at (?:async )?(?:[^(]*? \()?(.+?):(\d+)(?::(\d+))?\)?$/;
-
-/**
- * Matches Node.js's built-in `Error.prepareStackTrace` wrapper (`lib/internal/errors.js`),
- * which delegates directly to V8/Node's default formatter rather than installing user formatting.
- */
-const DEFAULT_PREPARE_STACK_TRACE = /^function ErrorPrepareStackTrace\(\s*error\s*,\s*trace\s*\)\s*\{\s*return (?:internalPrepareStackTrace|formatStackTrace)\(\s*error\s*,\s*trace\s*\);\s*\}$/;
-
-/** Cached verified reference to Node.js's built-in `ErrorPrepareStackTrace` wrapper. */
-let verifiedDefaultPrepareStackTrace: typeof Error.prepareStackTrace;
-
-/**
- * Whether `Error.prepareStackTrace` is unset or still Node.js's built-in
- * default wrapper. Any custom formatter (installed before or after this module
- * loads, e.g. via `--import` preload) returns `false` so registration falls
- * back to `userFramesSlow()` and honors the custom formatter.
- */
-function usesDefaultStackFormatter(): boolean {
-  const prepare = Error.prepareStackTrace;
-  if (prepare === undefined) return true;
-  if (prepare === verifiedDefaultPrepareStackTrace) return true;
-  if (typeof prepare !== 'function') return false;
-  // Inspect Function.prototype.toString rather than capturing at module load so
-  // a pre-import custom formatter is never accepted as default, reject callable
-  // Proxies and throwing `.name` getters, then cache the verified native reference.
-  try {
-    if (types.isProxy(prepare) || prepare.name !== 'ErrorPrepareStackTrace') return false;
-    if (DEFAULT_PREPARE_STACK_TRACE.test(Function.prototype.toString.call(prepare))) {
-      verifiedDefaultPrepareStackTrace = prepare;
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
 
 /**
  * Cached classification of one V8 `CallSiteObject.scriptName` for a single

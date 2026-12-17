@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import nodeModule from 'node:module';
+import { captureTrustedDefaultStackFormatter } from '../internal/default-stack-formatter.ts';
 import { onBun, unsupportedRuntimeMessage } from '../internal/runtime.ts';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import { ignoreBrokenPipes } from './broken-pipe.ts';
@@ -33,6 +34,7 @@ if (process.argv.length === 3 && (process.argv[2] === '--version' || process.arg
 } else {
   if (!onBun) nodeModule.enableCompileCache?.();
 
+  captureTrustedDefaultStackFormatter();
   const { main } = await import('./index.ts');
   await main(process.argv);
   const { exitAfterGrace, exitIfStopped } = await import('./run-output.ts');

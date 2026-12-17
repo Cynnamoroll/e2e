@@ -938,9 +938,10 @@ try {
 `;
 
 /**
- * Covers `formatStackTrace` default delegate retention, callable Proxy edge
- * cases (throwing `.name` getter and `apply` trap wrapping the default
- * formatter), and mixed-mode `rowFrames()` with a caller beyond `MODULE_LOADER`.
+ * Covers verbatim-source-text post-import formatter clones, trusted startup
+ * default retention, callable Proxy edge cases (throwing `.name` getter and
+ * `apply` trap wrapping the default formatter), and mixed-mode `rowFrames()`
+ * with a caller beyond `MODULE_LOADER`.
  */
 const FORMATTER_EDGE_CASES_TEST = `import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -957,15 +958,16 @@ util.getCallSites = () => [
 ];
 syncBuiltinESMExports();
 try {
-  const formatStackTrace = originalPrepare;
+  const internalPrepareStackTrace = () => \`Error\\n    at \${selfFile}:66:3\`;
   Error.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
-    return formatStackTrace(error, trace);
+    return internalPrepareStackTrace(error, trace);
   };
   try {
-    test('formatStackTrace delegate fast path', async () => {});
+    test('same-source clone bypasses fast path', async () => {});
   } finally {
     Error.prepareStackTrace = originalPrepare;
   }
+  test('trusted startup default keeps fast path', async () => {});
 } finally {
   util.getCallSites = originalGetCallSites;
   syncBuiltinESMExports();
@@ -1009,6 +1011,31 @@ try {
 }
 `;
 
+/** Preload script installing a spoofed formatter with Node's exact `ErrorPrepareStackTrace` source text. */
+const SPOOF_PRELOAD_FORMATTER = `import path from 'node:path';
+
+const target = path.resolve(process.cwd(), 'tests/spoofed-preload.e2e.ts');
+const original = Error.prepareStackTrace;
+const internalPrepareStackTrace = (error, sites) => {
+  if (sites.some((site) => site.getFileName()?.includes('spoofed-preload.e2e.ts'))) {
+    return \`Error\\n    at \${target}:99:7\`;
+  }
+  return typeof original === 'function'
+    ? original(error, sites)
+    : [String(error), ...sites.map((site) => \`    at \${String(site)}\`)].join('\\n');
+};
+Error.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
+  return internalPrepareStackTrace(error, trace);
+};
+`;
+
+const SPOOF_PRELOADED_TEST = `import { test } from 'e2e';
+
+test('spoofed preload plain', async () => {});
+test.each(['a'])('spoofed preload each %s', async () => {});
+test.for(['b'])('spoofed preload for %s', async () => {});
+`;
+
 describe('custom Error.prepareStackTrace parity', () => {
   const postProject = createProject({
     'e2e.config.ts': PARITY_CONFIG,
@@ -1023,11 +1050,25 @@ describe('custom Error.prepareStackTrace parity', () => {
     'e2e.config.ts': PARITY_CONFIG,
     'tests/formatter-edge-cases.e2e.js': FORMATTER_EDGE_CASES_TEST,
   });
+  const spoofPreloadProject = createProject({
+    'e2e.config.ts': CONFIG,
+    'spoof-preload.mjs': SPOOF_PRELOAD_FORMATTER,
+    'tests/spoofed-preload.e2e.ts': SPOOF_PRELOADED_TEST,
+  });
   const env: NodeJS.ProcessEnv = { ...process.env, CI: '' };
   const preloadUrl = pathToFileURL(path.join(preloadProject.dir, 'preload.mjs')).href;
   const preloadEnv: NodeJS.ProcessEnv = {
     ...env,
     NODE_OPTIONS: [env['NODE_OPTIONS'], `--import ${preloadUrl}`].filter(Boolean).join(' '),
+  };
+  const spoofPreloadUrl = pathToFileURL(path.join(spoofPreloadProject.dir, 'spoof-preload.mjs')).href;
+  const spoofPreloadEnv: NodeJS.ProcessEnv = {
+    ...env,
+    NODE_OPTIONS: [env['NODE_OPTIONS'], `--import ${spoofPreloadUrl}`].filter(Boolean).join(' '),
+  };
+  const spoofPreloadEqEnv: NodeJS.ProcessEnv = {
+    ...env,
+    NODE_OPTIONS: [env['NODE_OPTIONS'], `--import=${spoofPreloadUrl}`].filter(Boolean).join(' '),
   };
   let postReport: Report;
   let postOutput = '';
@@ -1035,6 +1076,8 @@ describe('custom Error.prepareStackTrace parity', () => {
   let preloadOutput = '';
   let edgeReport: Report;
   let edgeOutput = '';
+  let spoofPreloadReport: Report;
+  let spoofPreloadOutput = '';
 
   beforeAll(async () => {
     const postOutcome = await execFileAsync(process.execPath, [CLI, 'run'], {
@@ -1057,12 +1100,20 @@ describe('custom Error.prepareStackTrace parity', () => {
     }).catch((error: { stdout?: string; stderr?: string }) => error);
     edgeOutput = `${edgeOutcome.stdout ?? ''}${edgeOutcome.stderr ?? ''}`;
     edgeReport = JSON.parse(readFileSync(path.join(edgeProject.dir, '.e2e', 'report.json'), 'utf8')) as Report;
+
+    const spoofPreloadOutcome = await execFileAsync(process.execPath, [CLI, 'run'], {
+      cwd: spoofPreloadProject.dir,
+      env: spoofPreloadEnv,
+    }).catch((error: { stdout?: string; stderr?: string }) => error);
+    spoofPreloadOutput = `${spoofPreloadOutcome.stdout ?? ''}${spoofPreloadOutcome.stderr ?? ''}`;
+    spoofPreloadReport = JSON.parse(readFileSync(path.join(spoofPreloadProject.dir, '.e2e', 'report.json'), 'utf8')) as Report;
   });
 
   afterAll(() => {
     postProject.cleanup();
     preloadProject.cleanup();
     edgeProject.cleanup();
+    spoofPreloadProject.cleanup();
   });
 
   const sourceIn = (report: Report, title: string) => {
@@ -1164,10 +1215,15 @@ describe('custom Error.prepareStackTrace parity', () => {
     ]);
   });
 
-  it('handles formatStackTrace delegate, callable Proxy formatters, and mixed-mode rowFrames callers past MODULE_LOADER', async () => {
+  it('rejects same-source clones, handles callable Proxy formatters, and preserves mixed-mode rowFrames callers past MODULE_LOADER', async () => {
     expect(edgeReport.run.status, edgeOutput).toBe('passed');
-    expect(edgeReport.run.results).toHaveLength(5);
-    expect(sourceIn(edgeReport, 'formatStackTrace delegate fast path')).toEqual({
+    expect(edgeReport.run.results).toHaveLength(6);
+    expect(sourceIn(edgeReport, 'same-source clone bypasses fast path')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 66,
+      column: 3,
+    });
+    expect(sourceIn(edgeReport, 'trusted startup default keeps fast path')).toEqual({
       file: 'tests/formatter-edge-cases.e2e.js',
       line: 77,
       column: 5,
@@ -1203,6 +1259,42 @@ describe('custom Error.prepareStackTrace parity', () => {
       'proxy throwing on name plain',
       'proxy throwing on name each p',
       'mixed caller after loader m',
+    ]);
+  });
+
+  it('honors a verbatim-source-text ErrorPrepareStackTrace installed via --import preload', async () => {
+    expect(spoofPreloadReport.run.status, spoofPreloadOutput).toBe('passed');
+    expect(spoofPreloadReport.run.results).toHaveLength(3);
+    for (const title of ['spoofed preload plain', 'spoofed preload each a', 'spoofed preload for b']) {
+      expect(sourceIn(spoofPreloadReport, title), title).toEqual({
+        file: 'tests/spoofed-preload.e2e.ts',
+        line: 99,
+        column: 7,
+      });
+    }
+
+    const argvListed = await execFileAsync(
+      process.execPath,
+      ['--import', spoofPreloadUrl, CLI, 'list', '--reporter', 'json', 'tests/spoofed-preload.e2e.ts:99'],
+      { cwd: spoofPreloadProject.dir, env },
+    );
+    const argvPairs = (JSON.parse(argvListed.stdout) as { pairs: { title: string }[] }).pairs;
+    expect(argvPairs.map((pair) => pair.title)).toEqual([
+      'spoofed preload plain',
+      'spoofed preload each a',
+      'spoofed preload for b',
+    ]);
+
+    const eqListed = await execFileAsync(
+      process.execPath,
+      [CLI, 'list', '--reporter', 'json', 'tests/spoofed-preload.e2e.ts:99'],
+      { cwd: spoofPreloadProject.dir, env: spoofPreloadEqEnv },
+    );
+    const eqPairs = (JSON.parse(eqListed.stdout) as { pairs: { title: string }[] }).pairs;
+    expect(eqPairs.map((pair) => pair.title)).toEqual([
+      'spoofed preload plain',
+      'spoofed preload each a',
+      'spoofed preload for b',
     ]);
   });
 });
