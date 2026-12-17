@@ -345,12 +345,14 @@ export interface TargetSession {
   readonly domClasses: boolean;
   /** Whether the engine implements `measureViewportIntersection`, so `toBeInViewport` can refuse before it waits for a match. */
   readonly measuresViewport: boolean;
+  /** Whether `measureViewportIntersection` also accepts refs returned by `observe`, not only `locate`. */
+  readonly measuresObservedViewport: boolean;
   /** Captures one atomic agent observation; the harness redacts it downstream. */
   observe(operation: SessionCall, options?: EngineObserveOptions): Promise<Observation>;
   /** Returns each match with a fresh ref and its own fields. Only observations include children. */
   locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;
   /** Measures how much of a located node is inside the viewport, checked against the contract's shape. */
-  viewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection>;
+  viewportIntersection(ref: NodeRef, operation: SessionCall): Promise<ViewportIntersection>;
   /** Performs exactly one action on a located or observed node. */
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void>;
   /**

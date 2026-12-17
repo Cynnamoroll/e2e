@@ -128,6 +128,8 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     // Each window's console calls and uncaught errors, and the main process's console.
     logs: true,
     errors: true,
+    // Electron's viewportIntersection skips ancestors for position:fixed, so a transformed
+    // scrolling ancestor can clip a fixed target; keep observedViewportIntersection unset.
     measureViewportIntersection: (ref, call) => surface.measureViewportIntersection(ref, call),
     info: () => Promise.resolve(surface.info()),
     back: (call) => surface.back(call),

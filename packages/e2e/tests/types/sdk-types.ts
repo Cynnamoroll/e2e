@@ -3745,3 +3745,6 @@ appFixture.logs.subscribe(() => undefined, { once: true });
 // @ts-expect-error a system line has no screen: only console lines and errors name one
 ({ type: 'system', level: 'info', text: 'x', screenId: 'tab-1' }) satisfies EngineEvent;
 ({ logs: true, errors: true, dispose: async () => undefined }) satisfies EngineSessionHandle;
+({ observedViewportIntersection: true, dispose: async () => undefined }) satisfies EngineSessionHandle;
+// @ts-expect-error observedViewportIntersection is a boolean capability flag
+({ observedViewportIntersection: 'yes', dispose: async () => undefined }) satisfies EngineSessionHandle;

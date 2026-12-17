@@ -159,6 +159,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;
+  /** `measureViewportIntersection` resolves both located and observed refs through `RefRegistry.lookup`. */
+  readonly observedViewportIntersection = true;
   /** `app-log.ts` reports each console message and uncaught error with the tab it came from. */
   readonly logs = true;
   readonly errors = true;

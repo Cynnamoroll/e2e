@@ -710,6 +710,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get measuresViewport() {
       return handle?.measureViewportIntersection !== undefined;
     },
+    get measuresObservedViewport() {
+      return handle?.measureViewportIntersection !== undefined && handle.observedViewportIntersection === true;
+    },
     app,
     artifacts,
     appLog,

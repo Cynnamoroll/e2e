@@ -32,6 +32,7 @@ import type {
   PointerAction,
   PointerActionKind,
   SemanticNode,
+  ViewportIntersection,
   ViewportPoint,
 } from '@e2e-dev/core/lib/engine/index';
 import type { Locator, Screen } from '@e2e-dev/core/lib/types';
@@ -146,6 +147,10 @@ export interface FakeEngineBehavior {
   onNavigate?(url: string, index: number, screen: string | undefined): void | Promise<void>;
   /** Overrides locate; default resolves one stable node, or the scene. */
   locate?(expression: LocatorExpression, call: EngineCall, index: number): readonly SemanticNode[] | Promise<readonly SemanticNode[]>;
+  /** Declares `measureViewportIntersection` on each handle; absent leaves `measuresViewport` false. */
+  measureViewportIntersection?(ref: NodeRef, call: EngineCall, index: number): ViewportIntersection | Promise<ViewportIntersection>;
+  /** Declares `observedViewportIntersection` on each handle; absent leaves `measuresObservedViewport` false. */
+  observedViewportIntersection?: boolean;
   /** Runs on every perform, after the scene's own semantics; throw to fail it. */
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall, index: number): void | Promise<void>;
   /** Throw to fail observe; default returns one stable observation, or the scene. */
@@ -515,6 +520,15 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         if (behavior.locate !== undefined) return behavior.locate(expression, call, index);
         return sceneOf(handle, call)?.locate(expression) ?? [shownOn(call, FAKE_NODE)];
       },
+      ...(behavior.measureViewportIntersection === undefined
+        ? {}
+        : {
+            async measureViewportIntersection(ref: NodeRef, call: EngineCall) {
+              record(`measureViewportIntersection(${ref.id})`, handle, call);
+              return await behavior.measureViewportIntersection!(ref, call, index);
+            },
+          }),
+      ...(behavior.observedViewportIntersection === undefined ? {} : { observedViewportIntersection: behavior.observedViewportIntersection }),
       async perform(ref, action, call) {
         record(`perform(${ref.id},${action.kind})`, handle, call);
         calls.push({ kind: 'perform', handle: index, id: ref.id, action });

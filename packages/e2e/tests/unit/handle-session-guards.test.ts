@@ -57,6 +57,9 @@ describe('HandleSession.open refuses a half-declared handle', () => {
     ['a stopVideo that is not a function', { artifacts: { screenshot: async () => new Blob([]), startVideo: noop, stopVideo: 'stop' } }, 'must give artifacts.startVideo and stopVideo as functions'],
     ['measureViewportIntersection without locate', { measureViewportIntersection: async () => ({ intersects: true }) }, 'declares measureViewportIntersection without locate'],
     ['a measureViewportIntersection that is not a function', { locate: async () => [], measureViewportIntersection: true }, 'declares measureViewportIntersection as a non-function'],
+    ['observedViewportIntersection that is not a boolean', { observe: noop, locate: async () => [], measureViewportIntersection: async () => ({ intersects: true }), observedViewportIntersection: 'yes' }, 'declares observedViewportIntersection as string, not a boolean'],
+    ['observedViewportIntersection without measureViewportIntersection', { observe: noop, observedViewportIntersection: true }, 'declares observedViewportIntersection without measureViewportIntersection'],
+    ['observedViewportIntersection without observe', { locate: async () => [], measureViewportIntersection: async () => ({ intersects: true }), observedViewportIntersection: true }, 'declares observedViewportIntersection without observe'],
   ] as const)('%s', async (_name, members, problem) => {
     const disposed: string[] = [];
     await expect(openOver(members as never, disposed)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: `engine toy opened a handle that ${problem}` });
@@ -82,6 +85,24 @@ describe('HandleSession.open refuses a half-declared handle', () => {
     expect(session.actions).toEqual(new Set(['tap']));
     expect(session.captureState).toBeDefined();
     expect(session.artifacts.startVideo).toBeDefined();
+  });
+
+  it('tracks observedViewportIntersection separately from locate-only measureViewportIntersection', async () => {
+    const locateOnly = await openOver({
+      locate: async () => [],
+      measureViewportIntersection: async () => ({ intersects: true, ratio: 1 }),
+    });
+    expect(locateOnly.measuresViewport).toBe(true);
+    expect(locateOnly.measuresObservedViewport).toBe(false);
+
+    const observedOptIn = await openOver({
+      observe: async () => ({ root: { ref: { id: 'root', revision: '' }, role: 'group' }, viewport: { width: 100, height: 100 } }),
+      locate: async () => [],
+      measureViewportIntersection: async () => ({ intersects: true, ratio: 1 }),
+      observedViewportIntersection: true,
+    });
+    expect(observedOptIn.measuresViewport).toBe(true);
+    expect(observedOptIn.measuresObservedViewport).toBe(true);
   });
 });
 
