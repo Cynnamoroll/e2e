@@ -8,7 +8,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -30,6 +30,14 @@ function inlineMap(sources: readonly string[], mappings: string, sourceRoot?: st
     ...(sourceRoot === undefined ? {} : { sourceRoot }),
   };
   return `//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(payload)).toString('base64')}`;
+}
+
+/** Baseline CLI environment with `CI` and inherited `NODE_OPTIONS` cleared so no-preload runs stay deterministic. */
+function cleanEnv(nodeOptions?: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, CI: '' };
+  delete env['NODE_OPTIONS'];
+  if (nodeOptions !== undefined) env['NODE_OPTIONS'] = nodeOptions;
+  return env;
 }
 
 const CONFIG = `import { defineEngine } from 'e2e/engine';
@@ -93,7 +101,7 @@ describe('test source location', () => {
   beforeAll(async () => {
     const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
       cwd: project.dir,
-      env: { ...process.env, CI: '' },
+      env: cleanEnv(),
     }).catch((error: { stdout?: string; stderr?: string }) => error);
     runOutput = `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`;
     report = JSON.parse(
@@ -141,7 +149,7 @@ describe('test source location', () => {
   });
 
   it('selects the test a file:line positional names by that mapped line, in any positional form', async () => {
-    const env = { ...process.env, CI: '' };
+    const env = cleanEnv();
     const listed = await execFileAsync(
       process.execPath,
       [CLI, 'list', '--reporter', 'json', 'tests/direct.e2e.ts:3', 'wrapped:3'],
@@ -204,7 +212,7 @@ describe('test source location of test.each and test.for rows', () => {
   it('points every row at the helper call in the test file, as it does a plain test beside them', async () => {
     const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
       cwd: project.dir,
-      env: { ...process.env, CI: '' },
+      env: cleanEnv(),
     }).catch((error: { stdout?: string; stderr?: string }) => error);
     const report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report;
     expect(report.run.status, `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`).toBe('passed');
@@ -289,7 +297,7 @@ describe('test source location of a call that wraps onto more lines', () => {
     'tests/wrapping.e2e.ts': WRAPPING,
     'tests/carriage-returns.e2e.ts': CARRIAGE_RETURNS,
   });
-  const env = { ...process.env, CI: '' };
+  const env = cleanEnv();
 
   afterAll(() => {
     project.cleanup();
@@ -647,7 +655,7 @@ describe('test source location fast-path parity', () => {
     'tests/sm-nm-entry.e2e.ts': SM_NM_ENTRY,
     'tests/sm-nonfile-entry.e2e.ts': SM_NONFILE_ENTRY,
   });
-  const env = { ...process.env, CI: '' };
+  const env = cleanEnv();
   let report: Report;
   let runOutput = '';
 
@@ -1055,21 +1063,18 @@ describe('custom Error.prepareStackTrace parity', () => {
     'spoof-preload.mjs': SPOOF_PRELOAD_FORMATTER,
     'tests/spoofed-preload.e2e.ts': SPOOF_PRELOADED_TEST,
   });
-  const env: NodeJS.ProcessEnv = { ...process.env, CI: '' };
+  const env = cleanEnv();
   const preloadUrl = pathToFileURL(path.join(preloadProject.dir, 'preload.mjs')).href;
-  const preloadEnv: NodeJS.ProcessEnv = {
-    ...env,
-    NODE_OPTIONS: [env['NODE_OPTIONS'], `--import ${preloadUrl}`].filter(Boolean).join(' '),
-  };
+  const preloadEnv = cleanEnv(`--import ${preloadUrl}`);
   const spoofPreloadUrl = pathToFileURL(path.join(spoofPreloadProject.dir, 'spoof-preload.mjs')).href;
-  const spoofPreloadEnv: NodeJS.ProcessEnv = {
-    ...env,
-    NODE_OPTIONS: [env['NODE_OPTIONS'], `--import ${spoofPreloadUrl}`].filter(Boolean).join(' '),
-  };
-  const spoofPreloadEqEnv: NodeJS.ProcessEnv = {
-    ...env,
-    NODE_OPTIONS: [env['NODE_OPTIONS'], `--import=${spoofPreloadUrl}`].filter(Boolean).join(' '),
-  };
+  const spoofPreloadEnv = cleanEnv(`--import ${spoofPreloadUrl}`);
+  const spoofPreloadEqEnv = cleanEnv(`--import=${spoofPreloadUrl}`);
+  const spoofPreloadEscapedEnv = cleanEnv(`"--im\\port" ${spoofPreloadUrl}`);
+  const spoofNodeConfigPath = path.join(spoofPreloadProject.dir, 'node.config.json');
+  const spoofCustomNodeConfigPath = path.join(spoofPreloadProject.dir, 'custom.node.config.json');
+  const spoofNodeConfigJson = JSON.stringify({ nodeOptions: { import: [spoofPreloadUrl] } });
+  writeFileSync(spoofNodeConfigPath, spoofNodeConfigJson, 'utf8');
+  writeFileSync(spoofCustomNodeConfigPath, spoofNodeConfigJson, 'utf8');
   let postReport: Report;
   let postOutput = '';
   let preloadReport: Report;
@@ -1296,5 +1301,40 @@ describe('custom Error.prepareStackTrace parity', () => {
       'spoofed preload each a',
       'spoofed preload for b',
     ]);
+
+    const escapedListed = await execFileAsync(
+      process.execPath,
+      [CLI, 'list', '--reporter', 'json', 'tests/spoofed-preload.e2e.ts:99'],
+      { cwd: spoofPreloadProject.dir, env: spoofPreloadEscapedEnv },
+    );
+    const escapedPairs = (JSON.parse(escapedListed.stdout) as { pairs: { title: string }[] }).pairs;
+    expect(escapedPairs.map((pair) => pair.title)).toEqual([
+      'spoofed preload plain',
+      'spoofed preload each a',
+      'spoofed preload for b',
+    ]);
+
+    const { stdout: nodeHelp } = await execFileAsync(process.execPath, ['--help'], { cwd: spoofPreloadProject.dir, env });
+    const configInvocations: readonly (readonly string[])[] = [
+      ['--experimental-config-file'],
+      [`--experimental-config-file=${spoofCustomNodeConfigPath}`],
+      ['--experimental-default-config-file'],
+      ...(nodeHelp.includes('--config-file=')
+        ? [['--config-file'], [`--config-file=${spoofCustomNodeConfigPath}`]]
+        : []),
+    ];
+    for (const configArgs of configInvocations) {
+      const configListed = await execFileAsync(
+        process.execPath,
+        [...configArgs, CLI, 'list', '--reporter', 'json', 'tests/spoofed-preload.e2e.ts:99'],
+        { cwd: spoofPreloadProject.dir, env },
+      );
+      const configPairs = (JSON.parse(configListed.stdout) as { pairs: { title: string }[] }).pairs;
+      expect(configPairs.map((pair) => pair.title), configArgs.join(' ')).toEqual([
+        'spoofed preload plain',
+        'spoofed preload each a',
+        'spoofed preload for b',
+      ]);
+    }
   });
 });

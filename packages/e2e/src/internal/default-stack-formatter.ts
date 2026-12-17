@@ -11,13 +11,26 @@ type PrepareStackTrace = NonNullable<typeof Error.prepareStackTrace>;
 /** Shared across copies of `e2e` so entrypoints and `collect/registry.ts` agree. */
 const trustedDefaultSlot = realmSlot<PrepareStackTrace>('e2e.trusted-default-stack-formatter.v1');
 
-/** Preload flags that can execute user code and replace `Error.prepareStackTrace` before `e2e` starts. */
-const PRELOAD_FLAGS: readonly string[] = ['-r', '--require', '--import', '--loader', '--experimental-loader'];
+/**
+ * Node.js flags that can execute user code (directly or via a Node config
+ * file's `nodeOptions`) and replace `Error.prepareStackTrace` before `e2e` starts.
+ */
+const PRELOAD_FLAGS: readonly string[] = [
+  '-r',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '--config-file',
+  '--experimental-config-file',
+  '--experimental-default-config-file',
+];
 
 /**
- * Tokenizes `NODE_OPTIONS` following Node.js's whitespace and double-quote
- * (`"..."` with `\"` / `\\` escapes) rules. Returns `undefined` on an unclosed
- * quote or trailing escape so callers fail closed.
+ * Tokenizes `NODE_OPTIONS` following Node.js's `ParseNodeOptionsEnvVar`
+ * whitespace and double-quote rules (inside double quotes, `\` escapes the
+ * following character). Returns `undefined` on an unclosed quote or trailing
+ * escape so callers fail closed.
  */
 function parseNodeOptions(raw: string): string[] | undefined {
   const tokens: string[] = [];
@@ -31,12 +44,9 @@ function parseNodeOptions(raw: string): string[] | undefined {
       if (ch === '\\') {
         const next = raw[i + 1];
         if (next === undefined) return undefined;
-        if (next === '"' || next === '\\') {
-          current += next;
-          i += 1;
-        } else {
-          current += ch;
-        }
+        // Node's ParseNodeOptionsEnvVar escapes any character following `\` inside double quotes.
+        current += next;
+        i += 1;
       } else if (ch === '"') {
         inQuotes = false;
       } else {
@@ -63,7 +73,7 @@ function parseNodeOptions(raw: string): string[] | undefined {
   return tokens;
 }
 
-/** Whether `arg` is a Node.js preload option (`-r`, `--require`, `--import`, `--loader`, `--experimental-loader`, or their `=` forms). */
+/** Whether `arg` is a Node.js preload or config-file option (or its `=` form). */
 function isPreloadOption(arg: string): boolean {
   for (const flag of PRELOAD_FLAGS) {
     if (arg === flag || arg.startsWith(`${flag}=`)) return true;
