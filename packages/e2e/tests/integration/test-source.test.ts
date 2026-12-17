@@ -937,6 +937,78 @@ try {
 }
 `;
 
+/**
+ * Covers `formatStackTrace` default delegate retention, callable Proxy edge
+ * cases (throwing `.name` getter and `apply` trap wrapping the default
+ * formatter), and mixed-mode `rowFrames()` with a caller beyond `MODULE_LOADER`.
+ */
+const FORMATTER_EDGE_CASES_TEST = `import { syncBuiltinESMExports } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import util from 'node:util';
+import { test } from 'e2e';
+
+const selfFile = fileURLToPath(import.meta.url);
+const originalPrepare = Error.prepareStackTrace;
+
+const originalGetCallSites = util.getCallSites;
+util.getCallSites = () => [
+  { functionName: '', scriptName: import.meta.url, scriptId: '0', lineNumber: 77, columnNumber: 5 },
+  { functionName: '', scriptName: 'node:internal/modules/esm/module_job', scriptId: '0', lineNumber: 1, columnNumber: 1 },
+];
+syncBuiltinESMExports();
+try {
+  const formatStackTrace = originalPrepare;
+  Error.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
+    return formatStackTrace(error, trace);
+  };
+  try {
+    test('formatStackTrace delegate fast path', async () => {});
+  } finally {
+    Error.prepareStackTrace = originalPrepare;
+  }
+} finally {
+  util.getCallSites = originalGetCallSites;
+  syncBuiltinESMExports();
+}
+
+Error.prepareStackTrace = new Proxy(() => \`Error\\n    at \${selfFile}:99:7\`, {
+  get(target, prop, receiver) {
+    if (prop === 'name') throw new TypeError('blocked name access');
+    return Reflect.get(target, prop, receiver);
+  },
+});
+try {
+  test('proxy throwing on name plain', async () => {});
+  test.each(['p'])('proxy throwing on name each %s', async () => {});
+} finally {
+  Error.prepareStackTrace = originalPrepare;
+}
+
+const proxyTarget = typeof originalPrepare === 'function' ? originalPrepare : () => '';
+Error.prepareStackTrace = new Proxy(proxyTarget, {
+  apply: () => \`Error\\n    at \${selfFile}:88:4\`,
+});
+try {
+  test('proxy wrapping original prepareStackTrace', async () => {});
+} finally {
+  Error.prepareStackTrace = originalPrepare;
+}
+
+const mixedEach = test.each(['m']);
+Error.prepareStackTrace = () =>
+  [
+    'Error',
+    \`    at \${selfFile}:99:7\`,
+    '    at ModuleJob.run (node:internal/modules/esm/module_job:1:1)',
+    \`    at dispatch (\${selfFile}:50:1)\`,
+  ].join('\\n');
+try {
+  mixedEach('mixed caller after loader %s', async () => {});
+} finally {
+  Error.prepareStackTrace = originalPrepare;
+}
+`;
+
 describe('custom Error.prepareStackTrace parity', () => {
   const postProject = createProject({
     'e2e.config.ts': PARITY_CONFIG,
@@ -946,6 +1018,10 @@ describe('custom Error.prepareStackTrace parity', () => {
     'e2e.config.ts': CONFIG,
     'preload.mjs': PRELOAD_FORMATTER,
     'tests/preloaded.e2e.ts': PRELOADED_TEST,
+  });
+  const edgeProject = createProject({
+    'e2e.config.ts': PARITY_CONFIG,
+    'tests/formatter-edge-cases.e2e.js': FORMATTER_EDGE_CASES_TEST,
   });
   const env: NodeJS.ProcessEnv = { ...process.env, CI: '' };
   const preloadUrl = pathToFileURL(path.join(preloadProject.dir, 'preload.mjs')).href;
@@ -957,6 +1033,8 @@ describe('custom Error.prepareStackTrace parity', () => {
   let postOutput = '';
   let preloadReport: Report;
   let preloadOutput = '';
+  let edgeReport: Report;
+  let edgeOutput = '';
 
   beforeAll(async () => {
     const postOutcome = await execFileAsync(process.execPath, [CLI, 'run'], {
@@ -972,11 +1050,19 @@ describe('custom Error.prepareStackTrace parity', () => {
     }).catch((error: { stdout?: string; stderr?: string }) => error);
     preloadOutput = `${preloadOutcome.stdout ?? ''}${preloadOutcome.stderr ?? ''}`;
     preloadReport = JSON.parse(readFileSync(path.join(preloadProject.dir, '.e2e', 'report.json'), 'utf8')) as Report;
+
+    const edgeOutcome = await execFileAsync(process.execPath, [CLI, 'run'], {
+      cwd: edgeProject.dir,
+      env,
+    }).catch((error: { stdout?: string; stderr?: string }) => error);
+    edgeOutput = `${edgeOutcome.stdout ?? ''}${edgeOutcome.stderr ?? ''}`;
+    edgeReport = JSON.parse(readFileSync(path.join(edgeProject.dir, '.e2e', 'report.json'), 'utf8')) as Report;
   });
 
   afterAll(() => {
     postProject.cleanup();
     preloadProject.cleanup();
+    edgeProject.cleanup();
   });
 
   const sourceIn = (report: Report, title: string) => {
@@ -1075,6 +1161,48 @@ describe('custom Error.prepareStackTrace parity', () => {
       'preloaded each a',
       'preloaded for b',
       'preloaded restored',
+    ]);
+  });
+
+  it('handles formatStackTrace delegate, callable Proxy formatters, and mixed-mode rowFrames callers past MODULE_LOADER', async () => {
+    expect(edgeReport.run.status, edgeOutput).toBe('passed');
+    expect(edgeReport.run.results).toHaveLength(5);
+    expect(sourceIn(edgeReport, 'formatStackTrace delegate fast path')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 77,
+      column: 5,
+    });
+    expect(sourceIn(edgeReport, 'proxy throwing on name plain')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 99,
+      column: 7,
+    });
+    expect(sourceIn(edgeReport, 'proxy throwing on name each p')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 99,
+      column: 7,
+    });
+    expect(sourceIn(edgeReport, 'proxy wrapping original prepareStackTrace')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 88,
+      column: 4,
+    });
+    expect(sourceIn(edgeReport, 'mixed caller after loader m')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 99,
+      column: 7,
+    });
+
+    const edgeListed = await execFileAsync(
+      process.execPath,
+      [CLI, 'list', '--reporter', 'json', 'tests/formatter-edge-cases.e2e.js:99'],
+      { cwd: edgeProject.dir, env },
+    );
+    const edgePairs = (JSON.parse(edgeListed.stdout) as { pairs: { title: string }[] }).pairs;
+    expect(edgePairs.map((pair) => pair.title)).toEqual([
+      'proxy throwing on name plain',
+      'proxy throwing on name each p',
+      'mixed caller after loader m',
     ]);
   });
 });

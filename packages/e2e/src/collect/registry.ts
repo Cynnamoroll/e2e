@@ -4,7 +4,7 @@ import { realPath } from './real-path.ts';
 import { findSourceMap, type SourceMap, type SourceMapping } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getCallSites, type CallSiteObject } from 'node:util';
+import { getCallSites, types, type CallSiteObject } from 'node:util';
 import { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
@@ -735,7 +735,7 @@ const STACK_FRAME = /^at (?:async )?(?:[^(]*? \()?(.+?):(\d+)(?::(\d+))?\)?$/;
  * Matches Node.js's built-in `Error.prepareStackTrace` wrapper (`lib/internal/errors.js`),
  * which delegates directly to V8/Node's default formatter rather than installing user formatting.
  */
-const DEFAULT_PREPARE_STACK_TRACE = /^function ErrorPrepareStackTrace\(\s*error\s*,\s*trace\s*\)\s*\{\s*return internalPrepareStackTrace\(\s*error\s*,\s*trace\s*\);\s*\}$/;
+const DEFAULT_PREPARE_STACK_TRACE = /^function ErrorPrepareStackTrace\(\s*error\s*,\s*trace\s*\)\s*\{\s*return (?:internalPrepareStackTrace|formatStackTrace)\(\s*error\s*,\s*trace\s*\);\s*\}$/;
 
 /** Cached verified reference to Node.js's built-in `ErrorPrepareStackTrace` wrapper. */
 let verifiedDefaultPrepareStackTrace: typeof Error.prepareStackTrace;
@@ -750,11 +750,12 @@ function usesDefaultStackFormatter(): boolean {
   const prepare = Error.prepareStackTrace;
   if (prepare === undefined) return true;
   if (prepare === verifiedDefaultPrepareStackTrace) return true;
-  if (typeof prepare !== 'function' || prepare.name !== 'ErrorPrepareStackTrace') return false;
+  if (typeof prepare !== 'function') return false;
   // Inspect Function.prototype.toString rather than capturing at module load so
-  // a pre-import custom formatter is never accepted as default, then cache the
-  // verified native reference so steady-state calls are a single === check.
+  // a pre-import custom formatter is never accepted as default, reject callable
+  // Proxies and throwing `.name` getters, then cache the verified native reference.
   try {
+    if (types.isProxy(prepare) || prepare.name !== 'ErrorPrepareStackTrace') return false;
     if (DEFAULT_PREPARE_STACK_TRACE.test(Function.prototype.toString.call(prepare))) {
       verifiedDefaultPrepareStackTrace = prepare;
       return true;
@@ -1159,6 +1160,14 @@ function rowFrames(opened: CapturedFrames, current: CapturedFrames): CapturedFra
     openingCallers = opened.frames.slice(1);
     callers = current.frames.slice(1);
   } else if (opened.loaderCut !== undefined) {
+    // A slow capture with user frames past `MODULE_LOADER` has outer callers
+    // that a fast capture stopped before; keep the invocation site instead of discarding them.
+    if (
+      opened.frames.length > opened.loaderCut ||
+      (current.loaderCut !== undefined && current.frames.length > current.loaderCut)
+    ) {
+      return current;
+    }
     // A table opened before top-level `await` has `loaderCut`, while the
     // post-`await` invocation runs in a microtask whose stack may omit `MODULE_LOADER`.
     openingCallers = opened.frames.slice(1, opened.loaderCut);
