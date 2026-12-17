@@ -1316,11 +1316,10 @@ describe('custom Error.prepareStackTrace parity', () => {
 
     const { stdout: nodeHelp } = await execFileAsync(process.execPath, ['--help'], { cwd: spoofPreloadProject.dir, env });
     const configInvocations: readonly (readonly string[])[] = [
-      ['--experimental-config-file'],
       [`--experimental-config-file=${spoofCustomNodeConfigPath}`],
       ['--experimental-default-config-file'],
       ...(nodeHelp.includes('--config-file=')
-        ? [['--config-file'], [`--config-file=${spoofCustomNodeConfigPath}`]]
+        ? [['--experimental-config-file'], ['--config-file'], [`--config-file=${spoofCustomNodeConfigPath}`]]
         : []),
     ];
     for (const configArgs of configInvocations) {
