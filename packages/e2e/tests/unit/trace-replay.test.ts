@@ -161,6 +161,45 @@ describe('replayTrace', () => {
     ]);
   });
 
+  it('uses a raw look when upload immediately follows a tap on the exact same target, and keeps held-still otherwise', async () => {
+    const fileInput: SemanticNode = { ref: { id: 'f1', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'file-input' };
+    const otherInput: SemanticNode = { ref: { id: 'f2', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'other-input' };
+    const fileTarget: TraceTargetDescriptor = { role: 'button', name: 'Choose file', testId: 'file-input' };
+    const otherTarget: TraceTargetDescriptor = { role: 'button', name: 'Choose file', testId: 'other-input' };
+    const tapFile: RecordedAction = { name: 'tap', summary: 'tap button "Choose file"', target: fileTarget };
+    const uploadFile: RecordedAction = { name: 'upload', summary: 'upload to "Choose file"', target: { ...fileTarget }, paths: ['fixtures/a.txt'] };
+
+    // Exact same recorded target descriptor: raw first look for upload; the action after upload still holds still.
+    const same = makeHost({ nodes: [fileInput, upgrade] });
+    const sameOutcome = await replayTrace(same, trace([tapFile, uploadFile, tapUpgrade]));
+    expect(sameOutcome).toMatchObject({ completed: true, executed: 3 });
+    expect(same.calls).toEqual(['tap', 'upload', 'tap']);
+    expect(same.looks).toEqual(['held-still', 'raw', 'held-still']);
+
+    // Control: upload to a different target (even with the same label) keeps held-still.
+    const different = makeHost({ nodes: [fileInput, otherInput] });
+    const differentOutcome = await replayTrace(
+      different,
+      trace([tapFile, { name: 'upload', summary: 'upload to "Choose file"', target: otherTarget, paths: ['fixtures/a.txt'] }]),
+    );
+    expect(differentOutcome).toMatchObject({ completed: true, executed: 2 });
+    expect(different.looks).toEqual(['held-still', 'held-still']);
+
+    // Control: another successor after tap on the same target, or another tap-family action before upload, keeps held-still.
+    const otherSuccessor = makeHost({ nodes: [fileInput] });
+    const successorOutcome = await replayTrace(otherSuccessor, trace([tapFile, tapFile]));
+    expect(successorOutcome).toMatchObject({ completed: true, executed: 2 });
+    expect(otherSuccessor.looks).toEqual(['held-still', 'held-still']);
+
+    const secondary = makeHost({ nodes: [fileInput] });
+    const secondaryOutcome = await replayTrace(
+      secondary,
+      trace([{ name: 'secondaryTap', summary: 'secondary tap button "Choose file"', target: fileTarget }, uploadFile]),
+    );
+    expect(secondaryOutcome).toMatchObject({ completed: true, executed: 2 });
+    expect(secondary.looks).toEqual(['held-still', 'held-still']);
+  });
+
   it('takes one look per repeat of a folded scroll on a list', async () => {
     const list: SemanticNode = { ref: { id: 'g1', revision: 'r1' }, role: 'group', name: 'Rows 1 to 12', rect: { x: 0, y: 0, width: 390, height: 300 } };
     const host = makeHost({ nodes: [list, email] });

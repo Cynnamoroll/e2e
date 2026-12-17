@@ -1043,6 +1043,33 @@ describe('StepTraceSession', () => {
     expect(log).toEqual(['held-still', 'raw']);
   });
 
+  it('keeps a held-still start capture in read-only replay and reuses it for the first relocation', async () => {
+    const upgrade: SemanticNode = { ref: { id: 'u', revision: 'r1' }, role: 'button', name: 'Upgrade' };
+    const context: AgentCacheContext = {
+      ...entryContext({
+        actions: [{ name: 'tap', summary: 'tap button "Upgrade"', target: { role: 'button', name: 'Upgrade' } }],
+        startPath: '/pricing',
+        endPath: '/pricing',
+        endAnchors: [savedAnchor],
+      }),
+      mode: 'read-only',
+    };
+    const log: SettleMode[] = [];
+    const tapped: unknown[] = [];
+    const host = makeHost(['/pricing', '/pricing'], [[upgrade], [upgrade, savedMarker]]);
+    const session = makeSession(context, {
+      ...host,
+      observe: async (mode) => { log.push(mode); return host.observe(mode); },
+      actions: { tap: async (target: unknown) => { tapped.push(target); } } as unknown as ExecutorActions,
+    });
+    const verdict = await session.begin();
+    expect(verdict?.status).toBe('passed');
+    expect(tapped).toEqual([{ id: 'u' }]);
+    // Read-only replay keeps the settled start capture so initial timing and
+    // executor hand-off parity match read-write mode; the end state is one raw look.
+    expect(log).toEqual(['held-still', 'raw']);
+  });
+
   it('leaves the entry file untouched across replays and rewrites it after a hand-off the executor healed', async () => {
     const directory = await tempDir('e2e-step-cache-');
     const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: true });

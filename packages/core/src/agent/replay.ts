@@ -392,13 +392,20 @@ export async function replayTrace(
     }
     // The look before this action: the start capture serves the first one;
     // after that, the previous action's settle policy says how far a fresh
-    // capture settles.
+    // capture settles, except an upload immediately following a tap on the
+    // exact same target.
     const look: Look =
       previous === undefined
         ? initial === undefined
           ? HELD_STILL
           : { kind: 'in-hand', screen: initial }
-        : { kind: 'capture', settle: SETTLE_AFTER[previous.name].look };
+        : {
+            kind: 'capture',
+            settle:
+              previous === trace.actions[position - 1] && isSameTargetUploadAfterTap(previous, action)
+                ? 'raw'
+                : SETTLE_AFTER[previous.name].look,
+          };
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
@@ -983,6 +990,16 @@ type Look =
 
 /** A fresh look that proves the screen holds still: the first look of a replay without a start capture, and the look after an action that moved the screen. */
 const HELD_STILL: Look = { kind: 'capture', settle: 'held-still' };
+
+/**
+ * Whether `action` is an upload to the exact same recorded target as the
+ * preceding tap. Tapping a file input opens native browser chrome absent from
+ * semantic observations, and the upload supplies files directly to that same
+ * input, so waiting for a DOM shape change only burns the full change wait.
+ */
+function isSameTargetUploadAfterTap(previous: RecordedAction, action: RecordedAction): boolean {
+  return previous.name === 'tap' && action.name === 'upload' && JSON.stringify(previous.target) === JSON.stringify(action.target);
+}
 
 function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {
   switch (look.kind) {
