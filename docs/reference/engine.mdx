@@ -2496,6 +2496,7 @@ export interface SemanticNode {
   readonly selection?: string;
   readonly testId?: string;
   readonly inputPurpose?: 'username' | 'password' | 'one-time-code' | 'generic-secret' | 'none';
+  readonly fileInput?: boolean;
   readonly states?: Readonly<
     Partial<
       Record<
@@ -2536,6 +2537,7 @@ export interface SemanticNode {
 | `selection` | The text selected inside the node, for the focused field or editing host whose selection the platform reports. Absent when the selection is collapsed, and never reported for a secure field. |
 | `testId` | The node's test id, when the platform gives it one: the value of the project's test-id attribute on a document platform, an accessibility identifier on iOS, a resource id on Android, an automation id on a desktop. The `testId` query resolves against this field. An engine may also match the id without its platform's namespacing. |
 | `inputPurpose` | What a field takes, deciding which secrets may fill it. |
+| `fileInput` | `true` only when the node itself is a direct file input (such as `<input type="file">`) that accepts files without clicking to open a chooser; absent when false or unknown. |
 | `states.pressed` | A toggle button's pressed state. |
 | `states.secure` | Marks a field whose value is never observed. |
 | `states.expanded` | Present only when the platform reports an expand state: absent means the node cannot expand or its platform does not say, never that it is collapsed, so a role query's `expanded: false` skips it, as Playwright's role selector does. The mobile engine reads it only from React Native's iOS accessibility value, so an Android spinner or a native iOS disclosure has none. |

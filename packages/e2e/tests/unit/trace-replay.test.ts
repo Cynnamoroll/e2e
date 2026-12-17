@@ -161,15 +161,15 @@ describe('replayTrace', () => {
     ]);
   });
 
-  it('uses a raw look when upload immediately follows a tap on the exact same target, and keeps held-still otherwise', async () => {
-    const fileInput: SemanticNode = { ref: { id: 'f1', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'file-input' };
-    const otherInput: SemanticNode = { ref: { id: 'f2', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'other-input' };
+  it('uses a raw look when upload immediately follows a tap on the exact same direct file input, and keeps held-still otherwise', async () => {
+    const fileInput: SemanticNode = { ref: { id: 'f1', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'file-input', fileInput: true };
+    const otherInput: SemanticNode = { ref: { id: 'f2', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'other-input', fileInput: true };
     const fileTarget: TraceTargetDescriptor = { role: 'button', name: 'Choose file', testId: 'file-input' };
     const otherTarget: TraceTargetDescriptor = { role: 'button', name: 'Choose file', testId: 'other-input' };
     const tapFile: RecordedAction = { name: 'tap', summary: 'tap button "Choose file"', target: fileTarget };
     const uploadFile: RecordedAction = { name: 'upload', summary: 'upload to "Choose file"', target: { ...fileTarget }, paths: ['fixtures/a.txt'] };
 
-    // Exact same recorded target descriptor: raw first look for upload; the action after upload still holds still.
+    // Exact same direct file-input target: raw first look for upload; the action after upload still holds still.
     const same = makeHost({ nodes: [fileInput, upgrade] });
     const sameOutcome = await replayTrace(same, trace([tapFile, uploadFile, tapUpgrade]));
     expect(sameOutcome).toMatchObject({ completed: true, executed: 3 });
@@ -198,6 +198,35 @@ describe('replayTrace', () => {
     );
     expect(secondaryOutcome).toMatchObject({ completed: true, executed: 2 });
     expect(secondary.looks).toEqual(['held-still', 'held-still']);
+  });
+
+  it('keeps held-still before upload when the preceding tap was on a regular button rather than a direct file input', async () => {
+    const triggerButton: SemanticNode = { ref: { id: 'b1', revision: 'r1' }, role: 'button', name: 'Upload file' };
+    const revealedInput: SemanticNode = { ref: { id: 'f1', revision: 'r1' }, role: 'button', name: 'Upload file', fileInput: true };
+    const target: TraceTargetDescriptor = { role: 'button', name: 'Upload file' };
+    const details: unknown[] = [];
+    let tapped = false;
+    const host = makeHost({
+      onAction: (name, detail) => {
+        if (name === 'tap') tapped = true;
+        if (name === 'upload') details.push(detail);
+      },
+    });
+    // The delayed replacement appears only once a held-still look waits after the tap;
+    // a raw look right after the tap would still see the old button.
+    host.capture = async () => screen(tapped && host.looks.at(-1) === 'held-still' ? [revealedInput] : [triggerButton]);
+
+    const outcome = await replayTrace(
+      host,
+      trace([
+        { name: 'tap', summary: 'tap button "Upload file"', target },
+        { name: 'upload', summary: 'upload to "Upload file"', target: { ...target }, paths: ['fixtures/a.txt'] },
+      ]),
+    );
+    expect(outcome).toMatchObject({ completed: true, executed: 2 });
+    expect(host.calls).toEqual(['tap', 'upload']);
+    expect(host.looks).toEqual(['held-still', 'held-still']);
+    expect(details).toEqual([{ t: { id: 'f1' }, paths: ['fixtures/a.txt'] }]);
   });
 
   it('takes one look per repeat of a folded scroll on a list', async () => {

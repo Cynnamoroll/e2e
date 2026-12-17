@@ -13,7 +13,7 @@
  */
 
 import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
-import type { CompletedToolCall } from '../cache/recorder.ts';
+import { sameTarget, type CompletedToolCall } from '../cache/recorder.ts';
 import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
 import {
   isNodeAction,
@@ -346,6 +346,7 @@ export async function replayTrace(
   };
 
   let previous: RecordedAction | undefined;
+  let previousWasDirectFileInput = false;
   // The start capture serves the first action's look, until a tool runs: it took as long as it took.
   let initial = options.initial;
   for (const [position, action] of trace.actions.entries()) {
@@ -365,6 +366,7 @@ export async function replayTrace(
         if (!host.traceEligible) return stop('action-failed');
       }
       initial = undefined;
+      previousWasDirectFileInput = false;
       let result: ReplayToolResult;
       try {
         result = await host.callTool({ name: action.tool, input: action.input });
@@ -393,7 +395,7 @@ export async function replayTrace(
     // The look before this action: the start capture serves the first one;
     // after that, the previous action's settle policy says how far a fresh
     // capture settles, except an upload immediately following a tap on the
-    // exact same target.
+    // exact same direct file input.
     const look: Look =
       previous === undefined
         ? initial === undefined
@@ -402,7 +404,9 @@ export async function replayTrace(
         : {
             kind: 'capture',
             settle:
-              previous === trace.actions[position - 1] && isSameTargetUploadAfterTap(previous, action)
+              previous === trace.actions[position - 1] &&
+              previousWasDirectFileInput &&
+              isSameTargetUploadAfterTap(previous, action)
                 ? 'raw'
                 : SETTLE_AFTER[previous.name].look,
           };
@@ -414,6 +418,7 @@ export async function replayTrace(
     // hand-off counts them as executed, so the executor is not told the
     // screen is untouched.
     let repeated = 0;
+    let actedOnDirectFileInput = false;
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
     try {
@@ -421,6 +426,7 @@ export async function replayTrace(
         case 'targeted': {
           const relocated = await relocate(host, planned.descriptor, look);
           if (relocated.kind === 'failed') return stop(relocated.failure);
+          actedOnDirectFileInput = relocated.node.fileInput === true;
           await planned.invoke({ id: relocated.id });
           break;
         }
@@ -499,6 +505,7 @@ export async function replayTrace(
     }
     summaries.push(action.summary);
     previous = action;
+    previousWasDirectFileInput = actedOnDirectFileInput;
   }
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
 }
@@ -993,12 +1000,13 @@ const HELD_STILL: Look = { kind: 'capture', settle: 'held-still' };
 
 /**
  * Whether `action` is an upload to the exact same recorded target as the
- * preceding tap. Tapping a file input opens native browser chrome absent from
- * semantic observations, and the upload supplies files directly to that same
- * input, so waiting for a DOM shape change only burns the full change wait.
+ * preceding tap. Tapping a direct file input opens native browser chrome
+ * absent from semantic observations, and the upload supplies files directly
+ * to that same input, so waiting for a DOM shape change only burns the full
+ * change wait.
  */
 function isSameTargetUploadAfterTap(previous: RecordedAction, action: RecordedAction): boolean {
-  return previous.name === 'tap' && action.name === 'upload' && JSON.stringify(previous.target) === JSON.stringify(action.target);
+  return previous.name === 'tap' && action.name === 'upload' && sameTarget(previous.target, action.target);
 }
 
 function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {

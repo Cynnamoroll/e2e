@@ -154,6 +154,7 @@ function toSemanticNode(ref: NodeRef, raw: RawNodeData, children: readonly Seman
     ...(raw.selection !== null ? { selection: raw.selection } : {}),
     ...(raw.testId !== null ? { testId: raw.testId } : {}),
     inputPurpose: raw.inputPurpose,
+    ...(raw.fileInput === true ? { fileInput: true } : {}),
     states,
     ...(raw.level !== null ? { level: raw.level } : {}),
     attributes: raw.attributes,

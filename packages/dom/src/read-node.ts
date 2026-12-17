@@ -41,6 +41,8 @@ export interface RawNodeData {
   /** Text selected inside the focused field or editing host; null when unfocused, collapsed, or secure. */
   selection: string | null;
   inputPurpose: 'username' | 'password' | 'one-time-code' | 'generic-secret' | 'none';
+  /** True only when the element itself is a direct `<input type="file">`. */
+  fileInput?: true;
   states: {
     checked: boolean | null;
     disabled: boolean;
