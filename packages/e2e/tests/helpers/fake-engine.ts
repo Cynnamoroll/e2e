@@ -149,8 +149,6 @@ export interface FakeEngineBehavior {
   locate?(expression: LocatorExpression, call: EngineCall, index: number): readonly SemanticNode[] | Promise<readonly SemanticNode[]>;
   /** Declares `measureViewportIntersection` on each handle; absent leaves `measuresViewport` false. */
   measureViewportIntersection?(ref: NodeRef, call: EngineCall, index: number): ViewportIntersection | Promise<ViewportIntersection>;
-  /** Declares `observedViewportIntersection` on each handle; absent leaves `measuresObservedViewport` false. */
-  observedViewportIntersection?: boolean;
   /** Runs on every perform, after the scene's own semantics; throw to fail it. */
   perform?(ref: NodeRef, action: LocatorAction, call: EngineCall, index: number): void | Promise<void>;
   /** Throw to fail observe; default returns one stable observation, or the scene. */
@@ -528,7 +526,6 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
               return await behavior.measureViewportIntersection!(ref, call, index);
             },
           }),
-      ...(behavior.observedViewportIntersection === undefined ? {} : { observedViewportIntersection: behavior.observedViewportIntersection }),
       async perform(ref, action, call) {
         record(`perform(${ref.id},${action.kind})`, handle, call);
         calls.push({ kind: 'perform', handle: index, id: ref.id, action });

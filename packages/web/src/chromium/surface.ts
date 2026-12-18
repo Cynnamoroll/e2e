@@ -307,8 +307,6 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;
-  /** `measureViewportIntersection` resolves both located and observed refs through `CdpRefRegistry.lookup`. */
-  readonly observedViewportIntersection = true;
   readonly logs = true;
   readonly errors = true;
   readonly keyboard: EngineKeyboard = {

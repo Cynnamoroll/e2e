@@ -147,10 +147,6 @@ describe('Chromium lifecycle', () => {
     await opened.close();
     expect(() => chromiumOf(surface).cookieJar()).toThrow(/^the context this browser belongs to has closed$/);
   });
-
-  it('advertises observedViewportIntersection for Chromium handles', () => {
-    expect(chromiumOf(surface).observedViewportIntersection).toBe(true);
-  });
 });
 
 describe('Playwright callbacks, recorder and input dispatch', () => {

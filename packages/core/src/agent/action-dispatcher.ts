@@ -10,9 +10,9 @@
  * and queue as `runTool`.
  */
 
-import { isKeyModifier, KEY_MODIFIERS, SCROLL_STEP, type KeyModifier } from '../engine/contract.ts';
-import { diagnosticCall, type EngineErrorCode, type LocatorAction, type LocatorActionKind, type SemanticNode, type ViewportPoint, type ViewportSize } from '../engine/surface.ts';
-import { asEngineError, ConfigurationError, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
+import { isKeyModifier, KEY_MODIFIERS, OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, SCROLL_STEP, type KeyModifier } from '../engine/contract.ts';
+import { diagnosticCall, type EngineErrorCode, type LocatorAction, type LocatorActionKind, type LocatorExpression, type SemanticNode, type TextPattern, type ViewportPoint, type ViewportSize } from '../engine/surface.ts';
+import { asEngineError, ConfigurationError, isE2EError, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
 import { sleep } from '../internal/time.ts';
@@ -87,18 +87,22 @@ const SCROLL_UNTIL_STILL_PAGES = 3;
 const SCROLL_UNTIL_WRONG_LIST_PAGES = 2;
 
 /**
- * Measurement-only engine errors that cannot confirm visibility without ruling
- * out an otherwise working `scrollIntoView`. Cancellation and terminal engine
- * failures (`CANCELLED`, `INVALID_STATE`, `APP_UNREACHABLE`, `ENGINE_FAILURE`,
+ * Measurement-only errors that cannot confirm visibility without ruling out an
+ * otherwise working `scrollIntoView`. Cancellation and terminal engine failures
+ * (`CANCELLED`, `INVALID_STATE`, `APP_UNREACHABLE`, `ENGINE_FAILURE`,
  * `ACTION_MAY_HAVE_COMMITTED`) are excluded so they still propagate.
  */
-const RECOVERABLE_VISIBILITY_ERROR_CODES: ReadonlySet<EngineErrorCode> = new Set([
+const RECOVERABLE_VISIBILITY_ERROR_CODES: ReadonlySet<string> = new Set<
+  EngineErrorCode | 'LOCATOR_NOT_FOUND' | 'LOCATOR_AMBIGUOUS'
+>([
   'UNSUPPORTED_CAPABILITY',
   'NODE_STALE',
   'FRAME_NOT_FOUND',
   'FRAME_AMBIGUOUS',
   'NOT_ACTIONABLE',
   'OPERATION_TIMEOUT',
+  'LOCATOR_NOT_FOUND',
+  'LOCATOR_AMBIGUOUS',
 ]);
 
 /**
@@ -768,13 +772,13 @@ export class ActionDispatcher {
       for (;;) {
         const found = readFound(observation);
         if (found !== undefined) {
-          // An engine that can bring a node in does unless it first confirms
-          // the node is already wholly visible (unclipped by the viewport and
-          // every ancestor): skipping `scrollIntoView` itself ensures a proven
-          // no-op — no engine fallback can center or move the viewport — so
-          // the extra change wait is omitted only when no scroll ran. Without
-          // `scrollIntoView` (or after it gave up), page once more if the row
-          // is still past the edge.
+          // An engine that can bring a node in does unless `locate` +
+          // `measureViewportIntersection` first confirms the node is already
+          // wholly visible (unclipped by the viewport and every ancestor):
+          // skipping `scrollIntoView` itself ensures a proven no-op — no engine
+          // fallback can center or move the viewport — so the extra change wait
+          // is omitted only when no scroll ran. Without `scrollIntoView` (or
+          // after it gave up), page once more if the row is still past the edge.
           if (!this.verbs.has('scrollTo') || intoViewGaveUp) {
             if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
           } else {
@@ -842,24 +846,51 @@ export class ActionDispatcher {
 
   /**
    * Whether the engine confirms `node` is wholly visible without clipping by
-   * the viewport or any ancestor (`measureViewportIntersection` with
-   * `observedViewportIntersection: true`). Top-level rect containment rejects
-   * missing, empty, or partially off-viewport boxes up front, while
-   * `viewportIntersection` rules out nested overflow or scroll clipping. Runs
-   * under the action's full operation budget (never a shortened timeout, which
-   * could abort persistent-connection recovery and permanently fail the
-   * session). Engines that do not explicitly support measuring observed refs,
-   * or recoverable measurement-only failures while the step clock still holds,
+   * the viewport or any ancestor, using only the existing `locate` +
+   * `measureViewportIntersection` engine contract. Top-level rect containment
+   * and frame-path checks reject missing, empty, nested-iframe, or partially
+   * off-viewport boxes up front without engine calls; an unambiguous exact
+   * `locateNodes` lookup then yields a located ref (never an observed ref)
+   * whose identity and geometry match `node`, and `viewportIntersection` rules
+   * out nested overflow or scroll clipping. Both calls run under the action's
+   * full operation budget (never a shortened timeout, which could abort
+   * persistent-connection recovery and permanently fail the session). Missing
+   * viewport measurement support, ambiguous or unmatched lookups, and
+   * recoverable measurement-only failures while the step clock still holds
    * fall back to `false` so `scrollIntoView` and its settle wait still run.
    */
-  private async isConfirmedFullyVisible(node: Pick<SemanticNode, 'ref' | 'rect'>, viewport: ViewportSize): Promise<boolean> {
-    if (!this.session.measuresObservedViewport || !isFullyInViewport(node.rect, viewport)) return false;
+  private async isConfirmedFullyVisible(node: SemanticNode, viewport: ViewportSize): Promise<boolean> {
+    if (
+      !this.session.measuresViewport ||
+      !isFullyInViewport(node.rect, viewport) ||
+      (node.framePath !== undefined && node.framePath.length > 0)
+    ) {
+      return false;
+    }
+    const locators = buildVisibilityLocators(node);
+    if (locators === undefined) return false;
     try {
-      const intersection = await this.session.viewportIntersection(node.ref, diagnosticCall(this.accounting.actionOperation()));
+      let matches = await this.session.locateNodes(locators.primary, diagnosticCall(this.accounting.actionOperation()));
+      if (matches.length === 0 && locators.fallback !== undefined) {
+        matches = await this.session.locateNodes(locators.fallback, diagnosticCall(this.accounting.actionOperation()));
+      }
+      if (matches.length !== 1) return false;
+      const located = matches[0]!;
+      if (
+        (located.framePath !== undefined && located.framePath.length > 0) ||
+        (node.role !== undefined && located.role !== node.role) ||
+        (node.testId !== undefined && located.testId !== node.testId) ||
+        (node.name !== undefined && located.name !== node.name) ||
+        located.states?.hidden === true ||
+        !isFullyInViewport(located.rect, viewport)
+      ) {
+        return false;
+      }
+      const intersection = await this.session.viewportIntersection(located.ref, diagnosticCall(this.accounting.actionOperation()));
       return intersection.intersects && intersection.ratio === 1;
     } catch (cause) {
       if (this.accounting.signal.aborted || this.accounting.remainingMs() <= 0) throw cause;
-      const code = asEngineError(cause)?.code;
+      const code = asEngineError(cause)?.code ?? (isE2EError(cause) ? cause.code : undefined);
       if (code !== undefined && RECOVERABLE_VISIBILITY_ERROR_CODES.has(code)) return false;
       throw cause;
     }
@@ -1288,6 +1319,78 @@ function isFullyInViewport(rect: SemanticNode['rect'], viewport: { readonly widt
     rect.x + rect.width <= viewport.width &&
     rect.y + rect.height <= viewport.height
   );
+}
+
+/**
+ * Builds an anchored `regexp` `TextPattern` matching `value` as a whole with
+ * flexible internal whitespace, avoiding the substring matching `filter.hasText`
+ * applies to plain `string` patterns.
+ */
+function exactTextRegExp(value: string): TextPattern | undefined {
+  const words = value.trim().split(/\s+/u).filter((word) => word !== '');
+  if (words.length === 0) return undefined;
+  const escaped = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('\\s+');
+  return { kind: 'regexp', source: `^\\s*${escaped}\\s*$`, flags: '' };
+}
+
+/**
+ * Builds top-level locator expressions to re-find an observed node through
+ * `locate` before measuring its viewport intersection. Fields cut at their
+ * observed length limit are skipped so a truncated prefix never matches the
+ * wrong control. For `role` + `name`, also builds an anchored
+ * `filter(role, hasText)` fallback for non-name-from-content roles (such as
+ * `listitem`, `status`, or `alert`) where strict ARIA accname lookup returns
+ * zero matches.
+ */
+function buildVisibilityLocators(
+  node: SemanticNode,
+): { readonly primary: LocatorExpression; readonly fallback?: LocatorExpression } | undefined {
+  if (node.testId !== undefined && node.testId !== '') {
+    return {
+      primary: {
+        kind: 'query',
+        query: { kind: 'testId', value: { kind: 'string', value: node.testId, exact: true } },
+      },
+    };
+  }
+  if (
+    node.role !== undefined &&
+    node.role !== '' &&
+    node.name !== undefined &&
+    node.name !== '' &&
+    node.name.length < OBSERVED_NAME_LIMIT
+  ) {
+    const rolePattern: TextPattern = { kind: 'string', value: node.role, exact: true };
+    const hasText = exactTextRegExp(node.name);
+    return {
+      primary: {
+        kind: 'query',
+        query: {
+          kind: 'role',
+          value: rolePattern,
+          name: { kind: 'string', value: node.name, exact: true },
+        },
+      },
+      ...(hasText === undefined
+        ? {}
+        : {
+            fallback: {
+              kind: 'filter',
+              source: { kind: 'query', query: { kind: 'role', value: rolePattern } },
+              hasText,
+            },
+          }),
+    };
+  }
+  if (node.text !== undefined && node.text !== '' && node.text.length < OBSERVED_TEXT_LIMIT) {
+    return {
+      primary: {
+        kind: 'query',
+        query: { kind: 'text', value: { kind: 'string', value: node.text, exact: true } },
+      },
+    };
+  }
+  return undefined;
 }
 
 /** The deepest focused node in the newest semantic observation, if any. */

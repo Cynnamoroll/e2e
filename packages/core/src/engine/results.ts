@@ -143,7 +143,7 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     const group: unknown = handle[name];
     if (group !== undefined && (typeof group !== 'object' || group === null)) return `declares ${name} as ${group === null ? 'null' : typeof group}, not an object`;
   }
-  for (const name of ['logs', 'errors', 'domClasses', 'observedViewportIntersection'] as const) {
+  for (const name of ['logs', 'errors', 'domClasses'] as const) {
     const flag: unknown = handle[name];
     if (flag !== undefined && typeof flag !== 'boolean') return `declares ${name} as ${flag === null ? 'null' : typeof flag}, not a boolean`;
   }
@@ -178,10 +178,6 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
   if (handle.measureViewportIntersection !== undefined) {
     if (!fn(handle.measureViewportIntersection)) return 'declares measureViewportIntersection as a non-function';
     if (!fn(handle.locate)) return 'declares measureViewportIntersection without locate';
-  }
-  if (handle.observedViewportIntersection === true) {
-    if (!fn(handle.measureViewportIntersection)) return 'declares observedViewportIntersection without measureViewportIntersection';
-    if (!fn(handle.observe)) return 'declares observedViewportIntersection without observe';
   }
   return undefined;
 }

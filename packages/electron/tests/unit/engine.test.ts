@@ -79,9 +79,6 @@ describe('electron()', () => {
     // The windows' console and uncaught errors reach `app.logs`, `app.errors`, and each window screen's.
     expect(handle.logs).toBe(true);
     expect(handle.errors).toBe(true);
-    // Electron's viewportIntersection skips ancestors for position:fixed, so a transformed
-    // scrolling ancestor can clip a fixed target; keep observedViewportIntersection unset.
-    expect(handle.observedViewportIntersection).toBeUndefined();
     expect(await handle.info!({ signal, timeoutMs: 1_000, origin: 'test' })).toEqual({});
   });
 

@@ -222,14 +222,6 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
    */
   measureViewportIntersection?(ref: NodeRef, call: EngineCall): Promise<ViewportIntersection>;
   /**
-   * Requires `observe` and `measureViewportIntersection`. When true,
-   * `measureViewportIntersection` also accepts refs returned by `observe`,
-   * not only refs returned by `locate`. Absent or false keeps the default
-   * locate-only contract so engines with separate locate/observe ref tables
-   * are never asked to measure an observed ref.
-   */
-  readonly observedViewportIntersection?: boolean;
-  /**
    * Facts about what the handle runs on, for the trace page:
    * `{ browser: 'chromium 141' }`, `{ device: 'iPhone 16' }`. Read once
    * the handle opens and again as each attempt settles, a later value

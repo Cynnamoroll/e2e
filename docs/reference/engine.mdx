@@ -200,7 +200,6 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   performAt?(point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void>;
   readonly pointerActions?: EnginePointerActions;
   measureViewportIntersection?(ref: NodeRef, call: EngineCall): Promise<ViewportIntersection>;
-  readonly observedViewportIntersection?: boolean;
   info?(call: EngineCall): Promise<Readonly<Record<string, string>>>;
   navigate?(options: EngineNavigateOptions, call: EngineCall): Promise<void>;
   back?(call: EngineCall): Promise<void>;
@@ -231,9 +230,8 @@ without `actions` with at least one kind, `performAt` without
 `pointerActions` with at least one kind (or either group without its
 method), `keyboard` without `type` and `press`, `screens` without `list`,
 `focus`, and `close`, `storage` without `get` and `set`, `artifacts` without
-`screenshot`, `startVideo` without `stopVideo`, `observedViewportIntersection: true`
-without `observe` and `measureViewportIntersection`, or a `logs`, `errors`,
-`domClasses`, or `observedViewportIntersection` that is not a boolean.
+`screenshot`, `startVideo` without `stopVideo`, or a `logs` or `errors`
+that is not a boolean.
 
 #### `EngineCall`
 
@@ -285,7 +283,6 @@ which member. Two gaps are found as the handle opens:
 | `actions.modifiers: true` | `perform` | `modifiers` on `tap`, `doubleTap`, `multiTap`, and `secondaryTap`. |
 | `locate` | `observe` | `screen`, `Locator`, `expect(locator)`. |
 | `measureViewportIntersection` | `locate` | `expect(locator).toBeInViewport()`. |
-| `observedViewportIntersection: true` | `observe`, `measureViewportIntersection` | Lets the harness measure viewport intersection on refs returned by `observe` as well as `locate`. |
 | `performAt` + `pointerActions` | `observe` | One pointer action at a viewport point, with no node behind it. |
 | `keyboard.{type,press,dismiss?}` | `observe` | Input to whatever holds focus. |
 | `screens.{list,focus,close,open?}` | `observe` | `context.screens()`, `context.waitForScreen()`, the window members of each screen, and with `open`, `context.newScreen()`. See [Screens](#screens). |
@@ -325,9 +322,6 @@ retryable `NODE_STALE` if the node no longer binds, and
 `UNSUPPORTED_CAPABILITY` if the platform cannot report the node's bounds or
 screen position. A `ratio` is above `0` exactly when `intersects` is true. The
 harness fails the step with `ENGINE_FAILURE` on an answer outside this shape.
-Set `observedViewportIntersection: true` on the handle if
-`measureViewportIntersection` also accepts refs returned by `observe`;
-otherwise the harness calls it only with refs from `locate`.
 
 #### Agent verbs
 

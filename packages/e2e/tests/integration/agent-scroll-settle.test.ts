@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { EngineErrorCode, ViewportIntersection } from '@e2e-dev/core/lib/engine/index';
-import { isE2EError } from '@e2e-dev/core/lib/internal/errors';
+import { isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
@@ -309,7 +309,6 @@ describe('the look after scrolling to text', () => {
         platform: 'web',
         actions: ['tap', 'swipe', 'scrollIntoView'],
         measureViewportIntersection: () => ({ intersects: true, ratio: 1 }),
-        observedViewportIntersection: true,
         scene: (stage) => {
           const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
           return [result, {
@@ -359,7 +358,7 @@ describe('the look after scrolling to text', () => {
       const fake = createFakeEngine({
         platform: 'web',
         actions: ['tap', 'swipe', 'scrollIntoView'],
-        ...(intersection === undefined ? {} : { measureViewportIntersection: () => intersection, observedViewportIntersection: true }),
+        ...(intersection === undefined ? {} : { measureViewportIntersection: () => intersection }),
         scene: (stage) => {
           const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
           return [result, {
@@ -397,32 +396,52 @@ describe('the look after scrolling to text', () => {
     },
   );
 
-  it('skips scrollIntoView and the change wait while keeping the stability check when the engine confirms the row is already fully visible', async () => {
+  it('skips scrollIntoView and the change wait via locate + measureViewportIntersection using the located ref, even when locate and observe use separate ref tables', async () => {
     let observations = 0;
     let scrollIntoViewCalls = 0;
     let afterScroll = 0;
     let afterScrollMs = 0;
+    const measuredRefIds: string[] = [];
+    const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
     const fake = createFakeEngine({
-      platform: 'web',
+      platform: 'custom',
       actions: ['tap', 'swipe', 'scrollIntoView'],
-      measureViewportIntersection: () => ({ intersects: true, ratio: 1 }),
-      observedViewportIntersection: true,
+      locate: (expression) => {
+        if (expression.kind === 'query' && expression.query.kind === 'role' && expression.query.value.kind === 'string') {
+          if (expression.query.value.value === 'status') {
+            return [{ ref: { id: 'located-result', revision: '' }, role: 'status', name: 'Result', text: result.text ?? '' }];
+          }
+          if (expression.query.value.value === 'button') {
+            return [{
+              ref: { id: 'located-row-ref', revision: '' },
+              role: 'button',
+              name: 'Final row',
+              rect: { x: 0, y: 20, width: 100, height: 40 },
+            }];
+          }
+        }
+        return [];
+      },
+      measureViewportIntersection: (ref) => {
+        measuredRefIds.push(ref.id);
+        if (ref.id !== 'located-row-ref') {
+          throw engineFailure('ENGINE_FAILURE', `unexpected non-located ref ${ref.id}`);
+        }
+        return { intersects: true, ratio: 1 };
+      },
       observe: () => { observations += 1; },
       perform: (_ref, action) => {
         if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
       },
-      scene: (stage) => {
-        const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
-        return [result, {
-          id: 'row', role: 'button', name: 'Final row', appearsAfterSwipes: 1,
-          rect: { x: 0, y: 20, width: 100, height: 40 },
-          on: (action) => {
-            // Simulates an engine whose scrollIntoView fallback centers the row and triggers a delayed update.
-            if (action.kind === 'scrollIntoView') stage.after(250, () => { result.text = 'centered'; });
-            if (action.kind === 'tap') result.text = 'tapped';
-          },
-        }];
-      },
+      scene: (stage) => [result, {
+        id: 'observed-row-ref', role: 'button', name: 'Final row', appearsAfterSwipes: 1,
+        rect: { x: 0, y: 20, width: 100, height: 40 },
+        on: (action) => {
+          // Simulates an engine whose scrollIntoView fallback centers the row and triggers a delayed update.
+          if (action.kind === 'scrollIntoView') stage.after(250, () => { result.text = 'centered'; });
+          if (action.kind === 'tap') result.text = 'tapped';
+        },
+      }],
     });
     const executor: StepExecutor = {
       name: 'scroll-already-in-view',
@@ -445,6 +464,102 @@ describe('the look after scrolling to text', () => {
         config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
       });
       expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(measuredRefIds).toEqual(['located-row-ref']);
+      expect(scrollIntoViewCalls).toBe(0);
+      expect(afterScroll).toBe(2);
+      expect(afterScrollMs).toBeLessThan(400);
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('falls back to anchored filter(role, hasText) when strict role+name locate returns 0 matches for a listitem and skips scrollIntoView via the located ref', async () => {
+    let observations = 0;
+    let primaryLocateCalls = 0;
+    let fallbackLocateCalls = 0;
+    let scrollIntoViewCalls = 0;
+    let afterScroll = 0;
+    let afterScrollMs = 0;
+    const measuredRefIds: string[] = [];
+    const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
+    const fake = createFakeEngine({
+      platform: 'web',
+      actions: ['tap', 'swipe', 'scrollIntoView'],
+      locate: (expression) => {
+        if (expression.kind === 'query' && expression.query.kind === 'role' && expression.query.value.kind === 'string') {
+          if (expression.query.value.value === 'status') {
+            return [{ ref: { id: 'located-result', revision: '' }, role: 'status', name: 'Result', text: result.text ?? '' }];
+          }
+          if (expression.query.value.value === 'listitem' && expression.query.name !== undefined) {
+            primaryLocateCalls += 1;
+            // Mirrors strict ARIA accname on non-name-from-content roles like listitem.
+            return [];
+          }
+        }
+        if (
+          expression.kind === 'filter' &&
+          expression.source.kind === 'query' &&
+          expression.source.query.kind === 'role' &&
+          expression.source.query.value.kind === 'string' &&
+          expression.source.query.value.value === 'listitem' &&
+          expression.hasText?.kind === 'regexp' &&
+          expression.hasText.source === '^\\s*Row\\s+12\\s*$' &&
+          expression.hasText.flags === ''
+        ) {
+          fallbackLocateCalls += 1;
+          return [{
+            ref: { id: 'located-listitem-ref', revision: '' },
+            role: 'listitem',
+            name: 'Row 12',
+            rect: { x: 32, y: 650, width: 640, height: 60 },
+          }];
+        }
+        return [];
+      },
+      measureViewportIntersection: (ref) => {
+        measuredRefIds.push(ref.id);
+        if (ref.id !== 'located-listitem-ref') {
+          throw engineFailure('ENGINE_FAILURE', `unexpected non-located ref ${ref.id}`);
+        }
+        return { intersects: true, ratio: 1 };
+      },
+      observe: () => { observations += 1; },
+      perform: (_ref, action) => {
+        if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
+      },
+      scene: (stage) => [result, {
+        id: 'observed-listitem-ref', role: 'listitem', name: 'Row 12', text: '', appearsAfterSwipes: 1,
+        rect: { x: 32, y: 650, width: 640, height: 60 },
+        on: (action) => {
+          if (action.kind === 'scrollIntoView') stage.after(250, () => { result.text = 'centered'; });
+          if (action.kind === 'tap') result.text = 'tapped';
+        },
+      }],
+    });
+    const executor: StepExecutor = {
+      name: 'scroll-listitem-fallback',
+      async runStep(context) {
+        await context.observe();
+        await context.actions.scrollUntil('Row 12', 'down');
+        const started = observations;
+        const startedMs = Date.now();
+        const screen = await context.observe();
+        afterScroll = observations - started;
+        afterScrollMs = Date.now() - startedMs;
+        await context.actions.tap({ id: nodeIdFor(screen.text, /listitem "Row 12"/u) });
+        return { status: 'passed', summary: 'tapped Row 12' };
+      },
+    };
+    const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
+    try {
+      const outcome = await runExisting(project, {
+        appUrl: FAKE_APP_URL,
+        config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
+      });
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(primaryLocateCalls).toBe(1);
+      expect(fallbackLocateCalls).toBe(1);
+      expect(measuredRefIds).toEqual(['located-listitem-ref']);
       expect(scrollIntoViewCalls).toBe(0);
       expect(afterScroll).toBe(2);
       expect(afterScrollMs).toBeLessThan(400);
@@ -454,24 +569,168 @@ describe('the look after scrolling to text', () => {
   });
 
   it.each([
-    ['OPERATION_TIMEOUT', false],
-    ['FRAME_NOT_FOUND', true],
-    ['FRAME_AMBIGUOUS', false],
-    ['NOT_ACTIONABLE', false],
-    ['NODE_STALE', true],
-    ['UNSUPPORTED_CAPABILITY', false],
-  ] satisfies readonly (readonly [EngineErrorCode, boolean])[])(
-    'falls back to scrollIntoView and keeps the change wait when viewportIntersection fails recoverably with %s',
-    async (code, retryable) => {
+    ['multiple matches', 2],
+    ['no matches', 0],
+  ] as const)(
+    'falls back to scrollIntoView and keeps the change wait when locate returns %s',
+    async (_case, matchCount) => {
+      let fallbackCalls = 0;
+      let measureCalls = 0;
+      let scrollIntoViewCalls = 0;
+      let afterScroll: string | undefined;
+      const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
+      const fake = createFakeEngine({
+        platform: 'web',
+        actions: ['tap', 'swipe', 'scrollIntoView'],
+        locate: (expression) => {
+          if (expression.kind === 'query' && expression.query.kind === 'role' && expression.query.value.kind === 'string') {
+            if (expression.query.value.value === 'status') {
+              return [{ ref: { id: 'loc-result', revision: '' }, role: 'status', name: 'Result', text: result.text ?? '' }];
+            }
+            if (expression.query.value.value === 'button') {
+              return Array.from({ length: matchCount }, (_entry, idx) => ({
+                ref: { id: `loc-row-${String(idx)}`, revision: '' },
+                role: 'button',
+                name: 'Final row',
+                rect: { x: 0, y: 20, width: 100, height: 40 },
+              }));
+            }
+          }
+          if (expression.kind === 'filter') {
+            fallbackCalls += 1;
+            // Returning a match when matchCount > 1 ensures the test fails if ambiguity ever triggers fallback.
+            if (matchCount > 1) {
+              return [{ ref: { id: 'unexpected-fallback', revision: '' }, role: 'button', name: 'Final row', rect: { x: 0, y: 20, width: 100, height: 40 } }];
+            }
+          }
+          return [];
+        },
+        measureViewportIntersection: () => {
+          measureCalls += 1;
+          return { intersects: true, ratio: 1 };
+        },
+        perform: (_ref, action) => {
+          if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
+        },
+        scene: (stage) => [result, {
+          id: 'row', role: 'button', name: 'Final row',
+          rect: { x: 0, y: 20, width: 100, height: 40 },
+          on: (action) => {
+            if (action.kind === 'scrollIntoView') stage.after(250, () => { result.text = 'in view'; });
+            if (action.kind === 'tap') result.text = 'tapped';
+          },
+        }],
+      });
+      const executor: StepExecutor = {
+        name: 'scroll-locate-ambiguous',
+        async runStep(context) {
+          await context.observe();
+          await context.actions.scrollUntil('Final row', 'down');
+          const screen = await context.observe();
+          afterScroll = screen.text;
+          await context.actions.tap({ id: nodeIdFor(screen.text, /button "Final row"/u) });
+          return { status: 'passed', summary: 'tapped the final row' };
+        },
+      };
+      const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
+      try {
+        const outcome = await runExisting(project, {
+          appUrl: FAKE_APP_URL,
+          config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
+        });
+        expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+        expect(fallbackCalls).toBe(matchCount === 0 ? 1 : 0);
+        expect(measureCalls).toBe(0);
+        expect(scrollIntoViewCalls).toBe(1);
+        expect(afterScroll).toContain('in view');
+      } finally {
+        project.cleanup();
+      }
+    },
+  );
+
+  it('falls back to scrollIntoView and keeps the change wait without calling locate or measureViewportIntersection for a nested iframe node', async () => {
+    let rowLocateCalls = 0;
+    let measureCalls = 0;
+    let scrollIntoViewCalls = 0;
+    let afterScroll: string | undefined;
+    const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
+    const fake = createFakeEngine({
+      platform: 'web',
+      actions: ['tap', 'swipe', 'scrollIntoView'],
+      locate: (expression) => {
+        if (expression.kind === 'query' && expression.query.kind === 'role' && expression.query.value.kind === 'string') {
+          if (expression.query.value.value === 'status') {
+            return [{ ref: { id: 'loc-result', revision: '' }, role: 'status', name: 'Result', text: result.text ?? '' }];
+          }
+          rowLocateCalls += 1;
+        }
+        return [];
+      },
+      measureViewportIntersection: () => {
+        measureCalls += 1;
+        return { intersects: true, ratio: 1 };
+      },
+      perform: (_ref, action) => {
+        if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
+      },
+      scene: (stage) => [result, {
+        id: 'row', role: 'button', name: 'Final row',
+        framePath: ['frame-1'],
+        rect: { x: 0, y: 20, width: 100, height: 40 },
+        on: (action) => {
+          if (action.kind === 'scrollIntoView') stage.after(250, () => { result.text = 'in view'; });
+          if (action.kind === 'tap') result.text = 'tapped';
+        },
+      }],
+    });
+    const executor: StepExecutor = {
+      name: 'scroll-nested-iframe',
+      async runStep(context) {
+        await context.observe();
+        await context.actions.scrollUntil('Final row', 'down');
+        const screen = await context.observe();
+        afterScroll = screen.text;
+        await context.actions.tap({ id: nodeIdFor(screen.text, /button "Final row"/u) });
+        return { status: 'passed', summary: 'tapped the final row' };
+      },
+    };
+    const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
+    try {
+      const outcome = await runExisting(project, {
+        appUrl: FAKE_APP_URL,
+        config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
+      });
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(rowLocateCalls).toBe(0);
+      expect(measureCalls).toBe(0);
+      expect(scrollIntoViewCalls).toBe(1);
+      expect(afterScroll).toContain('in view');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it.each([
+    ['OPERATION_TIMEOUT', () => engineFailure('OPERATION_TIMEOUT', 'measurement failed (OPERATION_TIMEOUT)', false)],
+    ['FRAME_NOT_FOUND', () => engineFailure('FRAME_NOT_FOUND', 'measurement failed (FRAME_NOT_FOUND)', true)],
+    ['FRAME_AMBIGUOUS', () => engineFailure('FRAME_AMBIGUOUS', 'measurement failed (FRAME_AMBIGUOUS)', false)],
+    ['NOT_ACTIONABLE', () => engineFailure('NOT_ACTIONABLE', 'measurement failed (NOT_ACTIONABLE)', false)],
+    ['NODE_STALE', () => engineFailure('NODE_STALE', 'measurement failed (NODE_STALE)', true)],
+    ['UNSUPPORTED_CAPABILITY', () => engineFailure('UNSUPPORTED_CAPABILITY', 'measurement failed (UNSUPPORTED_CAPABILITY)', false)],
+    ['LOCATOR_NOT_FOUND', () => new TestError('LOCATOR_NOT_FOUND', 'measurement failed (LOCATOR_NOT_FOUND)')],
+    ['LOCATOR_AMBIGUOUS', () => new TestError('LOCATOR_AMBIGUOUS', 'measurement failed (LOCATOR_AMBIGUOUS)')],
+  ] satisfies readonly (readonly [string, () => Error])[])(
+    'falls back to scrollIntoView and keeps the change wait when visibility confirmation fails recoverably with %s',
+    async (_code, buildError) => {
       let scrollIntoViewCalls = 0;
       let afterScroll: string | undefined;
       const fake = createFakeEngine({
         platform: 'web',
         actions: ['tap', 'swipe', 'scrollIntoView'],
         measureViewportIntersection: () => {
-          throw engineFailure(code, `measurement failed (${code})`, retryable);
+          throw buildError();
         },
-        observedViewportIntersection: true,
         perform: (_ref, action) => {
           if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
         },
@@ -524,7 +783,6 @@ describe('the look after scrolling to text', () => {
         measureViewportIntersection: () => {
           throw engineFailure(code, `terminal failure (${code})`);
         },
-        observedViewportIntersection: true,
         perform: (_ref, action) => {
           if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
         },
@@ -561,60 +819,6 @@ describe('the look after scrolling to text', () => {
     },
   );
 
-  it('keeps scrollIntoView and the change wait without calling measureViewportIntersection on a custom engine with locate-only refs', async () => {
-    let measureCalls = 0;
-    let scrollIntoViewCalls = 0;
-    let afterScroll: string | undefined;
-    const fake = createFakeEngine({
-      platform: 'custom',
-      actions: ['tap', 'swipe', 'scrollIntoView'],
-      // Mirrors a custom engine whose locate and observe ref tables are separate:
-      // measureViewportIntersection rejects observed refs and never sets observedViewportIntersection: true.
-      measureViewportIntersection: () => {
-        measureCalls += 1;
-        throw engineFailure('ENGINE_FAILURE', 'measureViewportIntersection accepts locate refs only');
-      },
-      perform: (_ref, action) => {
-        if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
-      },
-      scene: (stage) => {
-        const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
-        return [result, {
-          id: 'row', role: 'button', name: 'Final row',
-          rect: { x: 0, y: 20, width: 100, height: 40 },
-          on: (action) => {
-            if (action.kind === 'scrollIntoView') stage.after(250, () => { result.text = 'in view'; });
-            if (action.kind === 'tap') result.text = 'tapped';
-          },
-        }];
-      },
-    });
-    const executor: StepExecutor = {
-      name: 'scroll-locate-only-measure',
-      async runStep(context) {
-        await context.observe();
-        await context.actions.scrollUntil('Final row', 'down');
-        const screen = await context.observe();
-        afterScroll = screen.text;
-        await context.actions.tap({ id: nodeIdFor(screen.text, /button "Final row"/u) });
-        return { status: 'passed', summary: 'tapped the final row' };
-      },
-    };
-    const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
-    try {
-      const outcome = await runExisting(project, {
-        appUrl: FAKE_APP_URL,
-        config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
-      });
-      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
-      expect(measureCalls).toBe(0);
-      expect(scrollIntoViewCalls).toBe(1);
-      expect(afterScroll).toContain('in view');
-    } finally {
-      project.cleanup();
-    }
-  });
-
   it('gives viewportIntersection the full action budget so a delayed persistent reconnection (>500 ms) recovers instead of failing the session', async () => {
     let probeTimeoutMs = 0;
     let reconnected = false;
@@ -624,7 +828,6 @@ describe('the look after scrolling to text', () => {
     const fake = createFakeEngine({
       platform: 'web',
       actions: ['tap', 'swipe', 'scrollIntoView'],
-      observedViewportIntersection: true,
       measureViewportIntersection: async (_ref, call) => {
         probeTimeoutMs = call.timeoutMs;
         // Mirrors AttemptSession persistent CDP recovery: aborting under a shortened

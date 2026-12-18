@@ -128,6 +128,7 @@ export function createScene(build: (stage: Stage) => ScriptedNode[], initialLoca
       level: node.level,
       attributes: node.attributes === undefined ? undefined : { ...node.attributes },
       rect: node.rect === undefined ? undefined : { ...node.rect },
+      framePath: node.framePath === undefined ? undefined : [...node.framePath],
       children:
         deep && node.children !== undefined
           ? node.children.filter(present).map((child) => toSemantic(child, true))
