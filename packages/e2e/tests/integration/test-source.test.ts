@@ -316,3 +316,40 @@ describe('test source location of a call that wraps onto more lines', () => {
     expect(pairs.map((pair) => pair.title)).toEqual(['row a', 'row b']);
   });
 });
+
+describe('test source location across a module loader boundary', () => {
+  const project = createProject({
+    'e2e.config.ts': CONFIG,
+    'tests/helper.ts': `import { test } from 'e2e';\n\ntest('from dynamic helper', async () => {});\n`,
+    'tests/dynamic-a.e2e.ts': `// first importer\nawait import('./helper.ts');\n`,
+    'tests/dynamic-b.e2e.ts': `// second importer\n\nawait import('./helper.ts');\n`,
+    'tests/required-helper.ts': `import { test } from 'e2e';\n\ntest('from required helper', async () => {});\n`,
+    'tests/required.e2e.ts': `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nrequire('./required-helper.ts');\n`,
+  });
+  const env = { ...process.env, CI: '' };
+
+  afterAll(() => {
+    project.cleanup();
+  });
+
+  it('attributes callers past the ESM loader to the test file and still tracks dynamic helpers as registrars', async () => {
+    const outcome = await execFileAsync(process.execPath, [CLI, 'run'], { cwd: project.dir, env }).catch(
+      (error: { stdout?: string; stderr?: string }) => error,
+    );
+    const report = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as Report;
+    expect(report.run.status, `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`).toBe('passed');
+    // Node 26's sync ESM import() omits the awaiting caller from Error().stack; Node 22/24 keep it.
+    const dynamicImportKeepsCaller = Number(process.versions.node.split('.')[0]) < 26;
+    expect(report.run.results.map((result) => [result.titlePath.at(-1), `${result.source?.file}:${result.source?.line}`])).toEqual([
+      ['from dynamic helper', dynamicImportKeepsCaller ? 'tests/dynamic-a.e2e.ts:2' : 'tests/helper.ts:3'],
+      ['from dynamic helper', dynamicImportKeepsCaller ? 'tests/dynamic-b.e2e.ts:3' : 'tests/helper.ts:3'],
+      ['from required helper', 'tests/required.e2e.ts:3'],
+    ]);
+    const positional = dynamicImportKeepsCaller ? ['tests/dynamic-a.e2e.ts:2', 'tests/required.e2e.ts:3'] : ['tests/required.e2e.ts:3'];
+    const listed = await execFileAsync(process.execPath, [CLI, 'list', '--reporter', 'json', ...positional], { cwd: project.dir, env });
+    const { pairs } = JSON.parse(listed.stdout) as { pairs: { title: string }[] };
+    expect(pairs.map((pair) => pair.title)).toEqual(
+      dynamicImportKeepsCaller ? ['from dynamic helper', 'from required helper'] : ['from required helper'],
+    );
+  });
+});

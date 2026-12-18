@@ -785,10 +785,7 @@ function stackLocations(): SourceLocation[] {
   } finally {
     Error.stackTraceLimit = limit;
   }
-  const lines = stack.split('\n').slice(1);
-  // Match the direct walk's stop point so fast and fallback stacks compare identically in `rowFrames`.
-  const loader = lines.findIndex((line) => STACK_FRAME.exec(line.trim())?.[1]?.startsWith(MODULE_LOADER) === true);
-  return (loader === -1 ? lines : lines.slice(0, loader)).flatMap((line) => {
+  return stack.split('\n').slice(1).flatMap((line) => {
     const text = line.trim();
     const match = STACK_FRAME.exec(text);
     if (match === null) return [];
@@ -855,6 +852,10 @@ function captureSource(moduleFile: string | undefined, captured: CapturedFrames 
     const own = moduleFile !== undefined && (file === moduleFile || realPath(file) === moduleFile);
     if (own) inModule ??= location;
     else if (!NODE_MODULES_SEGMENT.test(file)) outsideModule ??= location;
+  }
+  // util.getCallSites stops at MODULE_LOADER, omitting callers past it (dynamic await import() or require(esm)).
+  if (inModule === undefined && captured.hasLoader && moduleFile !== undefined) {
+    inModule = userFrames().find(({ file }) => file === moduleFile || realPath(file) === moduleFile);
   }
   return inModule ?? outsideModule;
 }
