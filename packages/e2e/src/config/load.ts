@@ -9,6 +9,7 @@ import type { E2EConfig } from '../run-types.ts';
 import { recordConfigSource } from './config-identity.ts';
 import { explainModuleError } from './diagnose.ts';
 import { importFreshConfigModule, importFreshModule, nextFreshLoadSequence, registerLoader } from './esm-hooks.ts';
+import { notifyConfigLoaded } from './loaded-listeners.ts';
 import { CONFIG_NAMES, JS_CONFIG_NAMES, TS_CONFIG_NAMES } from './names.ts';
 
 /** Spellings a config author might reach for that the loader does not read. */
@@ -129,18 +130,7 @@ export function loadModule(absolutePath: string, cacheKey: string, graph?: strin
   return { key, module: importFreshModule(absolutePath, key, graph) };
 }
 
-/** Every listener `onConfigLoaded` registered, told each config this process loads. */
-const loadedListeners = new Set<(config: E2EConfig, configPath: string) => void>();
-
-/**
- * Tells `listener` the raw export and path of every config this process
- * loads from now on, whichever command loads it: the CLI turns telemetry off this way
- * for a config that says `telemetry: false`. Returns the unsubscribe.
- */
-export function onConfigLoaded(listener: (config: E2EConfig, configPath: string) => void): () => void {
-  loadedListeners.add(listener);
-  return () => void loadedListeners.delete(listener);
-}
+export { onConfigLoaded } from './loaded-listeners.ts';
 
 /** Loads and returns the raw default export of a config module. */
 export async function loadConfigModule(configPath: string, options: ConfigLoadOptions = {}): Promise<E2EConfig> {
@@ -192,6 +182,6 @@ export async function loadConfigModule(configPath: string, options: ConfigLoadOp
   } catch {
     recordConfigSource(config, path.resolve(configPath));
   }
-  for (const listener of loadedListeners) listener(config, configPath);
+  notifyConfigLoaded(config, configPath);
   return config;
 }

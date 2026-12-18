@@ -24,17 +24,11 @@ import { memberRan } from '../run/records.ts';
 import { STEP_KINDS } from '@e2e-dev/core/lib/run/step-event';
 import type { JsonValue } from '@e2e-dev/core/lib/types';
 import { failureKind } from './failure-kind.ts';
+import type { TelemetryEvent } from './session-event.ts';
 import { errorCodeToken, plainToken } from './token.ts';
 
-export interface TelemetryEvent {
-  readonly name: string;
-  readonly properties: Readonly<Record<string, JsonValue>>;
-  /** When the event happened, RFC 3339; the flush time when absent. */
-  readonly at?: string;
-}
+export { cliSessionEvent, EVENT_CLI_SESSION } from './session-event.ts';
 
-/** One per CLI invocation: which command, with which flags. */
-export const EVENT_CLI_SESSION = 'e2e_cli_session';
 /** One per `e2e run`, from the report the run wrote. */
 export const EVENT_RUN_COMPLETED = 'e2e_run_completed';
 /** One per `e2e init`, however it ended: what was chosen and whether anything was written. */
@@ -45,16 +39,6 @@ export const EVENT_UPGRADE_COMPLETED = 'e2e_upgrade_completed';
 export const EVENT_MCP_SESSION = 'e2e_mcp_session';
 /** One per `e2e session open` a session daemon served, sent when the session closes or its open fails. */
 export const EVENT_LIVE_SESSION = 'e2e_session';
-/** The session's error code for a flag or argument commander rejected; no runner code exists for it. */
-export const USAGE_ERROR_CODE = 'CLI_USAGE';
-
-/** How the invocation ended, known only once the command has returned or thrown. */
-export interface SessionEnd {
-  readonly exitCode: number;
-  /** The runner code of the failure that ended the command before it could run; undefined when nothing did. */
-  readonly errorCode: string | undefined;
-  readonly elapsedMs: number;
-}
 
 /**
  * How `e2e init` ended. `scaffolded` wrote files, `already-initialized` found
@@ -133,24 +117,6 @@ const UPGRADE_TAGS: ReadonlySet<string> = new Set(['latest', 'nightly', 'canary'
 const SIBLING_SCOPE = '@e2e-dev/';
 /** Distinct error codes, and distinct failure kinds, a run event lists. */
 const MAX_ERROR_CODES = 20;
-
-/** The session: the command and its flag names, and how it ended once that is known. */
-export function cliSessionEvent(command: string, flags: readonly string[], ended?: SessionEnd): TelemetryEvent {
-  return {
-    name: EVENT_CLI_SESSION,
-    properties: {
-      command,
-      flags: [...flags],
-      ...(ended === undefined
-        ? {}
-        : {
-            exit_code: ended.exitCode,
-            error_code: ended.errorCode === undefined ? null : errorCodeToken(ended.errorCode),
-            duration_ms: Math.max(0, Math.round(ended.elapsedMs)),
-          }),
-    },
-  };
-}
 
 /** The init event: each choice as its option id. */
 export function initCompletedEvent(outcome: InitOutcome): TelemetryEvent {

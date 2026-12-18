@@ -25,26 +25,7 @@ import { MIN_SECRET_LENGTH, secretLength } from '@e2e-dev/core/lib/config/secret
 import { collectEnvironment, type TelemetryEnvironment } from '../telemetry/environment.ts';
 import { postBatch, type PostHogEvent } from '../telemetry/posthog.ts';
 import type { Telemetry, TelemetryDisabledBy } from '../telemetry/telemetry.ts';
-
-export const FEEDBACK_TYPES = ['bug', 'docs', 'feature', 'other'] as const;
-export type FeedbackType = (typeof FEEDBACK_TYPES)[number];
-
-/** The most characters each text field may hold. */
-export const FEEDBACK_LIMITS = {
-  message: 2000,
-  task: 1500,
-  expected: 1500,
-  actual: 1500,
-  approach: 1500,
-  repro: 1500,
-  command: 200,
-  agent: 200,
-} as const;
-
-export type FeedbackField = keyof typeof FEEDBACK_LIMITS;
-
-/** The most characters an error code may hold. */
-export const ERROR_CODE_LIMIT = 64;
+import { FEEDBACK_LIMITS, type FeedbackField, type FeedbackType } from './feedback-bounds.ts';
 
 export interface FeedbackReport extends Partial<Record<FeedbackField, string>> {
   readonly type: FeedbackType;

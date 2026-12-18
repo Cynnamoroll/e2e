@@ -12,8 +12,6 @@ import { claimRunnerOutput } from './run-output.ts';
 
 export type TelemetryAction = 'status' | 'enable' | 'disable';
 
-export const TELEMETRY_ACTIONS: readonly TelemetryAction[] = ['status', 'enable', 'disable'];
-
 const REASONS: Readonly<Record<TelemetryDisabledBy, string>> = {
   E2E_TELEMETRY_DISABLED: 'E2E_TELEMETRY_DISABLED is set',
   DO_NOT_TRACK: 'DO_NOT_TRACK is set',

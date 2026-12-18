@@ -79,12 +79,24 @@ describe('the CLI without the ai package', () => {
   });
 });
 
-it.each([['--version'], ['--help'], ['list', '--help']])('boots %j without the runner', async (...args) => {
+const DEFERRED_STARTUP_MODULES = [
+  '/dist/run/runner.js',
+  '/dist/config/load.js',
+  '/dist/telemetry/events.js',
+  '/dist/cli/feedback.js',
+  '/dist/cli/telemetry.js',
+  '/dist/cli/signals.js',
+  '/dist/run/step-socket.js',
+] as const;
+
+it.each([['--version'], ['--help'], ['list', '--help']])('boots %j without deferred command or runner modules', async (...args) => {
   const hook = [
     "import { registerHooks } from 'node:module';",
+    `const forbidden = ${JSON.stringify(DEFERRED_STARTUP_MODULES)};`,
     'registerHooks({',
     '  load(url, context, next) {',
-    "    if (url.endsWith('/dist/run/runner.js')) throw new Error('runner loaded during CLI startup');",
+    '    const match = forbidden.find((suffix) => url.endsWith(suffix));',
+    '    if (match !== undefined) throw new Error(`${match} loaded during CLI startup`);',
     '    return next(url, context);',
     '  },',
     '});',
