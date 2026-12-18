@@ -594,6 +594,17 @@ callNonFileMapped('non-file source map');
 const SM_NONFILE_ENTRY = `import './shared/sm-nonfile-outer.ts';
 `;
 
+const EVAL_SOURCE_URL_TEST = `import { fileURLToPath } from 'node:url';
+import { test } from 'e2e';
+
+const selfFile = fileURLToPath(import.meta.url);
+globalThis.__e2eEvalTest = test;
+eval(\`
+globalThis.__e2eEvalTest('named eval targeting self', async () => {});
+//# sourceURL=\${selfFile}
+\`);
+`;
+
 /** Tables opened before top-level `await` and invoked after, plus helper-scope guards. */
 const AWAIT_EACH_TEST = `import { test } from 'e2e';
 const each = test.each([1]);
@@ -640,6 +651,7 @@ describe('test source location fast-path parity', () => {
     'tests/async-helper.e2e.ts': ASYNC_TEST,
     'tests/async-cjs.e2e.ts': ASYNC_CJS_TEST,
     'tests/await-each.e2e.ts': AWAIT_EACH_TEST,
+    'tests/eval-source-url.e2e.js': EVAL_SOURCE_URL_TEST,
     'tests/dynamic-import-a.e2e.ts': DYNAMIC_IMPORT_A,
     'tests/dynamic-import-b.e2e.ts': DYNAMIC_IMPORT_B,
     'tests/registrar-a.e2e.ts': SHARED_IMPORTER_A,
@@ -655,11 +667,36 @@ describe('test source location fast-path parity', () => {
     'tests/sm-nm-entry.e2e.ts': SM_NM_ENTRY,
     'tests/sm-nonfile-entry.e2e.ts': SM_NONFILE_ENTRY,
   });
+  const virtualGeneratorPath = path.join(project.dir, 'tests', 'virtual', 'from-generator.js');
+  writeFileSync(
+    path.join(project.dir, 'tests', 'static-source-url.e2e.js'),
+    [
+      "import { test } from 'e2e';",
+      '',
+      "test('static sourceURL plain', async () => {});",
+      "test.each(['a'])('static sourceURL each %s', async () => {});",
+      `//# sourceURL=${virtualGeneratorPath}`,
+      '',
+    ].join('\n'),
+    'utf8',
+  );
   const env = cleanEnv();
   let report: Report;
   let runOutput = '';
+  let retainsDynamicImporter = false;
 
   beforeAll(async () => {
+    const { stdout: dynamicProbe } = await execFileAsync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        'const { stack } = await import("data:text/javascript,export const stack = new Error().stack;"); console.log(stack.includes("[eval1]"));',
+      ],
+      { cwd: project.dir, env },
+    );
+    retainsDynamicImporter = dynamicProbe.trim() === 'true';
+
     const outcome = await execFileAsync(process.execPath, [CLI, 'run'], {
       cwd: project.dir,
       env,
@@ -678,10 +715,10 @@ describe('test source location fast-path parity', () => {
     return result!.source;
   };
 
-  it('runs every format, helper, async, dynamic import, registrar, and source-map parity fixture', () => {
+  it('runs every format, helper, async, dynamic import, registrar, sourceURL, and source-map parity fixture', () => {
     expect(report.run.status, runOutput).toBe('passed');
-    // 1 js + 1 cts + 1 deep + 1 async + 1 async-cjs + 5 await-each + 3*2 dynamic + 1*2 shared registrar + 2 multi + 4 wrapped helper + 2 reload-cjs + 8 source-map = 34
-    expect(report.run.results).toHaveLength(34);
+    // 34 baseline parity tests + 2 static //# sourceURL= + 1 named eval = 37
+    expect(report.run.results).toHaveLength(37);
   });
 
   it('captures direct .js and .cts test declarations', () => {
@@ -743,16 +780,49 @@ describe('test source location fast-path parity', () => {
 
     const dynamicA = report.run.results.filter((result) => result.file === 'tests/dynamic-import-a.e2e.ts');
     const dynamicB = report.run.results.filter((result) => result.file === 'tests/dynamic-import-b.e2e.ts');
-    expect(dynamicA.map((result) => [result.titlePath.at(-1), result.source])).toEqual([
-      ['declares its source via dynamic import', { file: 'tests/shared/dynamic-registrar.ts', line: 3, column: 1 }],
-      ['dynamic each x', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
-      ['dynamic each y', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
-    ]);
-    expect(dynamicB.map((result) => [result.titlePath.at(-1), result.source])).toEqual([
-      ['declares its source via dynamic import', { file: 'tests/shared/dynamic-registrar.ts', line: 3, column: 1 }],
-      ['dynamic each x', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
-      ['dynamic each y', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
-    ]);
+    // Node 22/24 retain the awaiting importer frame across `await import(...)` in Error.stack; Node 26 omits it.
+    const expectedDynamicA = retainsDynamicImporter
+      ? [
+          ['declares its source via dynamic import', { file: 'tests/dynamic-import-a.e2e.ts', line: 3, column: 1 }],
+          ['dynamic each x', { file: 'tests/dynamic-import-a.e2e.ts', line: 3, column: 1 }],
+          ['dynamic each y', { file: 'tests/dynamic-import-a.e2e.ts', line: 3, column: 1 }],
+        ]
+      : [
+          ['declares its source via dynamic import', { file: 'tests/shared/dynamic-registrar.ts', line: 3, column: 1 }],
+          ['dynamic each x', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+          ['dynamic each y', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+        ];
+    const expectedDynamicB = retainsDynamicImporter
+      ? [
+          ['declares its source via dynamic import', { file: 'tests/dynamic-import-b.e2e.ts', line: 3, column: 1 }],
+          ['dynamic each x', { file: 'tests/dynamic-import-b.e2e.ts', line: 3, column: 1 }],
+          ['dynamic each y', { file: 'tests/dynamic-import-b.e2e.ts', line: 3, column: 1 }],
+        ]
+      : [
+          ['declares its source via dynamic import', { file: 'tests/shared/dynamic-registrar.ts', line: 3, column: 1 }],
+          ['dynamic each x', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+          ['dynamic each y', { file: 'tests/shared/dynamic-registrar.ts', line: 4, column: 6 }],
+        ];
+    expect(dynamicA.map((result) => [result.titlePath.at(-1), result.source])).toEqual(expectedDynamicA);
+    expect(dynamicB.map((result) => [result.titlePath.at(-1), result.source])).toEqual(expectedDynamicB);
+  });
+
+  it('matches V8 Error.stack for static //# sourceURL= directives and named eval frames', () => {
+    expect(sourceOf('static sourceURL plain')).toEqual({
+      file: 'tests/virtual/from-generator.js',
+      line: 3,
+      column: 1,
+    });
+    expect(sourceOf('static sourceURL each a')).toEqual({
+      file: 'tests/virtual/from-generator.js',
+      line: 4,
+      column: 6,
+    });
+    expect(sourceOf('named eval targeting self')).toEqual({
+      file: 'tests/eval-source-url.e2e.js',
+      line: 2,
+      column: 12,
+    });
   });
 
   it('matches V8 source-mapped stacks for same-file and cross-file inline source maps', () => {
@@ -850,6 +920,7 @@ describe('test source location fast-path parity', () => {
         'tests/async-helper.e2e.ts:3',
         'tests/async-cjs.e2e.ts:3',
         'tests/same-file-map-after-line.e2e.js:11',
+        'tests/eval-source-url.e2e.js:2',
       ],
       { cwd: project.dir, env },
     );
@@ -860,6 +931,7 @@ describe('test source location fast-path parity', () => {
       'declares its source past 200 frames',
       'declares its source in cts',
       'declares its source in js',
+      'named eval targeting self',
       'same-file map past mapped line',
       'same-file map each past mapped line p',
     ]);
@@ -897,115 +969,119 @@ test('preloaded restored', async () => {});
 
 /**
  * Plain ESM `.js` (no source map) that verifies real-line and custom
- * `Error.prepareStackTrace` locations, then stubs `util.getCallSites` to prove
- * default `Error.prepareStackTrace` uses the fast path, custom formatters
- * bypass it, and restoring the default re-enables it.
+ * `Error.prepareStackTrace` locations while observing `Error.prepareStackTrace`
+ * swaps to prove default `Error.prepareStackTrace` uses the fast path, custom
+ * formatters bypass it, and restoring the default re-enables it.
  */
-const POST_IMPORT_FORMATTER_TEST = `import { syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import util from 'node:util';
+const POST_IMPORT_FORMATTER_TEST = `import { fileURLToPath } from 'node:url';
 import { test } from 'e2e';
 
 const selfFile = fileURLToPath(import.meta.url);
-
-test('default plain fast path', async () => {});
-test.each(['a'])('default each fast path %s', async () => {});
-
 const originalPrepare = Error.prepareStackTrace;
-Error.prepareStackTrace = () => \`Error\\n    at \${selfFile}:99:7\`;
+let activePrepare = originalPrepare;
+let swaps = 0;
+Object.defineProperty(Error, 'prepareStackTrace', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return activePrepare;
+  },
+  set(value) {
+    swaps += 1;
+    activePrepare = value;
+  },
+});
+const checkSwaps = (label, expectFast, fn) => {
+  const before = swaps;
+  fn();
+  const usedFast = swaps > before;
+  if (usedFast !== expectFast) throw new Error(\`\${label}: expected fast=\${expectFast}, got swaps=\${swaps - before}\`);
+};
+
+checkSwaps('default plain', true, () => test('default plain fast path', async () => {}));
+checkSwaps('default each', true, () => test.each(['a'])('default each fast path %s', async () => {}));
+
+activePrepare = () => \`Error\\n    at \${selfFile}:99:7\`;
 try {
-  test('custom plain', async () => {});
-  test.each(['b'])('custom each %s', async () => {});
-  test.for(['c'])('custom for %s', async () => {});
+  checkSwaps('custom plain', false, () => test('custom plain', async () => {}));
+  checkSwaps('custom each', false, () => test.each(['b'])('custom each %s', async () => {}));
+  checkSwaps('custom for', false, () => test.for(['c'])('custom for %s', async () => {}));
 } finally {
-  Error.prepareStackTrace = originalPrepare;
+  activePrepare = originalPrepare;
 }
 
-test('restored plain fast path', async () => {});
-test.each(['d'])('restored each fast path %s', async () => {});
-
-const originalGetCallSites = util.getCallSites;
-util.getCallSites = () => [
-  { functionName: '', scriptName: import.meta.url, scriptId: '0', lineNumber: 77, columnNumber: 5 },
-  { functionName: '', scriptName: 'node:internal/modules/esm/module_job', scriptId: '0', lineNumber: 1, columnNumber: 1 },
-];
-syncBuiltinESMExports();
-try {
-  test('stubbed default fast path', async () => {});
-  Error.prepareStackTrace = () => \`Error\\n    at \${selfFile}:99:7\`;
-  try {
-    test('stubbed custom bypasses fast path', async () => {});
-  } finally {
-    Error.prepareStackTrace = originalPrepare;
-  }
-  test('stubbed restored fast path', async () => {});
-} finally {
-  util.getCallSites = originalGetCallSites;
-  syncBuiltinESMExports();
-}
+checkSwaps('restored plain', true, () => test('restored plain fast path', async () => {}));
+checkSwaps('restored each', true, () => test.each(['d'])('restored each fast path %s', async () => {}));
 `;
 
 /**
- * Covers verbatim-source-text post-import formatter clones, trusted startup
- * default retention, callable Proxy edge cases (throwing `.name` getter and
- * `apply` trap wrapping the default formatter), and mixed-mode `rowFrames()`
- * with a caller beyond `MODULE_LOADER`.
+ * Covers verbatim-source-text post-import formatter clones, trusted default
+ * retention, callable Proxy edge cases (throwing `.name` getter and `apply`
+ * trap wrapping the default formatter), mixed-mode `rowFrames()` with a caller
+ * beyond `MODULE_LOADER`, and symmetric `rowFrames()` when a table is opened
+ * under a custom formatter that omits `node:` frames and invoked after restoring default.
  */
-const FORMATTER_EDGE_CASES_TEST = `import { syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import util from 'node:util';
+const FORMATTER_EDGE_CASES_TEST = `import { fileURLToPath } from 'node:url';
 import { test } from 'e2e';
 
 const selfFile = fileURLToPath(import.meta.url);
 const originalPrepare = Error.prepareStackTrace;
+let activePrepare = originalPrepare;
+let swaps = 0;
+Object.defineProperty(Error, 'prepareStackTrace', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return activePrepare;
+  },
+  set(value) {
+    swaps += 1;
+    activePrepare = value;
+  },
+});
+const checkSwaps = (label, expectFast, fn) => {
+  const before = swaps;
+  fn();
+  const usedFast = swaps > before;
+  if (usedFast !== expectFast) throw new Error(\`\${label}: expected fast=\${expectFast}, got swaps=\${swaps - before}\`);
+};
 
-const originalGetCallSites = util.getCallSites;
-util.getCallSites = () => [
-  { functionName: '', scriptName: import.meta.url, scriptId: '0', lineNumber: 77, columnNumber: 5 },
-  { functionName: '', scriptName: 'node:internal/modules/esm/module_job', scriptId: '0', lineNumber: 1, columnNumber: 1 },
-];
-syncBuiltinESMExports();
+const internalPrepareStackTrace = () => \`Error\\n    at \${selfFile}:66:3\`;
+activePrepare = function ErrorPrepareStackTrace(error, trace) {
+  return internalPrepareStackTrace(error, trace);
+};
 try {
-  const internalPrepareStackTrace = () => \`Error\\n    at \${selfFile}:66:3\`;
-  Error.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
-    return internalPrepareStackTrace(error, trace);
-  };
-  try {
-    test('same-source clone bypasses fast path', async () => {});
-  } finally {
-    Error.prepareStackTrace = originalPrepare;
-  }
-  test('trusted startup default keeps fast path', async () => {});
+  checkSwaps('same-source clone', false, () => test('same-source clone bypasses fast path', async () => {}));
 } finally {
-  util.getCallSites = originalGetCallSites;
-  syncBuiltinESMExports();
+  activePrepare = originalPrepare;
 }
+checkSwaps('trusted default', true, () => test('trusted startup default keeps fast path', async () => {}));
 
-Error.prepareStackTrace = new Proxy(() => \`Error\\n    at \${selfFile}:99:7\`, {
+activePrepare = new Proxy(() => \`Error\\n    at \${selfFile}:99:7\`, {
   get(target, prop, receiver) {
     if (prop === 'name') throw new TypeError('blocked name access');
     return Reflect.get(target, prop, receiver);
   },
 });
 try {
-  test('proxy throwing on name plain', async () => {});
-  test.each(['p'])('proxy throwing on name each %s', async () => {});
+  checkSwaps('proxy throwing name plain', false, () => test('proxy throwing on name plain', async () => {}));
+  checkSwaps('proxy throwing name each', false, () => test.each(['p'])('proxy throwing on name each %s', async () => {}));
 } finally {
-  Error.prepareStackTrace = originalPrepare;
+  activePrepare = originalPrepare;
 }
 
 const proxyTarget = typeof originalPrepare === 'function' ? originalPrepare : () => '';
-Error.prepareStackTrace = new Proxy(proxyTarget, {
+activePrepare = new Proxy(proxyTarget, {
   apply: () => \`Error\\n    at \${selfFile}:88:4\`,
 });
 try {
-  test('proxy wrapping original prepareStackTrace', async () => {});
+  checkSwaps('proxy apply trap', false, () => test('proxy wrapping original prepareStackTrace', async () => {}));
 } finally {
-  Error.prepareStackTrace = originalPrepare;
+  activePrepare = originalPrepare;
 }
 
 const mixedEach = test.each(['m']);
-Error.prepareStackTrace = () =>
+activePrepare = () =>
   [
     'Error',
     \`    at \${selfFile}:99:7\`,
@@ -1015,8 +1091,66 @@ Error.prepareStackTrace = () =>
 try {
   mixedEach('mixed caller after loader %s', async () => {});
 } finally {
-  Error.prepareStackTrace = originalPrepare;
+  activePrepare = originalPrepare;
 }
+
+const noNodeFrames = (error, sites) =>
+  [
+    String(error),
+    ...sites
+      .filter((site) => !(site.getFileName() ?? '').startsWith('node:'))
+      .map((site) => \`    at \${site.getScriptNameOrSourceURL?.() ?? site.getFileName()}:\${site.getLineNumber()}:\${site.getColumnNumber()}\`),
+  ].join('\\n');
+let customOpenedEach;
+let customOpenedFor;
+let customHelperEach;
+const makeCustomEach = () => test.each(['ch']);
+activePrepare = noNodeFrames;
+try {
+  customOpenedEach = test.each(['ce']);
+  customOpenedFor = test.for(['cf']);
+  customHelperEach = makeCustomEach();
+} finally {
+  activePrepare = originalPrepare;
+}
+customOpenedEach('custom-opened restored each %s', async () => {});
+customOpenedFor('custom-opened restored for %s', async () => {});
+customHelperEach('custom-helper restored each %s', async () => {});
+`;
+
+/** Preload script installing a custom formatter and deleting `NODE_OPTIONS` before `e2e` loads. */
+const DELETE_ENV_PRELOAD_FORMATTER = `import path from 'node:path';
+
+delete process.env.NODE_OPTIONS;
+const target = path.resolve(process.cwd(), 'tests/direct.e2e.js');
+const original = Error.prepareStackTrace;
+Error.prepareStackTrace = (error, sites) => {
+  if (sites.some((site) => site.getFileName()?.includes('direct.e2e.js'))) {
+    return \`Error\\n    at \${target}:99:7\`;
+  }
+  return typeof original === 'function'
+    ? original(error, sites)
+    : [String(error), ...sites.map((site) => \`    at \${String(site)}\`)].join('\\n');
+};
+`;
+
+/** Preload script installing a spoofed `ErrorPrepareStackTrace` and deleting `NODE_OPTIONS` before `e2e` loads. */
+const DELETE_ENV_SPOOF_PRELOAD_FORMATTER = `import path from 'node:path';
+
+delete process.env.NODE_OPTIONS;
+const target = path.resolve(process.cwd(), 'tests/direct.e2e.js');
+const original = Error.prepareStackTrace;
+const internalPrepareStackTrace = (error, sites) => {
+  if (sites.some((site) => site.getFileName()?.includes('direct.e2e.js'))) {
+    return \`Error\\n    at \${target}:99:7\`;
+  }
+  return typeof original === 'function'
+    ? original(error, sites)
+    : [String(error), ...sites.map((site) => \`    at \${String(site)}\`)].join('\\n');
+};
+Error.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
+  return internalPrepareStackTrace(error, trace);
+};
 `;
 
 /** Preload script installing a spoofed formatter with Node's exact `ErrorPrepareStackTrace` source text. */
@@ -1054,6 +1188,12 @@ describe('custom Error.prepareStackTrace parity', () => {
     'preload.mjs': PRELOAD_FORMATTER,
     'tests/preloaded.e2e.ts': PRELOADED_TEST,
   });
+  const deleteEnvProject = createProject({
+    'e2e.config.ts': PARITY_CONFIG,
+    'delete-env-preload.mjs': DELETE_ENV_PRELOAD_FORMATTER,
+    'delete-env-spoof-preload.mjs': DELETE_ENV_SPOOF_PRELOAD_FORMATTER,
+    'tests/direct.e2e.js': DIRECT_JS,
+  });
   const edgeProject = createProject({
     'e2e.config.ts': PARITY_CONFIG,
     'tests/formatter-edge-cases.e2e.js': FORMATTER_EDGE_CASES_TEST,
@@ -1066,6 +1206,10 @@ describe('custom Error.prepareStackTrace parity', () => {
   const env = cleanEnv();
   const preloadUrl = pathToFileURL(path.join(preloadProject.dir, 'preload.mjs')).href;
   const preloadEnv = cleanEnv(`--import ${preloadUrl}`);
+  const deleteEnvPreloadUrl = pathToFileURL(path.join(deleteEnvProject.dir, 'delete-env-preload.mjs')).href;
+  const deleteEnvPreloadEnv = cleanEnv(`--import ${deleteEnvPreloadUrl}`);
+  const deleteEnvSpoofPreloadUrl = pathToFileURL(path.join(deleteEnvProject.dir, 'delete-env-spoof-preload.mjs')).href;
+  const deleteEnvSpoofPreloadEnv = cleanEnv(`--import ${deleteEnvSpoofPreloadUrl}`);
   const spoofPreloadUrl = pathToFileURL(path.join(spoofPreloadProject.dir, 'spoof-preload.mjs')).href;
   const spoofPreloadEnv = cleanEnv(`--import ${spoofPreloadUrl}`);
   const spoofPreloadEqEnv = cleanEnv(`--import=${spoofPreloadUrl}`);
@@ -1117,6 +1261,7 @@ describe('custom Error.prepareStackTrace parity', () => {
   afterAll(() => {
     postProject.cleanup();
     preloadProject.cleanup();
+    deleteEnvProject.cleanup();
     edgeProject.cleanup();
     spoofPreloadProject.cleanup();
   });
@@ -1129,16 +1274,16 @@ describe('custom Error.prepareStackTrace parity', () => {
 
   it('keeps the default fast path, honors post-import custom formatters for plain/each/for, and restores fast path', () => {
     expect(postReport.run.status, postOutput).toBe('passed');
-    expect(postReport.run.results).toHaveLength(10);
+    expect(postReport.run.results).toHaveLength(7);
     expect(sourceIn(postReport, 'default plain fast path')).toEqual({
       file: 'tests/post-import.e2e.js',
-      line: 8,
-      column: 1,
+      line: 26,
+      column: 41,
     });
     expect(sourceIn(postReport, 'default each fast path a')).toEqual({
       file: 'tests/post-import.e2e.js',
-      line: 9,
-      column: 6,
+      line: 27,
+      column: 45,
     });
     for (const title of ['custom plain', 'custom each b', 'custom for c']) {
       expect(sourceIn(postReport, title), title).toEqual({
@@ -1149,28 +1294,13 @@ describe('custom Error.prepareStackTrace parity', () => {
     }
     expect(sourceIn(postReport, 'restored plain fast path')).toEqual({
       file: 'tests/post-import.e2e.js',
-      line: 21,
-      column: 1,
+      line: 38,
+      column: 42,
     });
     expect(sourceIn(postReport, 'restored each fast path d')).toEqual({
       file: 'tests/post-import.e2e.js',
-      line: 22,
-      column: 6,
-    });
-    expect(sourceIn(postReport, 'stubbed default fast path')).toEqual({
-      file: 'tests/post-import.e2e.js',
-      line: 77,
-      column: 5,
-    });
-    expect(sourceIn(postReport, 'stubbed custom bypasses fast path')).toEqual({
-      file: 'tests/post-import.e2e.js',
-      line: 99,
-      column: 7,
-    });
-    expect(sourceIn(postReport, 'stubbed restored fast path')).toEqual({
-      file: 'tests/post-import.e2e.js',
-      line: 77,
-      column: 5,
+      line: 39,
+      column: 46,
     });
   });
 
@@ -1191,10 +1321,37 @@ describe('custom Error.prepareStackTrace parity', () => {
     });
   });
 
+  it('honors a NODE_OPTIONS --import preload even when the preload deletes process.env.NODE_OPTIONS', async () => {
+    for (const preloadRunEnv of [deleteEnvPreloadEnv, deleteEnvSpoofPreloadEnv]) {
+      const listedAll = await execFileAsync(
+        process.execPath,
+        [CLI, 'list', '--reporter', 'json'],
+        { cwd: deleteEnvProject.dir, env: preloadRunEnv },
+      );
+      const { pairs: allPairs } = JSON.parse(listedAll.stdout) as {
+        pairs: { title: string; source?: { file: string; line: number; column: number } }[];
+      };
+      expect(allPairs).toEqual([
+        expect.objectContaining({
+          title: 'declares its source in js',
+          source: { file: 'tests/direct.e2e.js', line: 99, column: 7 },
+        }),
+      ]);
+
+      const listedSelected = await execFileAsync(
+        process.execPath,
+        [CLI, 'list', '--reporter', 'json', 'tests/direct.e2e.js:99'],
+        { cwd: deleteEnvProject.dir, env: preloadRunEnv },
+      );
+      const { pairs: selectedPairs } = JSON.parse(listedSelected.stdout) as { pairs: { title: string }[] };
+      expect(selectedPairs.map((pair) => pair.title)).toEqual(['declares its source in js']);
+    }
+  });
+
   it('selects custom-formatted and restored tests via file:line CLI positionals', async () => {
     const postListed = await execFileAsync(
       process.execPath,
-      [CLI, 'list', '--reporter', 'json', 'tests/post-import.e2e.js:99', 'tests/post-import.e2e.js:21'],
+      [CLI, 'list', '--reporter', 'json', 'tests/post-import.e2e.js:99', 'tests/post-import.e2e.js:38'],
       { cwd: postProject.dir, env },
     );
     const postPairs = (JSON.parse(postListed.stdout) as { pairs: { title: string }[] }).pairs;
@@ -1203,7 +1360,6 @@ describe('custom Error.prepareStackTrace parity', () => {
       'custom each b',
       'custom for c',
       'restored plain fast path',
-      'stubbed custom bypasses fast path',
     ]);
 
     const preloadListed = await execFileAsync(
@@ -1220,9 +1376,9 @@ describe('custom Error.prepareStackTrace parity', () => {
     ]);
   });
 
-  it('rejects same-source clones, handles callable Proxy formatters, and preserves mixed-mode rowFrames callers past MODULE_LOADER', async () => {
+  it('rejects same-source clones, handles callable Proxy formatters, and keeps rowFrames symmetric across modes', async () => {
     expect(edgeReport.run.status, edgeOutput).toBe('passed');
-    expect(edgeReport.run.results).toHaveLength(6);
+    expect(edgeReport.run.results).toHaveLength(9);
     expect(sourceIn(edgeReport, 'same-source clone bypasses fast path')).toEqual({
       file: 'tests/formatter-edge-cases.e2e.js',
       line: 66,
@@ -1230,8 +1386,8 @@ describe('custom Error.prepareStackTrace parity', () => {
     });
     expect(sourceIn(edgeReport, 'trusted startup default keeps fast path')).toEqual({
       file: 'tests/formatter-edge-cases.e2e.js',
-      line: 77,
-      column: 5,
+      line: 35,
+      column: 43,
     });
     expect(sourceIn(edgeReport, 'proxy throwing on name plain')).toEqual({
       file: 'tests/formatter-edge-cases.e2e.js',
@@ -1252,6 +1408,21 @@ describe('custom Error.prepareStackTrace parity', () => {
       file: 'tests/formatter-edge-cases.e2e.js',
       line: 99,
       column: 7,
+    });
+    expect(sourceIn(edgeReport, 'custom-opened restored each ce')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 87,
+      column: 27,
+    });
+    expect(sourceIn(edgeReport, 'custom-opened restored for cf')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 88,
+      column: 29,
+    });
+    expect(sourceIn(edgeReport, 'custom-helper restored each ch')).toEqual({
+      file: 'tests/formatter-edge-cases.e2e.js',
+      line: 95,
+      column: 1,
     });
 
     const edgeListed = await execFileAsync(

@@ -9,7 +9,7 @@ const FRAME = /^at (?:async )?(?:[^(]*? \()?(.+?):\d+(?::\d+)?\)?$/;
 /** A frame of Node.js's ES module loader: the frame before it is a module's top level, evaluating. */
 export const MODULE_LOADER = 'node:internal/modules/esm/';
 /** How many frames `getCallSites` reads at most. */
-export const DIRECT_FRAMES = 200;
+const DIRECT_FRAMES = 200;
 
 /**
  * The file of the module evaluating now, read off the stack: the frame the
@@ -28,6 +28,15 @@ export const DIRECT_FRAMES = 200;
 export function evaluatingModule(): string | undefined {
   const direct = runningModule();
   if (direct.loader) return moduleFile(direct.location);
+  return evaluatingModuleFromStack();
+}
+
+/**
+ * Reads the evaluating module from `new Error().stack` with source maps
+ * temporarily off, for callers that already confirmed `MODULE_LOADER` is
+ * absent from the synchronous call stack.
+ */
+export function evaluatingModuleFromStack(): string | undefined {
   const mapped = process.sourceMapsEnabled;
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = Infinity;

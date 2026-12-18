@@ -1,7 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import util from 'node:util';
+import { describe, expect, it, vi } from 'vitest';
 import { collectFromRegistration } from '../../src/collect/collect.ts';
 import * as registry from '../../src/collect/registry.ts';
 import { collectModule, test } from '../../src/collect/registry.ts';
@@ -733,6 +734,37 @@ describe('declaration sites from a JavaScriptCore stack', () => {
       else registrarModuleSlot.set(globalThis, previous);
     }
     expect(reported).toEqual([thisFile, thisFile, thisFile]);
+  });
+
+  it('does not call util.getCallSites during async registration after top-level await', async () => {
+    const thisFile = fileURLToPath(import.meta.url);
+    const otherFile = path.join(os.tmpdir(), 'async-caller.e2e.ts');
+    const reported: string[] = [];
+    const previous = registrarModuleSlot.get(globalThis);
+    registrarModuleSlot.set(globalThis, (entry) => reported.push(entry));
+    // Warm the one-time default-formatter verification before spying on util.getCallSites.
+    await collectModule(async () => {
+      test('warmup', noop);
+    }, otherFile);
+    const spy = vi.spyOn(util, 'getCallSites');
+    let registration: registry.ModuleRegistration;
+    try {
+      registration = await collectModule(async () => {
+        await Promise.resolve();
+        test('async plain', noop);
+        test.each(['a', 'b'])('async each %s', noop);
+      }, otherFile);
+    } finally {
+      spy.mockRestore();
+      if (previous === undefined) registrarModuleSlot.delete(globalThis);
+      else registrarModuleSlot.set(globalThis, previous);
+    }
+    expect(spy).toHaveBeenCalledTimes(0);
+    expect(registration.tests.map((item) => [item.title, item.source?.file])).toEqual([
+      ['async plain', thisFile],
+      ['async each a', thisFile],
+      ['async each b', thisFile],
+    ]);
   });
 });
 
