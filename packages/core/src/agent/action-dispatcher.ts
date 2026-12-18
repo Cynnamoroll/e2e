@@ -43,7 +43,7 @@ import { describePointAction, describePointDrag, describePointHit, hitTest, POIN
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
 import { SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
 import { authorizeSecretFill } from './secrets.ts';
-import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER } from './settle-policy.ts';
+import { changeWaitAfter, HELD_STILL_MS, movesCaretOnly, SETTLE_AFTER, uniqueFocusedNode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import type { StepTraceSession } from './step-cache.ts';
 import { authorizeUploadPaths } from './upload-paths.ts';
@@ -214,6 +214,13 @@ export class ActionDispatcher {
 
   /** The newest look when the last action ran: a later action addressed from it acts on a screen that action may have changed (`placementOf`). */
   private actedFrom: AgentObservation | undefined;
+
+  /**
+   * The newest look when a non-caret action last ran: a free `pressKey`
+   * evaluated against that same look cannot trust its focused node, since the
+   * intervening action may have moved focus without a new look.
+   */
+  private focusInvalidatedAt: AgentObservation | undefined;
 
   constructor(
     private readonly runtime: AgentContext,
@@ -1070,7 +1077,19 @@ export class ActionDispatcher {
    */
   private armAfter(action: RecordableAction | { readonly name: 'tool' }): void {
     if (action.name === 'scrollUntil' && !this.verbs.has('scrollTo')) return;
-    const changeWaitMs = changeWaitAfter(action, { replaying: this.options.trace()?.replaying === true });
+    const latest = this.feed.latest;
+    const focusedNode =
+      action.name === 'pressKey' &&
+      latest !== undefined &&
+      latest !== this.focusInvalidatedAt &&
+      latest.kind === 'semantic'
+        ? uniqueFocusedNode(latest.nodes.values())
+        : undefined;
+    if (!movesCaretOnly(action, focusedNode)) this.focusInvalidatedAt = latest;
+    const changeWaitMs = changeWaitAfter(action, {
+      replaying: this.options.trace()?.replaying === true,
+      focusedNode,
+    });
     if (changeWaitMs !== undefined) this.feed.armChange(changeWaitMs);
   }
 

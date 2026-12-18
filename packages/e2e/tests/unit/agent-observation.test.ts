@@ -220,26 +220,6 @@ describe('prepareObservation', () => {
     expect(projectTree(redactNode(tree, { redact: NO_REDACT, redactCut: NO_REDACT })).children?.[0]?.childrenOutOfView).toBe(1_125);
   });
 
-  it('preserves fileInput on observed nodes without altering rendered text or executor tree projection', () => {
-    const tree = node('n1', {
-      role: 'document',
-      children: [
-        node('n2', { role: 'button', name: 'Choose file', fileInput: true }),
-        node('n3', { role: 'button', name: 'Upload' }),
-      ],
-    });
-    const prepared = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
-    assert(prepared.kind === 'semantic');
-    expect(prepared.nodes.get('n2')?.fileInput).toBe(true);
-    expect(prepared.nodes.get('n3')?.fileInput).toBeUndefined();
-    expect(prepared.text.split('\n')).toEqual([
-      '#n1 document',
-      ' #n2 button "Choose file"',
-      ' #n3 button "Upload"',
-    ]);
-    expect(projectTree(prepared.tree).children?.[0]).not.toHaveProperty('fileInput');
-  });
-
   it('replaces every exact registered secret value with its stable name', () => {
     const tree = node('n1', {
       children: [

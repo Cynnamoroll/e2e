@@ -205,12 +205,6 @@ export interface SemanticNode {
   /** What a field takes, deciding which secrets may fill it. */
   readonly inputPurpose?: 'username' | 'password' | 'one-time-code' | 'generic-secret' | 'none';
   /**
-   * True only when the node itself is a direct file input (such as
-   * `<input type="file">`) that accepts files without clicking to open a
-   * chooser; absent when false or unknown.
-   */
-  readonly fileInput?: boolean;
-  /**
    * Boolean states the platform reports. `pressed` is a toggle button's
    * pressed state; `secure` marks a field whose value is never observed.
    * `expanded` is present only when the platform reports an expand state:

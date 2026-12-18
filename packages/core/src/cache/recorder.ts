@@ -409,8 +409,7 @@ function sameScroll(a: ScrollAction, b: ScrollAction): boolean {
   return a.direction === b.direction && sameTarget(a.target, b.target);
 }
 
-/** Whether two recorded target descriptors match on every stored field. */
-export function sameTarget(a: TraceTargetDescriptor | undefined, b: TraceTargetDescriptor | undefined): boolean {
+function sameTarget(a: TraceTargetDescriptor | undefined, b: TraceTargetDescriptor | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
   return (
     DESCRIPTOR_FIELDS.every((field) => a[field] === b[field]) &&

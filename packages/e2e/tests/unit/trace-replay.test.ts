@@ -161,72 +161,100 @@ describe('replayTrace', () => {
     ]);
   });
 
-  it('uses a raw look when upload immediately follows a tap on the exact same direct file input, and keeps held-still otherwise', async () => {
-    const fileInput: SemanticNode = { ref: { id: 'f1', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'file-input', fileInput: true };
-    const otherInput: SemanticNode = { ref: { id: 'f2', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'other-input', fileInput: true };
-    const fileTarget: TraceTargetDescriptor = { role: 'button', name: 'Choose file', testId: 'file-input' };
-    const otherTarget: TraceTargetDescriptor = { role: 'button', name: 'Choose file', testId: 'other-input' };
-    const tapFile: RecordedAction = { name: 'tap', summary: 'tap button "Choose file"', target: fileTarget };
-    const uploadFile: RecordedAction = { name: 'upload', summary: 'upload to "Choose file"', target: { ...fileTarget }, paths: ['fixtures/a.txt'] };
+  it('uses after-change after caret-only press and pressKey chains on a uniquely focused text field, and fails closed otherwise', async () => {
+    const focusedEditor: SemanticNode = { ref: { id: 'e1', revision: 'r1' }, role: 'textbox', name: 'Editor', states: { focused: true } };
+    const secondFocused: SemanticNode = { ref: { id: 'e2', revision: 'r1' }, role: 'textbox', name: 'Notes', states: { focused: true } };
+    const readonlyEditor: SemanticNode = { ref: { id: 'e1', revision: 'r1' }, role: 'textbox', name: 'Editor', states: { focused: true, readonly: true } };
+    const pressEditor: RecordedAction = { name: 'press', summary: 'press "Shift+ArrowRight"', target: { role: 'textbox', name: 'Editor' }, key: 'Shift+ArrowRight' };
+    const pressKeyRight: RecordedAction = { name: 'pressKey', summary: 'press "Shift+ArrowRight"', key: 'Shift+ArrowRight' };
+    const pressKeyTab: RecordedAction = { name: 'pressKey', summary: 'press "Tab"', key: 'Tab' };
 
-    // Exact same direct file-input target: raw first look for upload; the action after upload still holds still.
-    const same = makeHost({ nodes: [fileInput, upgrade] });
-    const sameOutcome = await replayTrace(same, trace([tapFile, uploadFile, tapUpgrade]));
-    expect(sameOutcome).toMatchObject({ completed: true, executed: 3 });
-    expect(same.calls).toEqual(['tap', 'upload', 'tap']);
-    expect(same.looks).toEqual(['held-still', 'raw', 'held-still']);
-
-    // Control: upload to a different target (even with the same label) keeps held-still.
-    const different = makeHost({ nodes: [fileInput, otherInput] });
-    const differentOutcome = await replayTrace(
-      different,
-      trace([tapFile, { name: 'upload', summary: 'upload to "Choose file"', target: otherTarget, paths: ['fixtures/a.txt'] }]),
+    // press(caret) -> pressKey(caret) x2 -> tap: the look after the caret chain settles after-change.
+    const chain = makeHost({ nodes: [focusedEditor, upgrade] });
+    const chainOutcome = await replayTrace(
+      chain,
+      trace([pressEditor, pressKeyRight, pressKeyRight, tapUpgrade]),
+      { initial: screen([focusedEditor, upgrade]) },
     );
-    expect(differentOutcome).toMatchObject({ completed: true, executed: 2 });
-    expect(different.looks).toEqual(['held-still', 'held-still']);
+    expect(chainOutcome).toMatchObject({ completed: true, executed: 4 });
+    expect(chain.looks).toEqual(['after-change']);
 
-    // Control: another successor after tap on the same target, or another tap-family action before upload, keeps held-still.
-    const otherSuccessor = makeHost({ nodes: [fileInput] });
-    const successorOutcome = await replayTrace(otherSuccessor, trace([tapFile, tapFile]));
-    expect(successorOutcome).toMatchObject({ completed: true, executed: 2 });
-    expect(otherSuccessor.looks).toEqual(['held-still', 'held-still']);
-
-    const secondary = makeHost({ nodes: [fileInput] });
-    const secondaryOutcome = await replayTrace(
-      secondary,
-      trace([{ name: 'secondaryTap', summary: 'secondary tap button "Choose file"', target: fileTarget }, uploadFile]),
+    // pressKey(caret) as the first action reads unique focus from `initial` and uses after-change before the next action.
+    const opening = makeHost({ nodes: [focusedEditor, upgrade] });
+    const openingOutcome = await replayTrace(
+      opening,
+      trace([pressKeyRight, tapUpgrade]),
+      { initial: screen([focusedEditor, upgrade]) },
     );
-    expect(secondaryOutcome).toMatchObject({ completed: true, executed: 2 });
-    expect(secondary.looks).toEqual(['held-still', 'held-still']);
+    expect(openingOutcome).toMatchObject({ completed: true, executed: 2 });
+    expect(opening.looks).toEqual(['after-change']);
+
+    // Ambiguous focus (two focused nodes) fails closed on pressKey even after a targeted caret press.
+    const ambiguous = makeHost({ nodes: [focusedEditor, secondFocused, upgrade] });
+    const ambiguousOutcome = await replayTrace(
+      ambiguous,
+      trace([pressEditor, pressKeyRight, tapUpgrade]),
+      { initial: screen([focusedEditor, secondFocused, upgrade]) },
+    );
+    expect(ambiguousOutcome).toMatchObject({ completed: true, executed: 3 });
+    expect(ambiguous.looks).toEqual(['held-still']);
+
+    // A non-caret key (Tab) invalidates focus so a following caret pressKey without an intervening look fails closed.
+    const afterTab = makeHost({ nodes: [focusedEditor, upgrade] });
+    const afterTabOutcome = await replayTrace(
+      afterTab,
+      trace([pressEditor, pressKeyTab, pressKeyRight, tapUpgrade]),
+      { initial: screen([focusedEditor, upgrade]) },
+    );
+    expect(afterTabOutcome).toMatchObject({ completed: true, executed: 4 });
+    expect(afterTab.looks).toEqual(['held-still']);
+
+    // When looksBeforeFree captures a screen where the field became read-only, the following look fails closed.
+    let captures = 0;
+    const staleFocus = makeHost({ nodes: [focusedEditor, upgrade] });
+    staleFocus.capture = async () => {
+      captures += 1;
+      return screen(captures === 1 ? [readonlyEditor, upgrade] : [focusedEditor, upgrade]);
+    };
+    const staleOutcome = await replayTrace(
+      staleFocus,
+      trace([pressEditor, pressKeyRight, tapUpgrade]),
+      { initial: screen([focusedEditor, upgrade]), looksBeforeFree: () => true },
+    );
+    expect(staleOutcome).toMatchObject({ completed: true, executed: 3 });
+    expect(staleFocus.looks).toEqual(['after-change', 'held-still']);
   });
 
-  it('keeps held-still before upload when the preceding tap was on a regular button rather than a direct file input', async () => {
-    const triggerButton: SemanticNode = { ref: { id: 'b1', revision: 'r1' }, role: 'button', name: 'Upload file' };
-    const revealedInput: SemanticNode = { ref: { id: 'f1', revision: 'r1' }, role: 'button', name: 'Upload file', fileInput: true };
-    const target: TraceTargetDescriptor = { role: 'button', name: 'Upload file' };
-    const details: unknown[] = [];
-    let tapped = false;
+  it('keeps held-still before upload after a tap on the same target so an async file-input remount completes first', async () => {
+    const initialInput: SemanticNode = { ref: { id: 'f1', revision: 'r1' }, role: 'button', name: 'Choose file', testId: 'file-input' };
+    const remountedInput: SemanticNode = { ref: { id: 'f2', revision: 'r2' }, role: 'button', name: 'Choose file', testId: 'file-input' };
+    const fileTarget: TraceTargetDescriptor = { role: 'button', name: 'Choose file', testId: 'file-input' };
+    const uploaded: unknown[] = [];
+    let remountAt: number | undefined;
     const host = makeHost({
       onAction: (name, detail) => {
-        if (name === 'tap') tapped = true;
-        if (name === 'upload') details.push(detail);
+        if (name === 'tap') remountAt = Date.now() + 400;
+        if (name === 'upload') uploaded.push(detail);
       },
     });
-    // The delayed replacement appears only once a held-still look waits after the tap;
-    // a raw look right after the tap would still see the old button.
-    host.capture = async () => screen(tapped && host.looks.at(-1) === 'held-still' ? [revealedInput] : [triggerButton]);
+    host.capture = async () => {
+      if (remountAt !== undefined && host.looks.at(-1) === 'held-still' && Date.now() < remountAt) {
+        await new Promise((resolve) => setTimeout(resolve, remountAt! - Date.now()));
+      }
+      return screen(remountAt !== undefined && Date.now() >= remountAt ? [remountedInput] : [initialInput]);
+    };
 
     const outcome = await replayTrace(
       host,
       trace([
-        { name: 'tap', summary: 'tap button "Upload file"', target },
-        { name: 'upload', summary: 'upload to "Upload file"', target: { ...target }, paths: ['fixtures/a.txt'] },
+        { name: 'tap', summary: 'tap button "Choose file"', target: fileTarget },
+        { name: 'upload', summary: 'upload to "Choose file"', target: { ...fileTarget }, paths: ['fixtures/a.txt'] },
       ]),
     );
     expect(outcome).toMatchObject({ completed: true, executed: 2 });
     expect(host.calls).toEqual(['tap', 'upload']);
     expect(host.looks).toEqual(['held-still', 'held-still']);
-    expect(details).toEqual([{ t: { id: 'f1' }, paths: ['fixtures/a.txt'] }]);
+    expect(uploaded).toEqual([{ t: { id: 'f2' }, paths: ['fixtures/a.txt'] }]);
   });
 
   it('takes one look per repeat of a folded scroll on a list', async () => {

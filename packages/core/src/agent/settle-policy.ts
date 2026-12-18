@@ -6,13 +6,15 @@
  * leave the shape the action was resolved against (the dispatcher arms it,
  * and the next settled look waits out what remains), and how far the
  * replay's look before the next action settles. A new action kind does not
- * compile until it declares both. During cached replay, `changeWaitAfter`
- * drops the change wait for caret-only keys, since relocation and end-state
- * polling already wait for any delayed control.
+ * compile until it declares both. During cached replay, caret-only `press`
+ * and `pressKey` actions drop the change wait (`changeWaitAfter`) and use
+ * `after-change` instead of `held-still` (`replayLookAfter`), since a caret
+ * key applies synchronously and replay's relocation and end-state polling
+ * already wait for any delayed control.
  */
 
 import type { RecordedAction } from '../cache/trace.ts';
-import { parseKey, type KeyName } from '../engine/contract.ts';
+import { parseKey, type KeyName, type SemanticNode } from '../engine/contract.ts';
 import type { RecordableAction } from './actions.ts';
 
 /**
@@ -117,40 +119,88 @@ export const SETTLE_AFTER: Record<RecordedAction['name'], SettleAfter> = {
   callTool: { changeWaitMs: BRIEF_CHANGE_WAIT_MS, look: 'held-still' },
 };
 
+/** A semantic node reduced to the fields the caret-only policy reads. */
+type CaretNode = Pick<SemanticNode, 'role' | 'states'>;
+
 /**
  * The change wait one committed action arms: its kind's (`SETTLE_AFTER`),
- * or none during cached replay for a key that only moves the caret
- * (`movesCaretOnly`). Live steps keep the full wait so a debounced reaction
- * (such as a selection toolbar) renders before the model looks again; replay's
- * relocation and end-state polling already wait for any delayed control.
+ * or none during cached replay for a `press` or `pressKey` that only moves
+ * the caret (`movesCaretOnly`). Live steps keep the full wait so a debounced
+ * reaction (such as a selection toolbar) renders before the model looks again;
+ * replay's relocation and end-state polling already wait for any delayed
+ * control.
  */
 export function changeWaitAfter(
   action: RecordableAction | { readonly name: 'tool' },
-  options: { readonly replaying?: boolean } = {},
+  options: { readonly replaying?: boolean; readonly focusedNode?: CaretNode | undefined } = {},
 ): number | undefined {
-  return options.replaying === true && movesCaretOnly(action) ? undefined : SETTLE_AFTER[action.name].changeWaitMs;
+  return options.replaying === true && movesCaretOnly(action, options.focusedNode)
+    ? undefined
+    : SETTLE_AFTER[action.name].changeWaitMs;
 }
 
 /**
- * Whether an action is a key that only moves the caret or the selection
- * inside the text field that already holds focus (`CARET_KEYS`, select
- * all). It cannot submit, navigate, or open anything by itself, and the key
- * event applies its effect as it is handled, so the first capture after it
+ * How far the replay's look after `previous` settles: its kind's
+ * (`SETTLE_AFTER`), or `after-change` when `previous` only moved the caret
+ * (`movesCaretOnly`), since the key event applies its effect synchronously and
+ * needs no stability beat beyond the first post-action capture.
+ */
+export function replayLookAfter(
+  previous: RecordedAction,
+  options: { readonly caretOnly?: boolean } = {},
+): SettleMode {
+  return options.caretOnly === true ? 'after-change' : SETTLE_AFTER[previous.name].look;
+}
+
+/**
+ * Whether an action is a `press` or `pressKey` that only moves the caret or
+ * selection inside the text field that already holds focus (`CARET_KEYS`,
+ * select all). It cannot submit, navigate, or open anything by itself, and the
+ * key event applies its effect as it is handled, so the first capture after it
  * already shows the new selection, or the field as it was when the key had
  * nowhere to go (`Shift+End` at the end of the text). A change wait after it
- * could only run out. A field that reports an expand state, or is
- * read-only, is left out: a key there may move through a list or a picker.
- * A tap is left out too: on a device, a tap on a focused field can bring up
- * the system's edit menu a beat later.
+ * could only run out. A field that reports an expand state, or is read-only,
+ * is left out: a key there may move through a list or a picker. A tap is left
+ * out too: on a device, a tap on a focused field can bring up the system's
+ * edit menu a beat later.
  */
-function movesCaretOnly(action: RecordableAction | { readonly name: 'tool' }): boolean {
-  if (action.name !== 'press') return false;
-  const { role, states } = action.node;
-  return (role === 'textbox' || role === 'searchbox') &&
+export function movesCaretOnly(
+  action: RecordableAction | { readonly name: 'tool' },
+  focusedNode?: CaretNode | undefined,
+): boolean {
+  if (action.name === 'press') return isCaretOnlyPress(action.node, action.key);
+  if (action.name === 'pressKey') return isCaretOnlyPress(focusedNode, action.key);
+  return false;
+}
+
+/**
+ * Whether pressing `key` on `node` only moves the caret or selection inside a
+ * focused, editable, non-expanded `textbox` or `searchbox`.
+ */
+export function isCaretOnlyPress(node: CaretNode | undefined, key: string): boolean {
+  if (node === undefined) return false;
+  const { role, states } = node;
+  return (
+    (role === 'textbox' || role === 'searchbox') &&
     states?.focused === true &&
     states.expanded === undefined &&
     states.readonly !== true &&
-    isCaretKey(action.key);
+    isCaretKey(key)
+  );
+}
+
+/**
+ * The single node reporting `states.focused === true`, or undefined when none
+ * or more than one reports focus (fail closed).
+ */
+export function uniqueFocusedNode<T extends Pick<SemanticNode, 'states'>>(nodes: Iterable<T>): T | undefined {
+  let focused: T | undefined;
+  for (const node of nodes) {
+    if (node.states?.focused !== true) continue;
+    if (focused !== undefined) return undefined;
+    focused = node;
+  }
+  return focused;
 }
 
 /**

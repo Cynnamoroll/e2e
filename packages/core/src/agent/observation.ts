@@ -204,7 +204,6 @@ const NODE_FIELDS: { readonly [Field in NodeField]-?: FieldRedaction<Field> } = 
       : redactText(selection, redaction, OBSERVED_TEXT_LIMIT),
   testId: (testId, _node, redaction) => redactText(testId, redaction),
   inputPurpose: keep,
-  fileInput: keep,
   states: keep,
   level: keep,
   attributes: (attributes, _node, redaction) =>

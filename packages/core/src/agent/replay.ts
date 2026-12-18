@@ -13,7 +13,7 @@
  */
 
 import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
-import { sameTarget, type CompletedToolCall } from '../cache/recorder.ts';
+import type { CompletedToolCall } from '../cache/recorder.ts';
 import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
 import {
   isNodeAction,
@@ -37,7 +37,7 @@ import {
   type ExecutorTarget,
   type ReplayHandOffReason,
 } from './executor.ts';
-import { SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
+import { isCaretOnlyPress, replayLookAfter, uniqueFocusedNode, type SettleMode } from './settle-policy.ts';
 
 /**
  * Backoff between looks at the screen while it settles; the last delay
@@ -346,9 +346,12 @@ export async function replayTrace(
   };
 
   let previous: RecordedAction | undefined;
-  let previousWasDirectFileInput = false;
+  let previousWasCaretOnly = false;
   // The start capture serves the first action's look, until a tool runs: it took as long as it took.
   let initial = options.initial;
+  // The uniquely focused node on the newest screen still known to hold focus;
+  // cleared whenever a non-caret action or tool runs until a fresh look confirms focus again.
+  let focusedNode = initial === undefined ? undefined : uniqueFocusedNode(initial.nodes.values());
   for (const [position, action] of trace.actions.entries()) {
     current = { index: position + 1, summary: action.summary };
     if (!host.traceEligible) return stop('action-failed');
@@ -357,7 +360,7 @@ export async function replayTrace(
       // code "Send code" mailed) must land before the tool looks for it.
       if (previous !== undefined && previous === trace.actions[position - 1]) {
         try {
-          const mode = SETTLE_AFTER[previous.name].look;
+          const mode = replayLookAfter(previous, { caretOnly: previousWasCaretOnly });
           await host.settle(mode);
         } catch (cause) {
           if (isReplayFatal(cause, host.signal)) throw cause;
@@ -366,7 +369,8 @@ export async function replayTrace(
         if (!host.traceEligible) return stop('action-failed');
       }
       initial = undefined;
-      previousWasDirectFileInput = false;
+      previousWasCaretOnly = false;
+      focusedNode = undefined;
       let result: ReplayToolResult;
       try {
         result = await host.callTool({ name: action.tool, input: action.input });
@@ -394,22 +398,13 @@ export async function replayTrace(
     }
     // The look before this action: the start capture serves the first one;
     // after that, the previous action's settle policy says how far a fresh
-    // capture settles, except an upload immediately following a tap on the
-    // exact same direct file input.
+    // capture settles.
     const look: Look =
       previous === undefined
         ? initial === undefined
           ? HELD_STILL
           : { kind: 'in-hand', screen: initial }
-        : {
-            kind: 'capture',
-            settle:
-              previous === trace.actions[position - 1] &&
-              previousWasDirectFileInput &&
-              isSameTargetUploadAfterTap(previous, action)
-                ? 'raw'
-                : SETTLE_AFTER[previous.name].look,
-          };
+        : { kind: 'capture', settle: replayLookAfter(previous, { caretOnly: previousWasCaretOnly }) };
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
@@ -418,7 +413,8 @@ export async function replayTrace(
     // hand-off counts them as executed, so the executor is not told the
     // screen is untouched.
     let repeated = 0;
-    let actedOnDirectFileInput = false;
+    let actedCaretOnly = false;
+    let nextFocusedNode: RedactedNode | undefined;
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
     try {
@@ -426,14 +422,22 @@ export async function replayTrace(
         case 'targeted': {
           const relocated = await relocate(host, planned.descriptor, look);
           if (relocated.kind === 'failed') return stop(relocated.failure);
-          actedOnDirectFileInput = relocated.node.fileInput === true;
           await planned.invoke({ id: relocated.id });
+          actedCaretOnly = action.name === 'press' && isCaretOnlyPress(relocated.node, action.key);
+          nextFocusedNode = actedCaretOnly ? uniqueFocusedNode(relocated.screen.nodes.values()) : undefined;
           break;
         }
-        case 'free':
-          if (previous !== undefined && options.looksBeforeFree?.() === true) await firstLook(host, look);
+        case 'free': {
+          let screenForFocus = focusedNode;
+          if (previous !== undefined && options.looksBeforeFree?.() === true) {
+            const seen = await firstLook(host, look);
+            screenForFocus = seen.kind === 'semantic' ? uniqueFocusedNode(seen.nodes.values()) : undefined;
+          }
           await planned.invoke();
+          actedCaretOnly = action.name === 'pressKey' && isCaretOnlyPress(screenForFocus, action.key);
+          nextFocusedNode = actedCaretOnly ? screenForFocus : undefined;
           break;
+        }
         case 'scroll': {
           // A scroll on a list is paced by the relocation before each repeat.
           // A viewport scroll relocates nothing, so each later repeat takes a
@@ -505,7 +509,8 @@ export async function replayTrace(
     }
     summaries.push(action.summary);
     previous = action;
-    previousWasDirectFileInput = actedOnDirectFileInput;
+    previousWasCaretOnly = actedCaretOnly;
+    focusedNode = nextFocusedNode;
   }
   return { completed: true, executed: summaries.length, total, summaries, toolOutputs };
 }
@@ -997,17 +1002,6 @@ type Look =
 
 /** A fresh look that proves the screen holds still: the first look of a replay without a start capture, and the look after an action that moved the screen. */
 const HELD_STILL: Look = { kind: 'capture', settle: 'held-still' };
-
-/**
- * Whether `action` is an upload to the exact same recorded target as the
- * preceding tap. Tapping a direct file input opens native browser chrome
- * absent from semantic observations, and the upload supplies files directly
- * to that same input, so waiting for a DOM shape change only burns the full
- * change wait.
- */
-function isSameTargetUploadAfterTap(previous: RecordedAction, action: RecordedAction): boolean {
-  return previous.name === 'tap' && action.name === 'upload' && sameTarget(previous.target, action.target);
-}
 
 function firstLook(host: ScreenHost, look: Look): Promise<ObservedScreen> {
   switch (look.kind) {

@@ -279,9 +279,6 @@ engineSnapshot.keyboardVisible satisfies boolean | undefined;
 customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error the keyboard state carries no band or reason, only whether one is showing.
 ({ ...engineSnapshot, keyboardVisible: { kind: 'visible' } }) satisfies EngineSnapshot;
-engineSnapshot.root.fileInput satisfies boolean | undefined;
-// @ts-expect-error fileInput is a boolean flag, not a tag name or selector.
-({ ...engineSnapshot.root, fileInput: 'input' }) satisfies EngineSnapshot['root'];
 
 // There is no implicit target: a config names at least one, and the type says so before the loader does.
 // @ts-expect-error targets is required

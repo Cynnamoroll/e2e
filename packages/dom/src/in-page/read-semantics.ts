@@ -2002,7 +2002,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       value: secure ? null : value,
       selection,
       inputPurpose,
-      ...(el instanceof HTMLInputElement && el.type === 'file' ? { fileInput: true as const } : {}),
       states: {
         checked,
         disabled,

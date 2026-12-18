@@ -52,20 +52,6 @@ describe('locatedNode', () => {
     expect(locatedNode(ref, raw, undefined).rect).toEqual(raw.rect);
   });
 
-  it('projects fileInput only when the raw node is a direct file input', () => {
-    expect(locatedNode(ref, { ...raw, fileInput: true }, undefined).fileInput).toBe(true);
-    expect(locatedNode(ref, raw, undefined).fileInput).toBeUndefined();
-    const root: RawObservedNode = { ...raw, role: null, name: null, rect: null, parent: -1 };
-    const tree = assembleTree(
-      [root, { ...raw, fileInput: true, parent: 0 }, { ...raw, parent: 0 }],
-      ['root', 'file', 'button'],
-      [],
-      new Map(),
-    );
-    expect(tree.children?.[0]?.fileInput).toBe(true);
-    expect(tree.children?.[1]?.fileInput).toBeUndefined();
-  });
-
   it('places the box in the frame content box, past its border and padding', () => {
     const frame = { border: { x: 30, y: 20, width: 320, height: 170 }, inset: { x: 10, y: 10, width: 300, height: 150 }, ancestors: [] };
     expect(locatedNode(ref, raw, frame).rect).toEqual({ x: 50, y: 50, width: 50, height: 40 });
