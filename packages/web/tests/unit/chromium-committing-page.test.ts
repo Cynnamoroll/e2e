@@ -3,9 +3,11 @@
  * commit gap (`-32000: Not attached to an active page`).
  */
 
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { Connection, type Transport } from '../../src/chromium/cdp/connection.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
+import { readDocument, type ReadSettings } from '../../src/chromium/read.ts';
 
 type Reply = { readonly result: object } | { readonly error: { readonly code: number; readonly message: string } };
 
@@ -280,6 +282,117 @@ describe('CdpPage history and reload during RenderDocument commit', () => {
       answerHistory?.();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(counts.get('Page.navigateToHistoryEntry')).toBeUndefined();
+    } finally {
+      connection.close();
+    }
+  });
+});
+
+describe('readDocument CDP transfer', () => {
+  it('skips Runtime.getProperties and Runtime.releaseObjectGroup on 0-iframe reads while keeping both for 1-iframe reads', async () => {
+    let readSource = '';
+    let readCall = 0;
+    const releasedGroups: unknown[] = [];
+    const callGroups: unknown[] = [];
+    const emptyPayload = JSON.stringify({
+      nodes: [],
+      ids: [],
+      truncated: false,
+      href: 'http://127.0.0.1/plain',
+      title: 'Plain',
+      viewport: { width: 800, height: 600 },
+      scroll: { x: 0, y: 0 },
+      selected: {},
+      invalid: {},
+    });
+    const framedPayload = JSON.stringify({
+      nodes: [],
+      ids: [],
+      truncated: false,
+      href: 'http://127.0.0.1/framed',
+      title: 'Framed',
+      viewport: { width: 800, height: 600 },
+      scroll: { x: 0, y: 0 },
+      selected: {},
+      invalid: {},
+    });
+    const { page, counts, connection } = await attachScriptedPage((command, _count, emit) => {
+      if (command.method === 'Runtime.enable') {
+        queueMicrotask(() => {
+          emit({
+            sessionId: 'S1',
+            method: 'Runtime.executionContextCreated',
+            params: { context: { id: 1, origin: 'http://127.0.0.1', name: '', auxData: { frameId: 'F1', isDefault: true } } },
+          });
+        });
+        return { result: {} };
+      }
+      if (command.method === 'Runtime.evaluate' && typeof command.params['expression'] === 'string' && command.params['expression'].startsWith('(function (')) {
+        readSource = command.params['expression'];
+        return { result: { result: { type: 'function', objectId: 'fn-read' } } };
+      }
+      if (command.method === 'Runtime.callFunctionOn' && command.params['objectId'] === 'fn-read') {
+        readCall += 1;
+        callGroups.push(command.params['objectGroup']);
+        if (readCall === 1) {
+          return { result: { result: { type: 'string', value: emptyPayload } } };
+        }
+        return { result: { result: { type: 'object', subtype: 'array', objectId: 'arr-1' } } };
+      }
+      if (command.method === 'Runtime.getProperties') {
+        return {
+          result: {
+            result: [
+              { name: '0', value: { type: 'string', value: framedPayload } },
+              { name: '1', value: { type: 'object', subtype: 'node', objectId: 'iframe-1' } },
+              { name: 'length', value: { type: 'number', value: 2 } },
+            ],
+          },
+        };
+      }
+      if (command.method === 'DOM.describeNode') {
+        return { result: { node: { frameId: 'F2' } } };
+      }
+      if (command.method === 'Runtime.releaseObjectGroup') {
+        releasedGroups.push(command.params['objectGroup']);
+        return { result: {} };
+      }
+      return undefined;
+    });
+    const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: false };
+    const request = {
+      mode: { kind: 'tree', maxNodes: 100, idSeed: 1, nameLimit: 80, textLimit: 200 } as const,
+      selectors: [],
+      enterFrames: true,
+    };
+    try {
+      const noFrames = await readDocument(page, 'F1', settings, request);
+      expect(noFrames.title).toBe('Plain');
+      expect(noFrames.frameIds).toEqual([]);
+      expect(counts.get('Runtime.getProperties')).toBeUndefined();
+      expect(counts.get('Runtime.releaseObjectGroup')).toBeUndefined();
+
+      // Verify the installed PAGE_READ script itself returns a primitive string when documentElement is null (even with base64=false).
+      const pageRead = runInNewContext(readSource, {
+        Element: { prototype: {} },
+        document: { documentElement: null },
+        location: { href: 'about:blank' },
+        innerWidth: 800,
+        innerHeight: 600,
+        scrollX: 0,
+        scrollY: 0,
+      }) as (...args: unknown[]) => unknown;
+      const emptyAnswer = pageRead({ testIdAttribute: 'data-testid', secureFieldSelector: '', mode: request.mode }, [], false, true, [], false, [], []);
+      expect(typeof emptyAnswer).toBe('string');
+      expect(JSON.parse(emptyAnswer as string)).toMatchObject({ nodes: [], ids: [], href: 'about:blank' });
+
+      const oneFrame = await readDocument(page, 'F1', settings, request);
+      expect(oneFrame.title).toBe('Framed');
+      expect(oneFrame.frameIds).toEqual(['F2']);
+      expect(counts.get('Runtime.getProperties')).toBe(1);
+      expect(counts.get('DOM.describeNode')).toBe(1);
+      expect(counts.get('Runtime.releaseObjectGroup')).toBe(1);
+      expect(releasedGroups).toEqual([callGroups[1]]);
     } finally {
       connection.close();
     }

@@ -669,10 +669,11 @@ describe('CDP session recovery', () => {
       reconnectEndpoint: () => { requested(); return endpoint; },
     });
     const { page } = chromiumOf(handle).target(undefined);
-    const release = page.releaseGroup.bind(page);
-    const cleanupSpy = vi.spyOn(page, 'releaseGroup').mockImplementation((...args) => {
-      release(...args);
-      cleanupStarted();
+    const callFunction = page.callFunction.bind(page);
+    const cleanupSpy = vi.spyOn(page, 'callFunction').mockImplementation(async (...args) => {
+      const result = await callFunction(...args);
+      if (args[3]?.returnByValue === false) cleanupStarted();
+      return result;
     });
     const { connection } = page;
     const send = connection.send.bind(connection);

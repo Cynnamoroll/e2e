@@ -10,7 +10,7 @@ function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | 
   const send = connection.send.bind(connection);
   vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
     const response = await send(method, params, session);
-    if (method === 'Runtime.getProperties') await wait();
+    if (method === 'Runtime.callFunctionOn' && typeof params === 'object' && params !== null && (params as { returnByValue?: unknown }).returnByValue === false) await wait();
     return response;
   });
 }
