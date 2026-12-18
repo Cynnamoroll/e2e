@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { EngineErrorCode, ViewportIntersection } from '@e2e-dev/core/lib/engine/index';
-import { isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
@@ -711,25 +711,155 @@ describe('the look after scrolling to text', () => {
     }
   });
 
+  it('falls back to scrollIntoView and skips measureViewportIntersection when locate uniquely returns a matching role+name node at a different box', async () => {
+    let measureCalls = 0;
+    let scrollIntoViewCalls = 0;
+    let afterScroll: string | undefined;
+    const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
+    const fake = createFakeEngine({
+      platform: 'web',
+      actions: ['tap', 'swipe', 'scrollIntoView'],
+      locate: (expression) => {
+        if (expression.kind === 'query' && expression.query.kind === 'role' && expression.query.value.kind === 'string') {
+          if (expression.query.value.value === 'status') {
+            return [{ ref: { id: 'loc-result', revision: '' }, role: 'status', name: 'Result', text: result.text ?? '' }];
+          }
+          if (expression.query.value.value === 'listitem') {
+            // Mirrors a unique global match in another list at a different viewport box.
+            return [{
+              ref: { id: 'other-list-row', revision: '' },
+              role: 'listitem',
+              name: 'Row 12',
+              rect: { x: 500, y: 20, width: 100, height: 40 },
+            }];
+          }
+        }
+        return [];
+      },
+      measureViewportIntersection: () => {
+        measureCalls += 1;
+        return { intersects: true, ratio: 1 };
+      },
+      perform: (_ref, action) => {
+        if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
+      },
+      scene: (stage) => [result, {
+        id: 'observed-row', role: 'listitem', name: 'Row 12',
+        rect: { x: 20, y: 300, width: 100, height: 40 },
+        on: (action) => {
+          if (action.kind === 'scrollIntoView') stage.after(250, () => { result.text = 'in view'; });
+          if (action.kind === 'tap') result.text = 'tapped';
+        },
+      }],
+    });
+    const executor: StepExecutor = {
+      name: 'scroll-cross-list-mismatch',
+      async runStep(context) {
+        await context.observe();
+        await context.actions.scrollUntil('Row 12', 'down');
+        const screen = await context.observe();
+        afterScroll = screen.text;
+        await context.actions.tap({ id: nodeIdFor(screen.text, /listitem "Row 12"/u) });
+        return { status: 'passed', summary: 'tapped Row 12' };
+      },
+    };
+    const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
+    try {
+      const outcome = await runExisting(project, {
+        appUrl: FAKE_APP_URL,
+        config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
+      });
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(measureCalls).toBe(0);
+      expect(scrollIntoViewCalls).toBe(1);
+      expect(afterScroll).toContain('in view');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('stops probing locate and measureViewportIntersection on subsequent scrollUntil calls in the same session once ratio is omitted', async () => {
+    let rowLocateCalls = 0;
+    let measureCalls = 0;
+    let scrollIntoViewCalls = 0;
+    const result: ScriptedNode = { id: 'result', role: 'status', name: 'Result', text: 'waiting' };
+    const fake = createFakeEngine({
+      platform: 'ios',
+      actions: ['tap', 'swipe', 'scrollIntoView'],
+      locate: (expression) => {
+        if (expression.kind === 'query' && expression.query.kind === 'role' && expression.query.value.kind === 'string') {
+          if (expression.query.value.value === 'status') {
+            return [{ ref: { id: 'loc-result', revision: '' }, role: 'status', name: 'Result', text: result.text ?? '' }];
+          }
+          rowLocateCalls += 1;
+          return [{
+            ref: { id: 'loc-row', revision: '' },
+            role: 'button',
+            name: 'Final row',
+            rect: { x: 0, y: 20, width: 100, height: 40 },
+          }];
+        }
+        return [];
+      },
+      measureViewportIntersection: () => {
+        measureCalls += 1;
+        // Mirrors mobile engines that report only `intersects` with no `ratio`.
+        return { intersects: true };
+      },
+      perform: (_ref, action) => {
+        if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;
+      },
+      scene: () => [result, {
+        id: 'row', role: 'button', name: 'Final row',
+        rect: { x: 0, y: 20, width: 100, height: 40 },
+        on: (action) => {
+          if (action.kind === 'tap') result.text = 'tapped';
+        },
+      }],
+    });
+    const executor: StepExecutor = {
+      name: 'scroll-no-ratio-cache',
+      async runStep(context) {
+        await context.observe();
+        await context.actions.scrollUntil('Final row', 'down');
+        const screen = await context.observe();
+        await context.actions.scrollUntil('Final row', 'down');
+        await context.actions.tap({ id: nodeIdFor(screen.text, /button "Final row"/u) });
+        return { status: 'passed', summary: 'tapped the final row' };
+      },
+    };
+    const project = createProject({ 'tests/scroll.e2e.ts': SUITE });
+    try {
+      const outcome = await runExisting(project, {
+        appUrl: FAKE_APP_URL,
+        config: { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'surface', engine: fake.engine, app: FAKE_APP }], agents: { default: { executor } } },
+      });
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(rowLocateCalls).toBe(1);
+      expect(measureCalls).toBe(1);
+      expect(scrollIntoViewCalls).toBe(2);
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it.each([
-    ['OPERATION_TIMEOUT', () => engineFailure('OPERATION_TIMEOUT', 'measurement failed (OPERATION_TIMEOUT)', false)],
-    ['FRAME_NOT_FOUND', () => engineFailure('FRAME_NOT_FOUND', 'measurement failed (FRAME_NOT_FOUND)', true)],
-    ['FRAME_AMBIGUOUS', () => engineFailure('FRAME_AMBIGUOUS', 'measurement failed (FRAME_AMBIGUOUS)', false)],
-    ['NOT_ACTIONABLE', () => engineFailure('NOT_ACTIONABLE', 'measurement failed (NOT_ACTIONABLE)', false)],
-    ['NODE_STALE', () => engineFailure('NODE_STALE', 'measurement failed (NODE_STALE)', true)],
-    ['UNSUPPORTED_CAPABILITY', () => engineFailure('UNSUPPORTED_CAPABILITY', 'measurement failed (UNSUPPORTED_CAPABILITY)', false)],
-    ['LOCATOR_NOT_FOUND', () => new TestError('LOCATOR_NOT_FOUND', 'measurement failed (LOCATOR_NOT_FOUND)')],
-    ['LOCATOR_AMBIGUOUS', () => new TestError('LOCATOR_AMBIGUOUS', 'measurement failed (LOCATOR_AMBIGUOUS)')],
-  ] satisfies readonly (readonly [string, () => Error])[])(
+    ['OPERATION_TIMEOUT', false],
+    ['FRAME_NOT_FOUND', true],
+    ['FRAME_AMBIGUOUS', false],
+    ['NOT_ACTIONABLE', false],
+    ['NODE_STALE', true],
+    ['UNSUPPORTED_CAPABILITY', false],
+  ] satisfies readonly (readonly [EngineErrorCode, boolean])[])(
     'falls back to scrollIntoView and keeps the change wait when visibility confirmation fails recoverably with %s',
-    async (_code, buildError) => {
+    async (code, retryable) => {
       let scrollIntoViewCalls = 0;
       let afterScroll: string | undefined;
       const fake = createFakeEngine({
         platform: 'web',
         actions: ['tap', 'swipe', 'scrollIntoView'],
         measureViewportIntersection: () => {
-          throw buildError();
+          throw engineFailure(code, `measurement failed (${code})`, retryable);
         },
         perform: (_ref, action) => {
           if (action.kind === 'scrollIntoView') scrollIntoViewCalls += 1;

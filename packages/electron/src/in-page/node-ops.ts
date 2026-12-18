@@ -433,16 +433,68 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         if (x) [left, right] = [Math.max(left, by.left), Math.min(right, by.right)];
         if (y) [top, bottom] = [Math.max(top, by.top), Math.min(bottom, by.bottom)];
       };
-      // A fixed box is clipped by the window alone; an absolute one by the scrollers that position it.
+      const isSet = (value: string | undefined): boolean => value !== undefined && value !== '' && value !== 'none';
+      const tokens = (value: string | undefined): string[] =>
+        value === undefined || value.trim() === '' ? [] : value.trim().toLowerCase().split(/[\s,]+/u);
+      const WILL_CHANGE_CB = new Set([
+        'transform',
+        'translate',
+        'scale',
+        'rotate',
+        'perspective',
+        'filter',
+        'backdrop-filter',
+        'contain',
+        'container-type',
+        'content-visibility',
+      ]);
+      const CONTAIN_CB = new Set(['paint', 'layout', 'strict', 'content']);
+      const CONTAIN_PAINT = new Set(['paint', 'strict', 'content']);
+      const CONTAINER_TYPE_CB = new Set(['size', 'inline-size']);
+      const CONTENT_VISIBILITY_CB = new Set(['auto', 'hidden']);
+      // An ancestor establishing a fixed containing block catches both `fixed` and `absolute` descendants.
+      const isFixedContainingBlock = (style: CSSStyleDeclaration): boolean =>
+        isSet(style.transform) ||
+        isSet(style.translate) ||
+        isSet(style.scale) ||
+        isSet(style.rotate) ||
+        isSet(style.perspective) ||
+        isSet(style.filter) ||
+        isSet(style.backdropFilter) ||
+        tokens(style.contain).some((token) => CONTAIN_CB.has(token)) ||
+        tokens(style.containerType).some((token) => CONTAINER_TYPE_CB.has(token)) ||
+        tokens(style.contentVisibility).some((token) => CONTENT_VISIBILITY_CB.has(token)) ||
+        tokens(style.willChange).some((token) => WILL_CHANGE_CB.has(token));
+      const clipsPaint = (style: CSSStyleDeclaration): boolean =>
+        tokens(style.contain).some((token) => CONTAIN_PAINT.has(token)) ||
+        tokens(style.contentVisibility).some((token) => CONTENT_VISIBILITY_CB.has(token));
+      // Walk every ancestor: a fixed target is still clipped by an ancestor that establishes its containing block
+      // (and any outer scrollers above that containing block); an absolute target by positioned or fixed-CB ancestors.
       let position = getComputedStyle(target).position;
-      for (let parent = target.parentElement ?? (target.getRootNode() as ShadowRoot).host ?? null; parent !== null && position !== 'fixed'; parent = parent.parentElement ?? (parent.getRootNode() as ShadowRoot).host ?? null) {
+      for (
+        let parent = target.parentElement ?? (target.getRootNode() as ShadowRoot).host ?? null;
+        parent !== null;
+        parent = parent.parentElement ?? (parent.getRootNode() as ShadowRoot).host ?? null
+      ) {
         const style = getComputedStyle(parent);
-        if (position !== 'absolute' || style.position !== 'static') {
-          const inner = parent.getBoundingClientRect();
-          const edge = { left: inner.left + parent.clientLeft, top: inner.top + parent.clientTop, right: inner.left + parent.clientLeft + parent.clientWidth, bottom: inner.top + parent.clientTop + parent.clientHeight };
-          if (parent !== document.documentElement && parent !== document.body) clip(edge, style.overflowX !== 'visible', style.overflowY !== 'visible');
-          position = style.position;
+        if (style.display === 'contents') continue;
+        const fixedCb = isFixedContainingBlock(style);
+        if (position === 'fixed' && !fixedCb) continue;
+        if (position === 'absolute' && style.position === 'static' && !fixedCb) continue;
+        const inner = parent.getBoundingClientRect();
+        const scaleX = parent instanceof HTMLElement && parent.offsetWidth > 0 ? inner.width / parent.offsetWidth : 1;
+        const scaleY = parent instanceof HTMLElement && parent.offsetHeight > 0 ? inner.height / parent.offsetHeight : 1;
+        const edge = {
+          left: inner.left + parent.clientLeft * scaleX,
+          top: inner.top + parent.clientTop * scaleY,
+          right: inner.left + (parent.clientLeft + parent.clientWidth) * scaleX,
+          bottom: inner.top + (parent.clientTop + parent.clientHeight) * scaleY,
+        };
+        const paintClips = clipsPaint(style);
+        if (parent !== document.documentElement && parent !== document.body) {
+          clip(edge, paintClips || style.overflowX !== 'visible', paintClips || style.overflowY !== 'visible');
         }
+        position = style.position;
       }
       clip({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }, true, true);
       const inside = Math.max(0, right - left) * Math.max(0, bottom - top);

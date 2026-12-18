@@ -12,7 +12,7 @@
 
 import { isKeyModifier, KEY_MODIFIERS, OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, SCROLL_STEP, type KeyModifier } from '../engine/contract.ts';
 import { diagnosticCall, type EngineErrorCode, type LocatorAction, type LocatorActionKind, type LocatorExpression, type SemanticNode, type TextPattern, type ViewportPoint, type ViewportSize } from '../engine/surface.ts';
-import { asEngineError, ConfigurationError, isE2EError, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
+import { asEngineError, ConfigurationError, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
 import { sleep } from '../internal/time.ts';
@@ -87,23 +87,29 @@ const SCROLL_UNTIL_STILL_PAGES = 3;
 const SCROLL_UNTIL_WRONG_LIST_PAGES = 2;
 
 /**
- * Measurement-only errors that cannot confirm visibility without ruling out an
- * otherwise working `scrollIntoView`. Cancellation and terminal engine failures
- * (`CANCELLED`, `INVALID_STATE`, `APP_UNREACHABLE`, `ENGINE_FAILURE`,
+ * Measurement-only engine errors that cannot confirm visibility without ruling
+ * out an otherwise working `scrollIntoView`. Cancellation and terminal engine
+ * failures (`CANCELLED`, `INVALID_STATE`, `APP_UNREACHABLE`, `ENGINE_FAILURE`,
  * `ACTION_MAY_HAVE_COMMITTED`) are excluded so they still propagate.
  */
-const RECOVERABLE_VISIBILITY_ERROR_CODES: ReadonlySet<string> = new Set<
-  EngineErrorCode | 'LOCATOR_NOT_FOUND' | 'LOCATOR_AMBIGUOUS'
->([
+const RECOVERABLE_VISIBILITY_ERROR_CODES: ReadonlySet<EngineErrorCode> = new Set([
   'UNSUPPORTED_CAPABILITY',
   'NODE_STALE',
   'FRAME_NOT_FOUND',
   'FRAME_AMBIGUOUS',
   'NOT_ACTIONABLE',
   'OPERATION_TIMEOUT',
-  'LOCATOR_NOT_FOUND',
-  'LOCATOR_AMBIGUOUS',
 ]);
+
+/**
+ * Sessions whose `viewportIntersection` omits `ratio` (such as mobile engines
+ * that report only `intersects`). Subsequent `scrollUntil` calls on the same
+ * session skip `locate` + `viewportIntersection` probing up front.
+ */
+const sessionsWithoutIntersectionRatio = new WeakSet<object>();
+
+/** Tolerance in CSS pixels when comparing an observed box against a re-located box. */
+const VISIBILITY_RECT_TOLERANCE_PX = 1;
 
 /**
  * How many typed values in a row are judged joined: room for a code typed
@@ -862,6 +868,7 @@ export class ActionDispatcher {
   private async isConfirmedFullyVisible(node: SemanticNode, viewport: ViewportSize): Promise<boolean> {
     if (
       !this.session.measuresViewport ||
+      sessionsWithoutIntersectionRatio.has(this.session) ||
       !isFullyInViewport(node.rect, viewport) ||
       (node.framePath !== undefined && node.framePath.length > 0)
     ) {
@@ -881,16 +888,22 @@ export class ActionDispatcher {
         (node.role !== undefined && located.role !== node.role) ||
         (node.testId !== undefined && located.testId !== node.testId) ||
         (node.name !== undefined && located.name !== node.name) ||
+        (node.text !== undefined && located.text !== undefined && located.text !== node.text) ||
         located.states?.hidden === true ||
-        !isFullyInViewport(located.rect, viewport)
+        !isFullyInViewport(located.rect, viewport) ||
+        !rectsMatch(node.rect, located.rect)
       ) {
         return false;
       }
       const intersection = await this.session.viewportIntersection(located.ref, diagnosticCall(this.accounting.actionOperation()));
+      if (intersection.ratio === undefined) {
+        sessionsWithoutIntersectionRatio.add(this.session);
+        return false;
+      }
       return intersection.intersects && intersection.ratio === 1;
     } catch (cause) {
       if (this.accounting.signal.aborted || this.accounting.remainingMs() <= 0) throw cause;
-      const code = asEngineError(cause)?.code ?? (isE2EError(cause) ? cause.code : undefined);
+      const code = asEngineError(cause)?.code;
       if (code !== undefined && RECOVERABLE_VISIBILITY_ERROR_CODES.has(code)) return false;
       throw cause;
     }
@@ -1318,6 +1331,17 @@ function isFullyInViewport(rect: SemanticNode['rect'], viewport: { readonly widt
     rect.y >= 0 &&
     rect.x + rect.width <= viewport.width &&
     rect.y + rect.height <= viewport.height
+  );
+}
+
+/** Whether two defined bounding boxes agree within `VISIBILITY_RECT_TOLERANCE_PX` on each axis. */
+function rectsMatch(a: SemanticNode['rect'], b: SemanticNode['rect']): boolean {
+  if (a === undefined || b === undefined) return false;
+  return (
+    Math.abs(a.x - b.x) <= VISIBILITY_RECT_TOLERANCE_PX &&
+    Math.abs(a.y - b.y) <= VISIBILITY_RECT_TOLERANCE_PX &&
+    Math.abs(a.width - b.width) <= VISIBILITY_RECT_TOLERANCE_PX &&
+    Math.abs(a.height - b.height) <= VISIBILITY_RECT_TOLERANCE_PX
   );
 }
 
