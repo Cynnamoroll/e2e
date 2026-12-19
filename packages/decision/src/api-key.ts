@@ -1,4 +1,4 @@
-import { AgentError } from 'e2e/agent';
+import { AgentError } from 'e2e';
 /**
  * MODEL_UNAVAILABLE for a missing API key, naming the environment variable
  * from the SDK's own message when it names one. Only that identifier is

@@ -1,5 +1,4 @@
-import type { JsonValue, StepExecutorContext } from 'e2e';
-import { AgentError } from 'e2e/agent';
+import { AgentError, type JsonValue, type StepExecutorContext } from 'e2e';
 import { nonSecretParams } from './params.ts';
 import { targetKeyIndex, type ActionSpace, type Control, type Element, type Operation, type Terminal } from './elements.ts';
 import type { Grid, Screenshot } from './overlay.ts';

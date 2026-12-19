@@ -1,6 +1,5 @@
 import type { LanguageModel } from 'ai';
-import type { ExecutorObservation, StepExecutor, StepExecutorContext, StepTurn, StepVerdict } from 'e2e';
-import { AgentError, isAgentError } from 'e2e/agent';
+import { AgentError, isAgentError, type ExecutorObservation, type StepExecutor, type StepExecutorContext, type StepTurn, type StepVerdict } from 'e2e';
 import { ConfigurationError } from 'e2e/engine';
 import { decide, type Decision } from './decide.ts';
 import { perform, type Action } from './dispatch.ts';

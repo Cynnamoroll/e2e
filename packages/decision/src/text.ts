@@ -1,17 +1,6 @@
-import {
-  generateText,
-  InvalidArgumentError,
-  InvalidResponseDataError,
-  JSONParseError,
-  LoadAPIKeyError,
-  NoObjectGeneratedError,
-  Output,
-  TypeValidationError,
-} from 'ai';
-import type { LanguageModel } from 'ai';
-import { AgentError, isAgentError } from 'e2e/agent';
-import type { JsonValue, StepExecutorContext } from 'e2e';
-import { z } from 'zod';
+import type { generateText, LanguageModel } from 'ai';
+import { AgentError, isAgentError, type JsonValue, type StepExecutorContext } from 'e2e';
+import type { z } from 'zod';
 import { missingKey } from './api-key.ts';
 import { recorded } from './budget.ts';
 import type { HistoryEntry } from './questions.ts';
@@ -26,13 +15,34 @@ export interface FieldInput {
 }
 /** Transport retries per text-model call. */
 const MAX_RETRIES = 3;
+type AiModule = typeof import('ai');
+let aiModule: Promise<AiModule> | undefined;
+let zodModule: Promise<typeof import('zod')> | undefined;
+const schemas = new WeakMap<object, unknown>();
+/** Loads the AI SDK on first text-model call and caches the module promise. */
+function loadAi(): Promise<AiModule> {
+  return (aiModule ??= import('ai'));
+}
+/** Loads Zod on first text-model call and caches the module promise. */
+function loadZod(): Promise<typeof import('zod')> {
+  return (zodModule ??= import('zod'));
+}
+/** Builds and caches a spec's Zod schema on first use so importing this module never evaluates Zod. */
+async function schemaFor<T>(spec: Ask<T>): Promise<z.ZodType<T>> {
+  const cached = schemas.get(spec);
+  if (cached !== undefined) return cached as z.ZodType<T>;
+  const { z } = await loadZod();
+  const built = spec.schema(z);
+  schemas.set(spec, built);
+  return built;
+}
 /** The provider options `generateText` takes. */
 type ProviderOptions = NonNullable<Parameters<typeof generateText>[0]['providerOptions']>;
 /** One structured ask: the system prompt, how the input is introduced, the answer's shape, and how far back it reads. */
 export interface Ask<T> {
   readonly system: string;
   readonly lead: string;
-  readonly schema: z.ZodType<T>;
+  readonly schema: (zod: typeof z) => z.ZodType<T>;
   /** Recent actions the ask sees: a few for a field value, the whole step for a drawn control the model must count taps to. */
   readonly history: number;
 }
@@ -50,7 +60,7 @@ export const TEXT: Ask<{ text: string | null }> = {
   ].join('\n'),
   // JSON-object response modes (OpenAI's among them) require the word "json" in the input messages.
   lead: 'Field to fill, as JSON:',
-  schema: z.object({ text: z.string().max(2000).nullable() }),
+  schema: (z) => z.object({ text: z.string().max(2000).nullable() }),
   history: 6,
 };
 /** The project-relative paths to attach to a file input; empty when the goal supplies none. */
@@ -62,7 +72,7 @@ export const PATHS: Ask<{ paths: string[] }> = {
     JSON_ONLY('"paths", set to that list of strings'),
   ].join('\n'),
   lead: 'File input to fill, as JSON:',
-  schema: z.object({ paths: z.array(z.string().max(500)).max(50) }),
+  schema: (z) => z.object({ paths: z.array(z.string().max(500)).max(50) }),
   history: 6,
 };
 /**
@@ -79,7 +89,7 @@ export const TARGET: Ask<{ target: string }> = {
     JSON_ONLY('"target", set to that description'),
   ].join('\n'),
   lead: 'Step to advance, as JSON:',
-  schema: z.object({ target: z.string().min(1).max(200) }),
+  schema: (z) => z.object({ target: z.string().min(1).max(200) }),
   history: 60,
 };
 /**
@@ -97,7 +107,7 @@ export const DRAWN_FIELD: Ask<{ target: string; text: string | null }> = {
     'Answer with only a JSON object, no code fence, with exactly two keys, "target", set to that description, and "text", set to that string or null.',
   ].join('\n'),
   lead: 'Step to advance, as JSON:',
-  schema: z.object({ target: z.string().min(1).max(200), text: z.string().max(2000).nullable() }),
+  schema: (z) => z.object({ target: z.string().min(1).max(200), text: z.string().max(2000).nullable() }),
   history: 60,
 };
 /**
@@ -106,14 +116,15 @@ export const DRAWN_FIELD: Ask<{ target: string; text: string | null }> = {
  * fields; the harness still authorizes every path an upload names.
  */
 export async function askText<T>(ctx: StepExecutorContext, model: Exclude<LanguageModel, string>, spec: Ask<T>, input: FieldInput): Promise<T> {
+  const [ai, schema] = await Promise.all([loadAi(), schemaFor(spec)]);
   let output: T | undefined;
   try {
     output = await recorded(ctx, model, async () => {
-      const result = await generateText({
+      const result = await ai.generateText({
         model,
         instructions: spec.system,
         prompt: `${spec.lead}\n${JSON.stringify(input)}`,
-        output: Output.object({ schema: spec.schema }),
+        output: ai.Output.object({ schema }),
         maxRetries: MAX_RETRIES,
         abortSignal: ctx.signal,
         ...(ctx.providerOptions === undefined ? {} : { providerOptions: ctx.providerOptions as ProviderOptions }),
@@ -121,19 +132,19 @@ export async function askText<T>(ctx: StepExecutorContext, model: Exclude<Langua
       return { value: result.output, usage: result.usage };
     });
   } catch (error) {
-    throw textError(error, ctx.signal);
+    throw textError(ai, error, ctx.signal);
   }
   if (output === undefined) throw new AgentError('MODEL_OUTPUT_INVALID', 'The field-text model returned no value.');
   return output;
 }
 /** Maps text-model failures the same way decisions map theirs. */
-function textError(error: unknown, signal: AbortSignal): unknown {
+function textError(ai: AiModule, error: unknown, signal: AbortSignal): unknown {
   signal.throwIfAborted();
   if (isAgentError(error)) return error;
-  if (LoadAPIKeyError.isInstance(error)) return missingKey('field-text', error);
-  if (InvalidArgumentError.isInstance(error)) return error;
-  const invalid = InvalidResponseDataError.isInstance(error) || TypeValidationError.isInstance(error) ||
-    JSONParseError.isInstance(error) || NoObjectGeneratedError.isInstance(error);
+  if (ai.LoadAPIKeyError.isInstance(error)) return missingKey('field-text', error);
+  if (ai.InvalidArgumentError.isInstance(error)) return error;
+  const invalid = ai.InvalidResponseDataError.isInstance(error) || ai.TypeValidationError.isInstance(error) ||
+    ai.JSONParseError.isInstance(error) || ai.NoObjectGeneratedError.isInstance(error);
   if (invalid) return new AgentError('MODEL_OUTPUT_INVALID', 'The field-text model returned an invalid value.');
   return new AgentError('MODEL_PROVIDER_FAILED', 'The field-text call failed.');
 }

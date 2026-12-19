@@ -1,4 +1,4 @@
-import { AgentError } from 'e2e/agent';
+import { AgentError } from 'e2e';
 import type { Decision } from './decide.ts';
 import { NONE } from './questions.ts';
 /** The gates every answer passes: the selected option's probability and the provider's confidence. */

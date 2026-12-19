@@ -1,21 +1,17 @@
-import type { StepExecutorContext } from 'e2e';
-import { AgentError, isAgentError } from 'e2e/agent';
-import type { Experimental_DecisionState } from 'ai';
-import {
-  experimental_decide,
-  Experimental_DecisionRefusalError,
-  InvalidArgumentError,
-  InvalidResponseDataError,
-  JSONParseError,
-  LoadAPIKeyError,
-  TypeValidationError,
-} from 'ai';
+import { AgentError, isAgentError, type StepExecutorContext } from 'e2e';
+import type { experimental_decide, Experimental_DecisionState } from 'ai';
 import { missingKey } from './api-key.ts';
 import { recorded } from './budget.ts';
 import type { DecisionRequest } from './questions.ts';
 import type { DecisionExecutorOptions, DecisionFilterOptions } from './types.ts';
 /** Transport retries per decide call. */
 const MAX_RETRIES = 3;
+type AiModule = typeof import('ai');
+let aiModule: Promise<AiModule> | undefined;
+/** Loads the AI SDK on first decision call and caches the module promise. */
+function loadAi(): Promise<AiModule> {
+  return (aiModule ??= import('ai'));
+}
 type DecideResult = Awaited<ReturnType<typeof experimental_decide>>;
 /** One call's boolean answers and what it spent. */
 export interface BooleanAnswers {
@@ -31,6 +27,7 @@ export async function decideBooleans(
   questions: Readonly<Record<string, string>>,
   abortSignal: AbortSignal,
 ): Promise<BooleanAnswers> {
+  const { experimental_decide } = await loadAi();
   const { answers, usage, providerMetadata } = await experimental_decide({
     model,
     state,
@@ -74,11 +71,12 @@ export async function decide(
     screenshot === undefined
       ? request.state
       : [{ type: 'json', value: request.state }, { type: 'file', mediaType: screenshot.mediaType, data: screenshot.data }];
+  const ai = await loadAi();
   let answers: Record<string, RawAnswer>;
   let providerMetadata: Record<string, Record<string, unknown>> | undefined;
   try {
     ({ answers, providerMetadata } = await recorded(ctx, model, async () => {
-      const result = await experimental_decide({
+      const result = await ai.experimental_decide({
         model,
         state,
         questions: request.questions,
@@ -97,7 +95,7 @@ export async function decide(
       };
     }));
   } catch (error) {
-    throw decideError(error, ctx.signal);
+    throw decideError(ai, error, ctx.signal);
   }
   const decisions: Record<string, Decision> = {};
   for (const [id, answer] of Object.entries(answers)) {
@@ -145,17 +143,17 @@ function reportedConfidence(metadata: Record<string, Record<string, unknown>> | 
   return 0;
 }
 /** Maps SDK failures onto the runner error codes without echoing provider text. */
-function decideError(error: unknown, signal: AbortSignal): unknown {
+function decideError(ai: AiModule, error: unknown, signal: AbortSignal): unknown {
   signal.throwIfAborted();
   if (isAgentError(error)) return error;
-  if (LoadAPIKeyError.isInstance(error)) return missingKey('decision', error);
-  if (InvalidArgumentError.isInstance(error)) return error;
-  const refusedIds = refused(error);
+  if (ai.LoadAPIKeyError.isInstance(error)) return missingKey('decision', error);
+  if (ai.InvalidArgumentError.isInstance(error)) return error;
+  const refusedIds = refused(ai, error);
   if (refusedIds !== undefined) {
     const which = refusedIds.length === 0 ? 'a question' : refusedIds.map((id) => JSON.stringify(id)).join(', ');
     return new AgentError('MODEL_OUTPUT_INVALID', `The decision model refused to answer ${which}.`);
   }
-  if (InvalidResponseDataError.isInstance(error) || TypeValidationError.isInstance(error) || JSONParseError.isInstance(error)) {
+  if (ai.InvalidResponseDataError.isInstance(error) || ai.TypeValidationError.isInstance(error) || ai.JSONParseError.isInstance(error)) {
     return new AgentError('MODEL_OUTPUT_INVALID', 'The decision model returned an invalid answer.');
   }
   return new AgentError('MODEL_PROVIDER_FAILED', 'The decision model call failed.');
@@ -166,9 +164,9 @@ function decideError(error: unknown, signal: AbortSignal): unknown {
  * provider that reports the refusal as an answer of the wrong type is read
  * from the rejected answers.
  */
-function refused(error: unknown): readonly string[] | undefined {
-  if (Experimental_DecisionRefusalError.isInstance(error)) return error.questionIds;
-  if (!InvalidResponseDataError.isInstance(error)) return undefined;
+function refused(ai: AiModule, error: unknown): readonly string[] | undefined {
+  if (ai.Experimental_DecisionRefusalError.isInstance(error)) return error.questionIds;
+  if (!ai.InvalidResponseDataError.isInstance(error)) return undefined;
   const answers = error.data;
   if (typeof answers !== 'object' || answers === null) return undefined;
   const ids = Object.entries(answers as Record<string, unknown>)
