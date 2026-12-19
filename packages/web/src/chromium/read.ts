@@ -562,14 +562,14 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     return { ...decodeJsonTransfer(value as JsonTransfer<Omit<DocumentRead, 'frameIds'>>), frameIds: [] };
   }
   const objectGroup = newObjectGroup();
-  let hasRemoteObject = false;
+  let releaseGroup = true;
   try {
     const answer = await page.callFunction(frameId, PAGE_READ, args, { returnByValue: false, objectGroup });
     if (typeof answer.value === 'string') {
+      releaseGroup = false;
       return { ...decodeJsonTransfer(answer.value as JsonTransfer<Omit<DocumentRead, 'frameIds'>>), frameIds: [] };
     }
     if (answer.objectId === undefined) throw stale('the page answered the read with no data');
-    hasRemoteObject = true;
     const { result: properties } = await session.send('Runtime.getProperties', { objectId: answer.objectId, ownProperties: true });
     const items = new Map<number, { readonly value?: unknown; readonly objectId?: string | undefined }>();
     for (const property of properties) {
@@ -593,7 +593,7 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     );
     return { ...data, frameIds };
   } finally {
-    if (hasRemoteObject) page.releaseGroup(frameId, objectGroup);
+    if (releaseGroup) page.releaseGroup(frameId, objectGroup);
   }
 }
 

@@ -337,7 +337,15 @@ describe('readDocument CDP transfer', () => {
         if (readCall === 1) {
           return { result: { result: { type: 'string', value: emptyPayload } } };
         }
-        return { result: { result: { type: 'object', subtype: 'array', objectId: 'arr-1' } } };
+        if (readCall === 2) {
+          return { result: { result: { type: 'object', subtype: 'array', objectId: 'arr-1' } } };
+        }
+        return {
+          result: {
+            result: { type: 'object', subtype: 'error', objectId: 'err-1' },
+            exceptionDetails: { text: 'Uncaught', exception: { type: 'object', subtype: 'error', objectId: 'err-1', description: 'Error: boom' } },
+          },
+        };
       }
       if (command.method === 'Runtime.getProperties') {
         return {
@@ -393,6 +401,9 @@ describe('readDocument CDP transfer', () => {
       expect(counts.get('DOM.describeNode')).toBe(1);
       expect(counts.get('Runtime.releaseObjectGroup')).toBe(1);
       expect(releasedGroups).toEqual([callGroups[1]]);
+
+      await expect(readDocument(page, 'F1', settings, request)).rejects.toThrow('Error: boom');
+      expect(releasedGroups).toEqual([callGroups[1], callGroups[2]]);
     } finally {
       connection.close();
     }
