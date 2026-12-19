@@ -385,4 +385,24 @@ export default defineConfig({
     expect(stored.exitCode).toBe(0);
     expect(stored.report.checks.at(-1)).toMatchObject({ id: 'model', status: 'pass', login: 'openai', model: { modelId: 'gpt-6-luna' } });
   });
+
+  it('loads doctor without eagerly importing oauth providers or store', () => {
+    const doctorUrl = new URL('../../dist/cli/doctor.js', import.meta.url).href;
+    const hook = [
+      "import { registerHooks } from 'node:module';",
+      'registerHooks({',
+      '  load(url, context, next) {',
+      "    if (url.endsWith('/dist/oauth/providers.js') || url.endsWith('/dist/oauth/store.js')) throw new Error(`eagerly loaded ${url}`);",
+      '    return next(url, context);',
+      '  },',
+      '});',
+    ].join('\n');
+    const result = spawnSync(
+      process.execPath,
+      ['--import', `data:text/javascript,${encodeURIComponent(hook)}`, '--input-type=module', '-e', `await import(${JSON.stringify(doctorUrl)});`],
+      { encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  });
 });

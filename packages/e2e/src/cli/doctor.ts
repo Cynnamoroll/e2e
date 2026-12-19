@@ -9,8 +9,6 @@
  */
 
 import picocolors from 'picocolors';
-import { createModelAdapter } from '@e2e-dev/core/lib/agent/model/sdk';
-import { ModelOutputInvalidError } from '@e2e-dev/core/lib/agent/model/adapter';
 import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { AgentError, isAgentError } from '@e2e-dev/core/lib/agent/error';
 import { engineApp } from '@e2e-dev/core/lib/config/app';
@@ -26,8 +24,7 @@ import { onBun, SUPPORTED_BUN_RANGE, SUPPORTED_NODE_RANGE } from '../internal/ru
 import { budgetText, cancelledError, NEVER_ABORTS, withAbort, withinCleanupBudget } from '@e2e-dev/core/lib/internal/time';
 import { GATEWAYS } from './init/gateways.ts';
 import { loginOf } from '../oauth/login-model.ts';
-import { apiKeyFor, getProvider, loginHint, type ProviderId } from '../oauth/providers.ts';
-import { defaultCredentialStore } from '../oauth/store.ts';
+import type { ProviderId } from '../oauth/providers.ts';
 import { bounded } from '../report/format.ts';
 import { redactError, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { RunnerOutput } from '../run/process-output.ts';
@@ -142,11 +139,13 @@ export async function doctor(options: DoctorOptions): Promise<DoctorReport> {
     ...(config.configPath === undefined ? {} : { path: config.configPath }),
     targets: targets.map((target) => ({ name: target.name, platform: target.platform, engine: target.engine.name })),
   });
-  for (const target of targets) {
-    if (options.signal.aborted) return doctorReport(options.version, checks);
-    checks.push(...(await engineChecks(target, config, options)));
+  if (!options.signal.aborted) {
+    const [targetResults, modelResults] = await Promise.all([
+      Promise.all(targets.map((target) => engineChecks(target, config, options))),
+      modelChecks(config, options),
+    ]);
+    checks.push(...targetResults.flat(), ...modelResults);
   }
-  if (!options.signal.aborted) checks.push(...(await modelChecks(config, options)));
   return doctorReport(options.version, checks);
 }
 
@@ -274,12 +273,8 @@ async function modelChecks(config: ResolvedConfig, options: DoctorOptions): Prom
     }
     return pending;
   };
-  const checks: DoctorCheck[] = [];
-  for (const [name, agent] of agents) {
-    if (options.signal.aborted) break;
-    checks.push(await modelCheck(name, agent, sdk, options.checkModel ? call : undefined));
-  }
-  return checks;
+  if (options.signal.aborted) return [];
+  return Promise.all(agents.map(([name, agent]) => modelCheck(name, agent, sdk, options.checkModel ? call : undefined)));
 }
 
 /** What makes two agents' calls to one model the same call: their provider options and input limit. Undefined for options JSON cannot hold, which are never shared. */
@@ -331,12 +326,12 @@ async function modelCheck(
     credentials.push(credential.message);
   }
   if (call !== undefined) {
+    const outcomes = await Promise.all(roles.map(async (entry) => ({ role: entry.role, failure: await call(entry.model, agent) })));
     const failures: { readonly code: string; readonly message: string }[] = [];
-    for (const entry of roles) {
-      const failure = await call(entry.model, agent);
+    for (const { role, failure } of outcomes) {
       if (failure === undefined) continue;
       const { code, message } = errorOutcome(failure);
-      failures.push({ code, message: roles.length === 1 ? message : `${entry.role}: ${message}` });
+      failures.push({ code, message: roles.length === 1 ? message : `${role}: ${message}` });
     }
     if (failures.length > 0) return result('fail', { code: failures[0]!.code, message: failures.map((failure) => failure.message).join('; ') });
     return result('pass', { message: roles.length === 1 ? 'answered' : 'both answered' });
@@ -374,9 +369,11 @@ function doctorModel(model: ResolvedModel): DoctorModel {
 
 /** The credential `provider`'s calls read: its API key variable when set, else the stored login, which must be there. */
 async function loginCredential(provider: ProviderId): Promise<{ readonly ok: boolean; readonly message: string }> {
+  const { apiKeyFor, getProvider, loginHint } = await import('../oauth/providers.ts');
   const variable = getProvider(provider).apiKeyEnv;
   if (variable !== undefined && apiKeyFor(provider) !== undefined) return { ok: true, message: `${variable} is set` };
   try {
+    const { defaultCredentialStore } = await import('../oauth/store.ts');
     if ((await defaultCredentialStore().get(provider)) !== undefined) return { ok: true, message: `the stored ${provider} login is present` };
     return { ok: false, message: `no stored ${provider} login: ${loginHint(provider)}` };
   } catch (cause) {
@@ -391,6 +388,10 @@ async function loginCredential(provider: ProviderId): Promise<{ readonly ok: boo
  * failure for a call that ended on an error.
  */
 async function callModel(model: ResolvedModel, agent: ResolvedAgentConfig, signal: AbortSignal): Promise<unknown> {
+  const [{ createModelAdapter }, { ModelOutputInvalidError }] = await Promise.all([
+    import('@e2e-dev/core/lib/agent/model/sdk'),
+    import('@e2e-dev/core/lib/agent/model/adapter'),
+  ]);
   try {
     await createModelAdapter(model).generate({
       system: 'You are checking that this model is reachable.',
