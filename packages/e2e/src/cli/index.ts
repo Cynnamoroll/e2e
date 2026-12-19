@@ -457,9 +457,8 @@ async function initBeforeExplore(telemetry: Telemetry, command: Command): Promis
   }
   // The invocation as typed, goal and flags included, for the line that tells the user what to run next.
   const continueWith = ['e2e', ...(command.parent?.args ?? [command.name()])];
-  const { init } = await import('./init.ts');
+  const [{ init }, { initCompletedEvent }] = await Promise.all([import('./init.ts'), import('../telemetry/events.ts')]);
   const { exitCode, ready, ...outcome } = await init(initDir, { interactive: true, continueWith });
-  const { initCompletedEvent } = await import('../telemetry/events.ts');
   telemetry.record(initCompletedEvent(outcome));
   if (!ready) process.exitCode = exitCode;
   return ready ? { proceed: true, cwd: initDir } : { proceed: false };
@@ -570,7 +569,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       )
       .action(async (directory: string | undefined, options: InitFlagValues, command: Command) => {
         const flags = checkInitFlags(options, command);
-        const { init } = await import('./init.ts');
+        const [{ init }, { initCompletedEvent }] = await Promise.all([import('./init.ts'), import('../telemetry/events.ts')]);
         const baseDir = resolveInitBaseDir(process.cwd());
         const { exitCode, ...outcome } = await init(resolvePath(baseDir, directory ?? '.'), {
           ...flags,
@@ -578,7 +577,6 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           // Prompts need a terminal on both ends; a pipe or a CI log has neither.
           interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
         });
-        const { initCompletedEvent } = await import('../telemetry/events.ts');
         telemetry.record(initCompletedEvent(outcome));
         process.exitCode = exitCode;
       });
@@ -1175,12 +1173,11 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       ].join('\n'),
     )
     .action(async (target: UpgradeTarget | undefined, options: { dryRun?: boolean }) => {
-      const { upgrade } = await import('./upgrade.ts');
+      const [{ upgrade }, { upgradeCompletedEvent }] = await Promise.all([import('./upgrade.ts'), import('../telemetry/events.ts')]);
       const { exitCode, ...outcome } = await upgrade({
         target: target ?? { kind: 'tag', tag: 'latest' },
         ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
       });
-      const { upgradeCompletedEvent } = await import('../telemetry/events.ts');
       telemetry.record(upgradeCompletedEvent(outcome));
       process.exitCode = exitCode;
     });
