@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { foldLastRun, renderMarkdownReport, type FinishedRun, type MarkdownReportOptions, type Reporter, type ReporterSummary } from 'e2e';
+import type { FinishedRun, MarkdownReportOptions, Reporter, ReporterSummary } from 'e2e';
 import { detectActions, type ActionsContext, type ActionsDeps } from './actions.ts';
 import { upsertArtifact, upsertComment } from './post.ts';
 
@@ -375,6 +375,9 @@ export async function reportRun(
 ): Promise<ReporterSummary> {
   const context = await detectActions(deps);
   if (context === undefined) return [{ label: SUMMARY_LABEL, text: 'not posted: not running on GitHub Actions' }];
+
+  // Loaded lazily so importing `@e2e-dev/github` in `e2e.config.ts` does not eagerly load the `e2e` barrel.
+  const { foldLastRun, renderMarkdownReport } = await import('e2e');
 
   // One folded report for every surface (job summary, PR comment, PR artifact)
   // so a `--last-failed` rerun stays consistent everywhere. Evidence links

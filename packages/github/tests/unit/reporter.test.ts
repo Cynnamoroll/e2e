@@ -1,5 +1,7 @@
 /** The reporter end to end against fakes: where it posts, where it writes, and what each row says. */
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { reportRun, type ReportDeps } from '../../src/reporter.ts';
 import { actionsEnv, fakeGitHub, json, readEvent } from './fake-github.ts';
@@ -487,5 +489,55 @@ describe('reportRun', () => {
         { label: 'GitHub artifact', text: 'https://github.com/octo/app/pull/41/artifacts/7' },
       ]);
     });
+  });
+});
+
+const execFileAsync = promisify(execFile);
+const DIST_INDEX = new URL('../../dist/index.js', import.meta.url).href;
+
+describe('github', () => {
+  it('does not load e2e on import or factory construction until onRunFinished renders on Actions', async () => {
+    const hook = [
+      "import { registerHooks } from 'node:module';",
+      'registerHooks({',
+      '  resolve(specifier, context, next) {',
+      "    if (specifier === 'e2e' || specifier.startsWith('e2e/')) process.stdout.write(`resolve:${specifier}\\n`);",
+      '    return next(specifier, context);',
+      '  },',
+      '});',
+    ].join('\n');
+    const probe = [
+      'const { github } = await import(process.env.DIST_INDEX);',
+      'const reporter = github();',
+      'process.stdout.write(`factory:${reporter.name}\\n`);',
+      'const run = { ...JSON.parse(process.env.RUN_JSON), traces: new Map(), redact: (text) => text };',
+      'const off = await reporter.onRunFinished(run, new AbortController().signal);',
+      'process.stdout.write(`off:${off[0].text}\\n`);',
+      'Object.assign(process.env, {',
+      "  GITHUB_ACTIONS: 'true',",
+      "  GITHUB_REPOSITORY: 'octo/app',",
+      "  GITHUB_RUN_ID: '99',",
+      "  GITHUB_EVENT_NAME: 'push',",
+      "  GITHUB_WORKFLOW: 'e2e',",
+      "  GITHUB_JOB: 'test',",
+      '});',
+      'const on = await reporter.onRunFinished(run, new AbortController().signal);',
+      'process.stdout.write(`on:${on[0].text}\\n`);',
+    ].join('\n');
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('GITHUB_') && !key.startsWith('GH_')),
+    );
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      ['--import', `data:text/javascript,${encodeURIComponent(hook)}`, '--input-type=module', '-e', probe],
+      { env: { ...cleanEnv, DIST_INDEX, RUN_JSON: JSON.stringify(failedRun) } },
+    );
+    expect(stderr).toBe('');
+    expect(stdout.trim().split('\n')).toEqual([
+      'factory:github',
+      'off:not posted: not running on GitHub Actions',
+      'resolve:e2e',
+      'on:not posted: push is not a pull request',
+    ]);
   });
 });
