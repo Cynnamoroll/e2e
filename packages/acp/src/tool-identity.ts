@@ -2,12 +2,10 @@ import type { ToolCallUpdate } from '@agentclientprotocol/sdk/unstable';
 
 const BUILT_IN_KINDS = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'fetch', 'think', 'switch_mode']);
 
-export type ToolIdentity = (
-  call: Partial<ToolCallUpdate>,
-  requestMeta: Record<string, unknown> | undefined,
-  server: string,
-  tools: ReadonlySet<string>,
-) => boolean | undefined;
+export interface ToolPolicy {
+  readonly allows: (call: Partial<ToolCallUpdate>, requestMeta: Record<string, unknown> | undefined) => boolean | undefined;
+  readonly observe?: ((call: Partial<ToolCallUpdate>) => void) | undefined;
+}
 
 export function allowsStepTool(
   toolCall: Partial<ToolCallUpdate>,

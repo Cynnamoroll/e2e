@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { redactSecrets } from 'e2e/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -263,6 +266,116 @@ describe('Antigravity preset tool names', () => {
     expect(log).toContainEqual({ permission: 'Observe', outcome: { outcome: 'selected', optionId: 'yes' } });
     expect(report.rejected).toEqual(['Different server', 'Unknown tool', 'Contradicting address', 'Conflicting aliases', 'Built-in read']);
     expect(ownTool).not.toHaveBeenCalled();
+  });
+
+  const offloadedFile = (sessionDir: string, step: string, file: string) =>
+    join(homedir(), '.gemini', 'antigravity-cli', 'brain', sessionDir, '.system_generated', 'steps', step, file);
+  const offloadedLine = (filePath: string) => `[Resource offloaded to ${pathToFileURL(filePath).href}]`;
+
+  it('allows read_file for trailing offloaded resources from completed Antigravity MCP step tools', async () => {
+    const first = offloadedFile('s1', '10', 'media_0.png');
+    const second = offloadedFile('s1', '10', 'media_1.png');
+    const { report, log, ownTool } = await turn([
+      {
+        own: 'Observe',
+        kind: 'other',
+        name: 'mcp_{server}_observe',
+        rawInput: { toolSummary: 'Read the screen' },
+        startsBeforePermission: true,
+        status: 'completed',
+        rawOutput: `Current screen\n${offloadedLine(first)}\n${offloadedLine(second)}\n`,
+      },
+      { ran: 'Read first', name: 'read_file', kind: 'read', rawInput: { Path: first } },
+      { own: 'Read second', name: 'read_file', kind: 'read', rawInput: { Path: second }, status: 'completed' },
+    ], tools, antigravityLaunch({}));
+    expect(log).toContainEqual({ permission: 'Read second', outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(report.ran).toEqual([]);
+    expect(report.rejected).toEqual([]);
+    expect(ownTool).not.toHaveBeenCalled();
+  });
+
+  it('rejects unoffloaded, spoofed, non-trailing, non-completed, malformed, and cross-session read_file calls', async () => {
+    const valid = offloadedFile('s1', '10', 'media_0.png');
+    const other = offloadedFile('s1', '10', 'other.png');
+    const mid = offloadedFile('s1', '11', 'mid.png');
+    const inProgress = offloadedFile('s1', '12', 'pending.png');
+    const foreign = offloadedFile('s1', '13', 'foreign.png');
+    const chained = offloadedFile('s1', '14', 'chained.png');
+    const outside = join(homedir(), '.gemini', 'antigravity-cli', 'brain', 's1', 'notes.txt');
+    const badStep = offloadedFile('s1', '10a', 'media.png');
+    const nested = join(offloadedFile('s1', '10', 'sub'), 'media.png');
+    const validUrl = pathToFileURL(valid).href;
+    const traversalUrl = validUrl.replace('/steps/10/', '/steps/10/../10/');
+    const encodedTraversalUrl = validUrl.replace('/steps/10/', '/steps/10/%2e%2e/10/');
+    const queryUrl = `${validUrl}?a=1`;
+    const hostUrl = validUrl.replace('file:///', 'file://localhost/');
+
+    const badOutputs = [
+      '[Resource offloaded to file:///etc/passwd]',
+      offloadedLine(outside),
+      offloadedLine(badStep),
+      offloadedLine(nested),
+      `[Resource offloaded to ${traversalUrl}]`,
+      `[Resource offloaded to ${encodedTraversalUrl}]`,
+      `[Resource offloaded to ${queryUrl}]`,
+      `[Resource offloaded to ${hostUrl}]`,
+    ];
+
+    const launch = antigravityLaunch({});
+    const { report, ownTool } = await turn([
+      { ran: 'before offload', name: 'read_file', kind: 'read', rawInput: { Path: valid } },
+      { ran: 'mid output', name: 'mcp_{server}_observe', kind: 'other', rawOutput: `${offloadedLine(mid)}\npage text` },
+      { ran: 'read mid', name: 'read_file', kind: 'read', rawInput: { Path: mid } },
+      { ran: 'not completed', name: 'mcp_{server}_observe', kind: 'other', status: 'in_progress', rawOutput: offloadedLine(inProgress) },
+      { ran: 'read pending', name: 'read_file', kind: 'read', rawInput: { Path: inProgress } },
+      { ran: 'foreign tool', name: 'mcp_foreign_observe', kind: 'other', rawOutput: offloadedLine(foreign) },
+      { ran: 'read foreign', name: 'read_file', kind: 'read', rawInput: { Path: foreign } },
+      ...badOutputs.map((rawOutput, index) => ({ ran: `bad url ${index}`, name: 'mcp_{server}_observe', kind: 'other', rawOutput })),
+      { ran: 'read passwd', name: 'read_file', kind: 'read', rawInput: { Path: '/etc/passwd' } },
+      { ran: 'read outside', name: 'read_file', kind: 'read', rawInput: { Path: outside } },
+      { ran: 'read bad step', name: 'read_file', kind: 'read', rawInput: { Path: badStep } },
+      { ran: 'read nested', name: 'read_file', kind: 'read', rawInput: { Path: nested } },
+      { ran: 'read spoofed valid', name: 'read_file', kind: 'read', rawInput: { Path: valid } },
+      { ran: 'real offload', name: 'mcp_{server}_observe', kind: 'other', rawOutput: offloadedLine(valid) },
+      { ran: 'read valid', name: 'read_file', kind: 'read', rawInput: { Path: valid }, rawOutput: offloadedLine(chained) },
+      { ran: 'read chained', name: 'read_file', kind: 'read', rawInput: { Path: chained } },
+      { ran: 'read other', name: 'read_file', kind: 'read', rawInput: { Path: other } },
+      { ran: 'read extra key', name: 'read_file', kind: 'read', rawInput: { Path: valid, StartLine: 1 } },
+      { ran: 'read wrong kind', name: 'read_file', kind: 'other', rawInput: { Path: valid } },
+      { ran: 'read traversal', name: 'read_file', kind: 'read', rawInput: { Path: valid.replace(`${sep}10${sep}`, `${sep}10${sep}..${sep}10${sep}`) } },
+      { ran: 'read dot segment', name: 'read_file', kind: 'read', rawInput: { Path: valid.replace(`${sep}10${sep}`, `${sep}10${sep}.${sep}`) } },
+    ], tools, launch);
+    const expected = [
+      'before offload', 'read mid', 'read pending', 'foreign tool', 'read foreign',
+      'read passwd', 'read outside', 'read bad step', 'read nested', 'read spoofed valid',
+      'read chained', 'read other', 'read extra key', 'read wrong kind', 'read traversal', 'read dot segment',
+    ];
+    expect(report.ran).toEqual(expected);
+    expect(ownTool.mock.calls).toEqual(expected.map((title) => [title]));
+
+    const secondSession = await turn([
+      { ran: 'cross session read', name: 'read_file', kind: 'read', rawInput: { Path: valid } },
+    ], tools, launch);
+    expect(secondSession.report.ran).toEqual(['cross session read']);
+  });
+
+  it.each([
+    ['default', undefined],
+    ['Devin', devinLaunch({})],
+  ] as const)('does not allow offloaded read_file in %s sessions', async (_label, preset) => {
+    const valid = offloadedFile('s1', '10', 'media_0.png');
+    const { report } = await turn([
+      {
+        own: 'Observe',
+        kind: 'other',
+        rawInput: { server: '{server}', tool: 'observe' },
+        ...(preset === undefined ? {} : { meta: meta('mcp_call_tool', observation) }),
+        status: 'completed',
+        rawOutput: offloadedLine(valid),
+      },
+      { ran: 'read_file', name: 'read_file', kind: 'read', rawInput: { Path: valid } },
+    ], tools, preset);
+    expect(report.ran).toEqual(['read_file']);
   });
 });
 

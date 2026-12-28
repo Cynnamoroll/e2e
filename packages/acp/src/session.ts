@@ -21,7 +21,7 @@ import type {
 import { redactSecrets, registerProviderKey, registerProviderKeys } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
 import { serveTools, type ServedTool, type ToolResult, type ToolServer } from './mcp.ts';
-import { allowsStepTool, type ToolIdentity } from './tool-identity.ts';
+import { allowsStepTool, type ToolPolicy } from './tool-identity.ts';
 
 type AcpMethods = typeof import('@agentclientprotocol/sdk/unstable').methods;
 
@@ -43,7 +43,7 @@ export interface AgentLaunch {
   readonly toolMeta?: Readonly<Record<string, unknown>>;
   readonly signIn?: string | undefined;
   readonly isSignInError?: (error: Error) => boolean;
-  readonly toolIdentity?: ToolIdentity;
+  readonly toolPolicy?: (server: string, tools: ReadonlySet<string>) => ToolPolicy;
   readonly loginRefused?: string | undefined;
 }
 
@@ -125,13 +125,14 @@ export async function startSession(
   aborted.catch(() => undefined);
 
   const ours = new Set(tools.map((tool) => tool.name));
+  const policy = launch.toolPolicy?.(serverName, ours);
   const allowsTool: AllowsTool = (call, requestMeta) =>
-    launch.toolIdentity?.(call, requestMeta, serverName, ours) ?? allowsStepTool(call, requestMeta, serverName, ours);
+    policy?.allows(call, requestMeta) ?? allowsStepTool(call, requestMeta, serverName, ours);
   const calls = new Map<string, Partial<ToolCallUpdate>>();
   const turn: TurnState = { cost: undefined, text: '', own: { allowed: new Set(), rejected: new Map(), ran: new Map() } };
   const connection = client({ name: 'e2e' })
     .onRequest(methods.client.session.requestPermission, ({ params }) => answerPermission(params, calls, turn.own, allowsTool))
-    .onNotification(methods.client.session.update, ({ params }) => observe(params, calls, turn, onOwnTool, allowsTool))
+    .onNotification(methods.client.session.update, ({ params }) => observe(params, calls, turn, onOwnTool, allowsTool, policy?.observe))
     .connect(ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>));
   const agent = connection.agent;
   const exitedInstead = async (error: unknown): Promise<never> => {
@@ -346,6 +347,7 @@ function observe(
   turn: TurnState,
   onOwnTool: (title: string) => void,
   allowsTool: AllowsTool,
+  observeTool: ((call: Partial<ToolCallUpdate>) => void) | undefined,
 ): void {
   switch (update.sessionUpdate) {
     case 'tool_call':
@@ -360,6 +362,8 @@ function observe(
         const title = titleOf(call);
         turn.own.ran.set(update.toolCallId, title);
         onOwnTool(title);
+      } else if (!rejected.has(update.toolCallId) && !already.has(update.toolCallId)) {
+        observeTool?.(call);
       }
       break;
     }

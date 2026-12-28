@@ -48,6 +48,7 @@ type Move =
       readonly name?: string;
       readonly kind?: string;
       readonly rawInput?: Record<string, unknown>;
+      readonly rawOutput?: unknown;
       readonly meta?: Record<string, unknown>;
       readonly requestMeta?: Record<string, unknown>;
       readonly startsBeforePermission?: boolean;
@@ -56,9 +57,11 @@ type Move =
   /** `in_progress` leaves the tool running for the rest of the turn. */
   | {
       readonly ran: string;
+      readonly name?: string;
       readonly kind?: string;
       readonly status?: 'completed' | 'failed' | 'in_progress';
       readonly rawInput?: unknown;
+      readonly rawOutput?: unknown;
       readonly meta?: Record<string, unknown>;
       readonly updateMeta?: Record<string, unknown>;
     }
@@ -395,7 +398,15 @@ agent()
         });
         log({ permission: title, outcome: answer.outcome });
         if (move.status !== undefined) {
-          await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call_update', toolCallId: toolCall.toolCallId, status: move.status } });
+          await client.notify(methods.client.session.update, {
+            sessionId: 's1',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: toolCall.toolCallId,
+              status: move.status,
+              ...(move.rawOutput === undefined ? {} : { rawOutput: move.rawOutput }),
+            },
+          });
         }
       } else if ('ran' in move) {
         // A tool that runs without asking. It can report a failure in its first update.
@@ -406,16 +417,24 @@ agent()
             sessionUpdate: 'tool_call',
             toolCallId,
             title: move.ran,
+            ...(move.name === undefined ? {} : { name: move.name }),
             kind: (move.kind ?? 'read') as 'read',
             status: move.status === 'failed' ? 'failed' : 'in_progress',
             ...(move.rawInput === undefined ? {} : { rawInput: move.rawInput }),
             ...(move.meta === undefined ? {} : { _meta: move.meta }),
+            ...(move.status !== undefined && move.status !== 'completed' && move.rawOutput !== undefined ? { rawOutput: move.rawOutput } : {}),
           },
         });
         if (move.status === undefined || move.status === 'completed') {
           await client.notify(methods.client.session.update, {
             sessionId: 's1',
-            update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...(move.updateMeta === undefined ? {} : { _meta: move.updateMeta }) },
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId,
+              status: 'completed',
+              ...(move.updateMeta === undefined ? {} : { _meta: move.updateMeta }),
+              ...(move.rawOutput === undefined ? {} : { rawOutput: move.rawOutput }),
+            },
           });
         }
         log({ ran: move.ran });
