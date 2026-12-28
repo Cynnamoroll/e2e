@@ -43,7 +43,7 @@ export interface AgentLaunch {
   readonly toolMeta?: Readonly<Record<string, unknown>>;
   readonly signIn?: string | undefined;
   readonly isSignInError?: (error: Error) => boolean;
-  readonly toolPolicy?: (server: string, tools: ReadonlySet<string>) => ToolPolicy;
+  readonly toolPolicy?: (server: string, tools: ReadonlySet<string>, sessionId: string) => ToolPolicy;
   readonly loginRefused?: string | undefined;
 }
 
@@ -125,7 +125,7 @@ export async function startSession(
   aborted.catch(() => undefined);
 
   const ours = new Set(tools.map((tool) => tool.name));
-  const policy = launch.toolPolicy?.(serverName, ours);
+  let policy: ToolPolicy | undefined;
   const allowsTool: AllowsTool = (call, requestMeta) =>
     policy?.allows(call, requestMeta) ?? allowsStepTool(call, requestMeta, serverName, ours);
   const calls = new Map<string, Partial<ToolCallUpdate>>();
@@ -182,6 +182,7 @@ export async function startSession(
       }),
     );
     sessionId = session.sessionId;
+    policy = launch.toolPolicy?.(serverName, ours, sessionId);
     let configOptions = session.configOptions ?? undefined;
     const modelOption = configOptions?.find((option) => option.category === 'model' || option.id === 'model');
     if (launch.model !== undefined) {

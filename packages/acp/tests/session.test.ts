@@ -301,22 +301,32 @@ describe('Antigravity preset tool names', () => {
     const inProgress = offloadedFile('s1', '12', 'pending.png');
     const foreign = offloadedFile('s1', '13', 'foreign.png');
     const chained = offloadedFile('s1', '14', 'chained.png');
+    const otherSession = offloadedFile('other-session', '10', 'media_0.png');
     const outside = join(homedir(), '.gemini', 'antigravity-cli', 'brain', 's1', 'notes.txt');
     const badStep = offloadedFile('s1', '10a', 'media.png');
     const nested = join(offloadedFile('s1', '10', 'sub'), 'media.png');
     const validUrl = pathToFileURL(valid).href;
     const traversalUrl = validUrl.replace('/steps/10/', '/steps/10/../10/');
     const encodedTraversalUrl = validUrl.replace('/steps/10/', '/steps/10/%2e%2e/10/');
+    const tabBypassUrl = validUrl.replace('/s1/', '/s1/.\t./s1/');
+    const crBypassUrl = validUrl.replace('/s1/', '/s1/.\r./s1/');
+    const encodedTabUrl = validUrl.replace('media_0.png', 'media%090.png');
+    const encodedNulUrl = validUrl.replace('media_0.png', 'media%000.png');
     const queryUrl = `${validUrl}?a=1`;
     const hostUrl = validUrl.replace('file:///', 'file://localhost/');
 
     const badOutputs = [
       '[Resource offloaded to file:///etc/passwd]',
+      offloadedLine(otherSession),
       offloadedLine(outside),
       offloadedLine(badStep),
       offloadedLine(nested),
       `[Resource offloaded to ${traversalUrl}]`,
       `[Resource offloaded to ${encodedTraversalUrl}]`,
+      `[Resource offloaded to ${tabBypassUrl}]`,
+      `[Resource offloaded to ${crBypassUrl}]`,
+      `[Resource offloaded to ${encodedTabUrl}]`,
+      `[Resource offloaded to ${encodedNulUrl}]`,
       `[Resource offloaded to ${queryUrl}]`,
       `[Resource offloaded to ${hostUrl}]`,
     ];
@@ -332,9 +342,11 @@ describe('Antigravity preset tool names', () => {
       { ran: 'read foreign', name: 'read_file', kind: 'read', rawInput: { Path: foreign } },
       ...badOutputs.map((rawOutput, index) => ({ ran: `bad url ${index}`, name: 'mcp_{server}_observe', kind: 'other', rawOutput })),
       { ran: 'read passwd', name: 'read_file', kind: 'read', rawInput: { Path: '/etc/passwd' } },
+      { ran: 'read other session', name: 'read_file', kind: 'read', rawInput: { Path: otherSession } },
       { ran: 'read outside', name: 'read_file', kind: 'read', rawInput: { Path: outside } },
       { ran: 'read bad step', name: 'read_file', kind: 'read', rawInput: { Path: badStep } },
       { ran: 'read nested', name: 'read_file', kind: 'read', rawInput: { Path: nested } },
+      { ran: 'read encoded tab', name: 'read_file', kind: 'read', rawInput: { Path: offloadedFile('s1', '10', 'media\t0.png') } },
       { ran: 'read spoofed valid', name: 'read_file', kind: 'read', rawInput: { Path: valid } },
       { ran: 'real offload', name: 'mcp_{server}_observe', kind: 'other', rawOutput: offloadedLine(valid) },
       { ran: 'read valid', name: 'read_file', kind: 'read', rawInput: { Path: valid }, rawOutput: offloadedLine(chained) },
@@ -347,7 +359,7 @@ describe('Antigravity preset tool names', () => {
     ], tools, launch);
     const expected = [
       'before offload', 'read mid', 'read pending', 'foreign tool', 'read foreign',
-      'read passwd', 'read outside', 'read bad step', 'read nested', 'read spoofed valid',
+      'read passwd', 'read other session', 'read outside', 'read bad step', 'read nested', 'read encoded tab', 'read spoofed valid',
       'read chained', 'read other', 'read extra key', 'read wrong kind', 'read traversal', 'read dot segment',
     ];
     expect(report.ran).toEqual(expected);
@@ -357,6 +369,13 @@ describe('Antigravity preset tool names', () => {
       { ran: 'cross session read', name: 'read_file', kind: 'read', rawInput: { Path: valid } },
     ], tools, launch);
     expect(secondSession.report.ran).toEqual(['cross session read']);
+
+    const invalidSessionTarget = join(homedir(), '.gemini', 'antigravity-cli', 's2', '.system_generated', 'steps', '10', 'media_0.png');
+    const badSessionId = await turn([
+      { ran: 'offload invalid session', name: 'mcp_{server}_observe', kind: 'other', rawOutput: offloadedLine(invalidSessionTarget) },
+      { ran: 'read invalid session', name: 'read_file', kind: 'read', rawInput: { Path: invalidSessionTarget } },
+    ], tools, antigravityLaunch({ env: { ACP_SESSION_ID: '../s2' } }));
+    expect(badSessionId.report.ran).toEqual(['read invalid session']);
   });
 
   it.each([

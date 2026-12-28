@@ -33,7 +33,10 @@ export function antigravityLaunch(options: NativeAcpOptions): AgentLaunch {
 
 const OFFLOADED_LINE = /^\[Resource offloaded to (file:\/\/[^\]]+)\]$/;
 
-function antigravityToolPolicy(server: string, tools: ReadonlySet<string>): ToolPolicy {
+function antigravityToolPolicy(server: string, tools: ReadonlySet<string>, sessionId: string): ToolPolicy {
+  const stepsRoot = isSegment(sessionId)
+    ? resolve(homedir(), '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'steps')
+    : undefined;
   const offloaded = new Set<string>();
   return {
     allows(call) {
@@ -42,7 +45,9 @@ function antigravityToolPolicy(server: string, tools: ReadonlySet<string>): Tool
       return isAntigravityMcpTool(call, server, tools);
     },
     observe(call) {
-      if (call.status === 'completed' && isAntigravityMcpTool(call, server, tools)) recordOffloaded(call.rawOutput, offloaded);
+      if (stepsRoot !== undefined && call.status === 'completed' && isAntigravityMcpTool(call, server, tools)) {
+        recordOffloaded(call.rawOutput, stepsRoot, offloaded);
+      }
     },
   };
 }
@@ -60,32 +65,31 @@ function isAllowedOffloadedRead(call: Partial<ToolCallUpdate>, offloaded: Readon
   const keys = Object.keys(call.rawInput);
   const inputPath = call.rawInput['Path'];
   if (keys.length !== 1 || keys[0] !== 'Path' || typeof inputPath !== 'string' || inputPath === '') return false;
-  if (!isAbsolute(inputPath) || /[/\\]$/.test(inputPath) || inputPath.includes('\0') || inputPath.split(/[/\\]/).some((segment) => segment === '.' || segment === '..')) return false;
+  if (!isAbsolute(inputPath) || /[/\\]$/.test(inputPath) || hasControlChar(inputPath) || inputPath.split(/[/\\]/).some((segment) => segment === '.' || segment === '..')) return false;
   return offloaded.has(resolve(inputPath));
 }
 
-function recordOffloaded(rawOutput: unknown, offloaded: Set<string>): void {
+function recordOffloaded(rawOutput: unknown, stepsRoot: string, offloaded: Set<string>): void {
   if (typeof rawOutput !== 'string') return;
   const lines = rawOutput.trimEnd().split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const match = OFFLOADED_LINE.exec(lines[i]!);
-    const parsed = match === null ? undefined : parseOffloadedUrl(match[1]!);
+    const parsed = match === null ? undefined : parseOffloadedUrl(match[1]!, stepsRoot);
     if (parsed === undefined) break;
     offloaded.add(parsed);
   }
 }
 
-function parseOffloadedUrl(urlText: string): string | undefined {
-  if (!urlText.startsWith('file:///') || urlText.includes('\0') || /[?#\\]/.test(urlText)) return undefined;
+function parseOffloadedUrl(urlText: string, stepsRoot: string): string | undefined {
+  if (!urlText.startsWith('file:///') || hasControlChar(urlText) || /[?#\\]/.test(urlText)) return undefined;
   try {
-    if (urlText.slice('file:///'.length).split('/').some((segment) => !isSegment(decodeURIComponent(segment)))) return undefined;
+    if (urlText.slice('file:///'.length).split('/').some((segment) => !isSegment(segment) || !isSegment(decodeURIComponent(segment)))) return undefined;
     const url = new URL(urlText);
-    if (url.protocol !== 'file:' || [url.hostname, url.port, url.username, url.password, url.search, url.hash].some(Boolean)) return undefined;
+    if (url.protocol !== 'file:' || url.host !== '' || url.username !== '' || url.password !== '') return undefined;
     const normalized = resolve(fileURLToPath(url));
-    const rel = relative(resolve(homedir(), '.gemini', 'antigravity-cli', 'brain'), normalized);
+    const rel = relative(stepsRoot, normalized);
     const parts = isAbsolute(rel) ? [] : rel.split(sep);
-    if (parts.length !== 5 || parts[1] !== '.system_generated' || parts[2] !== 'steps') return undefined;
-    return isSegment(parts[0]) && /^\d+$/.test(parts[3] ?? '') && isSegment(parts[4]) ? normalized : undefined;
+    return parts.length === 2 && /^\d+$/.test(parts[0] ?? '') && isSegment(parts[1]) ? normalized : undefined;
   } catch {
     return undefined;
   }
@@ -93,7 +97,15 @@ function parseOffloadedUrl(urlText: string): string | undefined {
 
 function isSegment(segment: string | undefined): boolean {
   if (segment === undefined || segment === '' || segment === '.' || segment === '..') return false;
-  return !segment.includes('\0') && !/[/\\]/.test(segment);
+  return !hasControlChar(segment) && !/[/\\]/.test(segment);
+}
+
+function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
 }
 
 const COGNITION_TOOL_NAME = 'cognition.ai/toolName';
