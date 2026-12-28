@@ -5,9 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type Limrun from '@limrun/api';
 import type { AndroidInstance } from '@limrun/api/resources/android-instances';
 import type { IosInstance } from '@limrun/api/resources/ios-instances';
-import { ensureDaemon, isAgentDeviceError } from 'agent-device';
 import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
-import { agentDevicePlugin } from '@e2e-dev/mobile/lease';
 import { ConfigurationError, EngineError, raceAbort, rejectUnknownKeys } from 'e2e/engine';
 import { startHeartbeat } from './heartbeat.ts';
 import { assertAndroidTools, assertDriverVersion, attach, messageOf, stopStartedDaemon, type AgentDeviceHost, type StartedDaemon } from './daemon.ts';
@@ -22,8 +20,6 @@ export interface LimrunOptions {
 }
 
 type Instance = IosInstance | AndroidInstance;
-
-const plugin = agentDevicePlugin(import.meta.resolve('@agent-device/limrun'));
 
 type LimrunApi = { readonly client: Limrun; readonly NotFoundError: typeof Limrun.NotFoundError };
 type Held = { dir: string; stateDir: string; api: LimrunApi; platform: 'ios' | 'android'; daemon?: StartedDaemon; stopHeartbeat?: () => Promise<void> };
@@ -84,16 +80,17 @@ function localHost(env: DeviceRequest['env'], instance: Instance, platform: 'ios
   return { env: result, cwd: process.cwd() };
 }
 
-function isCancellation(cause: unknown): boolean {
-  if (isAgentDeviceError(cause)) return cause.details?.['reason'] === 'request_canceled';
-  return cause instanceof EngineError && cause.code === 'CANCELLED';
+async function isCancellation(cause: unknown): Promise<boolean> {
+  if (cause instanceof EngineError && cause.code === 'CANCELLED') return true;
+  const { isAgentDeviceError } = await import('agent-device');
+  return isAgentDeviceError(cause) && cause.details?.['reason'] === 'request_canceled';
 }
 
 async function rejectWithAbortReason<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   try {
     return await work;
   } catch (cause) {
-    if (isCancellation(cause)) signal.throwIfAborted();
+    if (await isCancellation(cause)) signal.throwIfAborted();
     throw cause;
   }
 }
@@ -125,6 +122,8 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
     name: 'Limrun',
     async acquire(request) {
       assertDriverVersion(request.agentDeviceVersion);
+      const { agentDevicePlugin } = await import('@e2e-dev/mobile/lease');
+      const plugin = agentDevicePlugin(import.meta.resolve('@agent-device/limrun'));
       plugin.assertVersion(request.agentDeviceVersion);
       request.signal.throwIfAborted();
       const sdk = await api(request.env);
@@ -150,6 +149,7 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
         await plugin.prepareHome(home);
         const host = localHost(request.env, instance, request.platform, home);
         signal.throwIfAborted();
+        const { ensureDaemon } = await import('agent-device');
         resource.daemon = { startup: ensureDaemon({ stateDir, host }), host };
         const daemon = await rejectWithAbortReason(raceAbort(resource.daemon.startup, signal, 'starting the Limrun daemon'), signal);
         resource.daemon.daemon = daemon;
