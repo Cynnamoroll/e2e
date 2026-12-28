@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { ReportAttempt, ReportSystemLoad } from '../../src/report/build.ts';
-import { copyMergedArtifacts, mergedAttempt } from '../../src/report/merge-artifacts.ts';
+import { copyMergedArtifacts, mergedAttempt, runPool } from '../../src/report/merge-artifacts.ts';
 import { mergeShardReports } from '../../src/report/merge.ts';
 import type { ShardInput } from '../../src/report/merge-input.ts';
 import { reportAttempt, reportDocument, reportResult } from '../helpers/report.ts';
@@ -128,5 +128,61 @@ describe('copyMergedArtifacts', () => {
     const missingShard = reportDocument({ results: [reportResult({ id: 'no-shard', attempts: [reportAttempt()] })] });
     await expect(copyMergedArtifacts(missingShard, [input], path.join(root, 'missing-shard')))
       .rejects.toThrow('merged attempt has no input shard');
+  });
+
+  it('preserves restrictive source permissions and fails closed on destination collisions', async () => {
+    const root = tempDir();
+    const shardDir = path.join(root, 'shard-1');
+    const sourceFile = path.join(shardDir, 'results', 'shared', 'secret.log');
+    const content = Buffer.from('restricted-output');
+    mkdirSync(path.dirname(sourceFile), { recursive: true });
+    writeFileSync(sourceFile, content);
+    if (process.platform !== 'win32') chmodSync(sourceFile, 0o600);
+    const input: ShardInput = {
+      directory: shardDir,
+      document: reportDocument({ id: 'run-1', shard: { index: 1, total: 1 } }),
+      shard: { index: 1, total: 1 },
+      carriedInterruptions: new Set(),
+    };
+    const document = reportDocument({
+      results: [reportResult({
+        id: 'restricted',
+        attempts: [mergedAttempt(reportAttempt({ artifacts: [artifactRecord('shared/secret.log', content)] }), 1)],
+      })],
+    });
+
+    const destination = path.join(root, 'merged-mode');
+    await copyMergedArtifacts(document, [input], destination);
+    const expectedMode = process.platform === 'win32' ? statSync(sourceFile).mode & 0o777 : 0o600;
+    expect(statSync(path.join(destination, 'shard-1', 'shared', 'secret.log')).mode & 0o777).toBe(expectedMode);
+
+    const collidingDestination = path.join(root, 'merged-collision');
+    const preExisting = path.join(collidingDestination, 'shard-1', 'shared', 'secret.log');
+    mkdirSync(path.dirname(preExisting), { recursive: true });
+    writeFileSync(preExisting, 'existing');
+    await expect(copyMergedArtifacts(document, [input], collidingDestination))
+      .rejects.toThrow('artifact "shared/secret.log" in shard 1 collides with another merged artifact');
+    expect(readFileSync(preExisting, 'utf8')).toBe('existing');
+  });
+});
+
+describe('runPool', () => {
+  it('throws the lowest-index error when a later item fails before an earlier one', async () => {
+    const rejectors: ((error: Error) => void)[] = [];
+    let started = 0;
+    let allStarted!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      allStarted = resolve;
+    });
+    const pending = runPool([0, 1, 2], 3, (item) => new Promise<void>((_resolve, reject) => {
+      rejectors[item] = reject;
+      if (++started === 3) allStarted();
+    }));
+    await ready;
+    rejectors[2]!(new Error('third failed'));
+    await Promise.resolve();
+    rejectors[0]!(new Error('first failed'));
+    rejectors[1]!(new Error('second failed'));
+    await expect(pending).rejects.toThrow('first failed');
   });
 });

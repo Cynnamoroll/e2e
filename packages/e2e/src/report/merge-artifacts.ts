@@ -17,15 +17,15 @@ function shardPrefix(shard: number): string {
 
 export async function runPool<Item>(items: readonly Item[], limit: number, work: (item: Item) => Promise<void>): Promise<void> {
   let next = 0;
-  let failure: { readonly cause: unknown } | undefined;
+  let failure: { readonly index: number; readonly cause: unknown } | undefined;
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (failure === undefined) {
+    while (next < items.length) {
       const index = next++;
-      if (index >= items.length) return;
       try {
         await work(items[index]!);
       } catch (cause) {
-        failure ??= { cause };
+        if (failure === undefined || index < failure.index) failure = { index, cause };
+        next = items.length;
         return;
       }
     }
@@ -70,7 +70,8 @@ export async function copyMergedArtifacts(report: Report1Document, inputs: reado
       if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
       throw new Error(`artifact "${relative}" is missing from shard ${shard}; download the entire shard output`, { cause });
     });
-    if (!isStrictlyInside(root, from) || !(await stat(from)).isFile()) {
+    const source = isStrictlyInside(root, from) ? await stat(from) : undefined;
+    if (source === undefined || !source.isFile()) {
       throw new Error(`artifact in shard ${shard} must be a file inside its results directory`);
     }
     const to = path.join(destination, merged);
@@ -83,17 +84,24 @@ export async function copyMergedArtifacts(report: Report1Document, inputs: reado
     await creating;
     const digest = createHash('sha256');
     let size = 0;
-    await pipeline(
-      createReadStream(from),
-      new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          size += chunk.length;
-          digest.update(chunk);
-          callback(null, chunk);
-        },
-      }),
-      createWriteStream(to),
-    );
+    try {
+      await pipeline(
+        createReadStream(from),
+        new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            size += chunk.length;
+            digest.update(chunk);
+            callback(null, chunk);
+          },
+        }),
+        createWriteStream(to, { flags: 'wx', mode: source.mode & 0o7777 }),
+      );
+    } catch (cause) {
+      if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST') {
+        throw new Error(`artifact "${relative}" in shard ${shard} collides with another merged artifact`, { cause });
+      }
+      throw cause;
+    }
     return { size, sha256: digest.digest('hex') };
   }
 

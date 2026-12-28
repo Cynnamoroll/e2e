@@ -114,6 +114,39 @@ describe('writeTracePages', () => {
       expect(readFileSync(path.join(root, pagePath), 'utf8')).toContain(`case ${index}`);
     }
   });
+
+  it('writes the later result deterministically when two results share a trace path while returning both links in order', async () => {
+    const root = project();
+    const dir = path.join(root, '.e2e', 'results');
+    const sharedPrefix = 'abcd1234abcd1234';
+    const first = reportResult({
+      id: `${sharedPrefix}0001`,
+      file: 'tests/shared.e2e.ts',
+      titlePath: ['shared', 'case'],
+      status: 'failed',
+      attempts: [reportAttempt({ status: 'failed', steps: [reportStep({ index: 0, label: 'earlier step' })] })],
+    });
+    const second = reportResult({
+      id: `${sharedPrefix}0002`,
+      file: 'tests/shared.e2e.ts',
+      titlePath: ['shared', 'case'],
+      status: 'failed',
+      attempts: [reportAttempt({ status: 'failed', steps: [reportStep({ index: 0, label: 'later step' })] })],
+    });
+    const pages = await writeTracePages(
+      reportDocument({ status: 'failed', results: [first, second] }),
+      new Set([first.id, second.id]),
+      { projectRoot: root, resultsRoot: dir },
+    );
+    const expectedPath = `.e2e/results/shared-case-${sharedPrefix}/trace.md`;
+    expect([...pages]).toEqual([
+      [first.id, expectedPath],
+      [second.id, expectedPath],
+    ]);
+    const written = readFileSync(path.join(root, expectedPath), 'utf8');
+    expect(written).toContain('later step');
+    expect(written).not.toContain('earlier step');
+  });
 });
 
 async function pagesOf(...results: ReportResult[]): Promise<{ name: string; text: string }[]> {

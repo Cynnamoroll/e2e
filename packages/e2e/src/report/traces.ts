@@ -53,7 +53,9 @@ export async function writeTracePages(report: TraceReport, traced: ReadonlySet<s
     const dir = resultSegment(result);
     return { result, dir, file: path.join(options.resultsRoot, dir, TRACE_PAGE), link: relative(path.join(publishedResults, dir, TRACE_PAGE)) };
   });
-  await runPool(tasks, WRITE_CONCURRENCY, async ({ result, dir, file }) => {
+  const writes = new Map<string, (typeof tasks)[number]>();
+  for (const task of tasks) writes.set(task.file, task);
+  await runPool([...writes.values()], WRITE_CONCURRENCY, async ({ result, dir, file }) => {
     const page = renderTracePage(report, result, outcome(result, serialGroups), {
       artifactsDir: relative(publishedResults),
       pageDir: dir,
