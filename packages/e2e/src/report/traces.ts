@@ -4,6 +4,7 @@ import { displayPath } from '@e2e-dev/core/lib/internal/paths';
 import { resultSegment } from '../run/result-paths.ts';
 import type { Report1Document, ReportExplore, ReportResult } from './build.ts';
 import { renderTracePage, type TracePageReport } from './failure-text.ts';
+import { runPool } from './merge-artifacts.ts';
 import { outcome, type Outcome } from './outcome.ts';
 import { posixRelative, writeTextReport } from './write.ts';
 
@@ -35,6 +36,7 @@ export interface WriteTracePagesOptions {
 }
 
 const TRACE_PAGE = 'trace.md';
+const WRITE_CONCURRENCY = 16;
 
 export async function writeTracePages(report: TraceReport, traced: ReadonlySet<string>, options: WriteTracePagesOptions): Promise<TracePages> {
   const relative = (absolute: string): string => posixRelative(options.projectRoot, absolute);
@@ -47,10 +49,11 @@ export async function writeTracePages(report: TraceReport, traced: ReadonlySet<s
     }
   };
   const publishedResults = options.publishedResultsRoot ?? options.resultsRoot;
-  const pages = new Map<string, string>();
-  for (const result of tracedResults(report, traced)) {
+  const tasks = tracedResults(report, traced).map((result) => {
     const dir = resultSegment(result);
-    const file = path.join(options.resultsRoot, dir, TRACE_PAGE);
+    return { result, dir, file: path.join(options.resultsRoot, dir, TRACE_PAGE), link: relative(path.join(publishedResults, dir, TRACE_PAGE)) };
+  });
+  await runPool(tasks, WRITE_CONCURRENCY, async ({ result, dir, file }) => {
     const page = renderTracePage(report, result, outcome(result, serialGroups), {
       artifactsDir: relative(publishedResults),
       pageDir: dir,
@@ -59,7 +62,6 @@ export async function writeTracePages(report: TraceReport, traced: ReadonlySet<s
       running: options.running,
     });
     await writeTextReport(file, page);
-    pages.set(result.id, relative(path.join(publishedResults, dir, TRACE_PAGE)));
-  }
-  return pages;
+  });
+  return new Map(tasks.map(({ result, link }) => [result.id, link]));
 }

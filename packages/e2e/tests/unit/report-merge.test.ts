@@ -1,8 +1,24 @@
-import { describe, expect, it } from 'vitest';
-import type { ReportSystemLoad } from '../../src/report/build.ts';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { ReportAttempt, ReportSystemLoad } from '../../src/report/build.ts';
+import { copyMergedArtifacts, mergedAttempt } from '../../src/report/merge-artifacts.ts';
 import { mergeShardReports } from '../../src/report/merge.ts';
 import type { ShardInput } from '../../src/report/merge-input.ts';
-import { reportDocument } from '../helpers/report.ts';
+import { reportAttempt, reportDocument, reportResult } from '../helpers/report.ts';
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'e2e-merge-artifacts-'));
+  dirs.push(dir);
+  return dir;
+}
 
 function shard(index: number, systemLoad?: ReportSystemLoad): ShardInput {
   return {
@@ -32,5 +48,85 @@ describe('mergeShardReports', () => {
     ]);
     expect(report.run.merge?.shards[1]).not.toHaveProperty('systemLoad');
     expect(report.run).not.toHaveProperty('systemLoad');
+  });
+});
+
+function artifactRecord(relative: string, bytes: Buffer, overrides: Partial<ReportAttempt['artifacts'][number]> = {}): ReportAttempt['artifacts'][number] {
+  return {
+    id: relative,
+    kind: 'log',
+    mediaType: 'application/octet-stream',
+    redaction: 'complete',
+    producer: { kind: 'attempt' },
+    path: relative,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...overrides,
+  };
+}
+
+describe('copyMergedArtifacts', () => {
+  it('copies artifacts concurrently, deduplicates shared paths, handles empty files, and checks each reference digest', async () => {
+    const root = tempDir();
+    const shardDir = path.join(root, 'shard-1');
+    const resultsDir = path.join(shardDir, 'results');
+    const destination = path.join(root, 'merged');
+    mkdirSync(path.join(resultsDir, 'shared'), { recursive: true });
+    const sharedBytes = Buffer.alloc(128 * 1024, 0x61);
+    const emptyBytes = Buffer.alloc(0);
+    writeFileSync(path.join(resultsDir, 'shared', 'common.bin'), sharedBytes);
+    writeFileSync(path.join(resultsDir, 'shared', 'empty.log'), emptyBytes);
+    const uniqueFiles = Array.from({ length: 20 }, (_, index) => {
+      const relative = `batch/item-${index}.log`;
+      const content = Buffer.from(`payload-${index}`);
+      mkdirSync(path.join(resultsDir, 'batch'), { recursive: true });
+      writeFileSync(path.join(resultsDir, relative), content);
+      return { relative, content };
+    });
+    const input: ShardInput = {
+      directory: shardDir,
+      document: reportDocument({ id: 'run-1', shard: { index: 1, total: 1 } }),
+      shard: { index: 1, total: 1 },
+      carriedInterruptions: new Set(),
+    };
+    const results = [
+      reportResult({
+        id: 'shared-a',
+        attempts: [mergedAttempt(reportAttempt({
+          artifacts: [
+            artifactRecord('shared/common.bin', sharedBytes),
+            artifactRecord('shared/empty.log', emptyBytes, { sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' }),
+          ],
+        }), 1)],
+      }),
+      reportResult({
+        id: 'shared-b',
+        attempts: [mergedAttempt(reportAttempt({ artifacts: [artifactRecord('shared/common.bin', sharedBytes)] }), 1)],
+      }),
+      ...uniqueFiles.map(({ relative, content }, index) => reportResult({
+        id: `unique-${index}`,
+        attempts: [mergedAttempt(reportAttempt({ artifacts: [artifactRecord(relative, content)] }), 1)],
+      })),
+    ];
+
+    await copyMergedArtifacts(reportDocument({ results }), [input], destination);
+    expect(readFileSync(path.join(destination, 'shard-1', 'shared', 'common.bin'))).toEqual(sharedBytes);
+    expect(readFileSync(path.join(destination, 'shard-1', 'shared', 'empty.log'))).toEqual(emptyBytes);
+    for (const { relative, content } of uniqueFiles) {
+      expect(readFileSync(path.join(destination, 'shard-1', relative))).toEqual(content);
+    }
+
+    const mismatched = reportDocument({
+      results: [
+        reportResult({ id: 'ok', attempts: [mergedAttempt(reportAttempt({ artifacts: [artifactRecord('shared/common.bin', sharedBytes)] }), 1)] }),
+        reportResult({ id: 'bad', attempts: [mergedAttempt(reportAttempt({ artifacts: [artifactRecord('shared/common.bin', sharedBytes, { size: 1 })] }), 1)] }),
+      ],
+    });
+    await expect(copyMergedArtifacts(mismatched, [input], path.join(root, 'mismatched')))
+      .rejects.toThrow('artifact "shared/common.bin" in shard 1 does not match its recorded size or digest');
+
+    const missingShard = reportDocument({ results: [reportResult({ id: 'no-shard', attempts: [reportAttempt()] })] });
+    await expect(copyMergedArtifacts(missingShard, [input], path.join(root, 'missing-shard')))
+      .rejects.toThrow('merged attempt has no input shard');
   });
 });

@@ -1,15 +1,36 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, realpath, stat } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isStrictlyInside } from '@e2e-dev/core/lib/internal/paths';
 import { outputLayout } from '../run/output.ts';
 import type { Report1Document, ReportAttempt, ReportSerialAttempt } from './build.ts';
 import type { ShardInput } from './merge-input.ts';
 
+const COPY_CONCURRENCY = 16;
+
 function shardPrefix(shard: number): string {
   return `shard-${shard}/`;
+}
+
+export async function runPool<Item>(items: readonly Item[], limit: number, work: (item: Item) => Promise<void>): Promise<void> {
+  let next = 0;
+  let failure: { readonly cause: unknown } | undefined;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (failure === undefined) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        await work(items[index]!);
+      } catch (cause) {
+        failure ??= { cause };
+        return;
+      }
+    }
+  }));
+  if (failure !== undefined) throw failure.cause;
 }
 
 export function mergedAttempt<Attempt extends ReportAttempt | ReportSerialAttempt>(attempt: Attempt, shard: number): Attempt {
@@ -26,41 +47,66 @@ export function mergedAttempt<Attempt extends ReportAttempt | ReportSerialAttemp
 
 export async function copyMergedArtifacts(report: Report1Document, inputs: readonly ShardInput[], destination: string): Promise<void> {
   const roots = new Map(inputs.map(({ directory, shard }) => [shard.index, outputLayout(directory).results]));
-  const copied = new Map<string, { size: number; sha256: string }>();
+  const copied = new Map<string, Promise<{ size: number; sha256: string }>>();
+  const createdDirs = new Map<string, Promise<void>>();
+  const tasks: { shard: number; root: string; relative: string; merged: string; artifact: ReportAttempt['artifacts'][number] }[] = [];
 
-  async function copy(attempt: ReportAttempt | ReportSerialAttempt): Promise<void> {
+  function collect(attempt: ReportAttempt | ReportSerialAttempt): void {
     const shard = attempt.shard;
     const root = shard === undefined ? undefined : roots.get(shard);
     if (shard === undefined || root === undefined) throw new Error('merged attempt has no input shard');
     const prefix = shardPrefix(shard);
     for (const artifact of attempt.artifacts) {
       const merged = artifact.path;
-      if (merged === undefined) continue;
-      const relative = merged.slice(prefix.length);
-      let bytes = copied.get(merged);
-      if (bytes === undefined) {
-        const from = await realpath(path.join(root, relative)).catch((cause: unknown) => {
-          if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
-          throw new Error(`artifact "${relative}" is missing from shard ${shard}; download the entire shard output`, { cause });
-        });
-        if (!isStrictlyInside(root, from) || !(await stat(from)).isFile()) {
-          throw new Error(`artifact in shard ${shard} must be a file inside its results directory`);
-        }
-        const to = path.join(destination, merged);
-        await mkdir(path.dirname(to), { recursive: true });
-        await copyFile(from, to);
-        const digest = createHash('sha256');
-        await pipeline(createReadStream(to), digest);
-        bytes = { size: (await stat(to)).size, sha256: digest.digest('hex') };
-        copied.set(merged, bytes);
-      }
-      if ((artifact.size !== undefined && artifact.size !== bytes.size) ||
-          (artifact.sha256 !== undefined && artifact.sha256 !== bytes.sha256)) {
-        throw new Error(`artifact "${relative}" in shard ${shard} does not match its recorded size or digest`);
-      }
+      if (merged !== undefined) tasks.push({ shard, root, relative: merged.slice(prefix.length), merged, artifact });
     }
   }
 
-  for (const group of report.run.serialGroups) for (const attempt of group.attempts) await copy(attempt);
-  for (const result of report.run.results) for (const attempt of result.attempts) await copy(attempt);
+  for (const group of report.run.serialGroups) for (const attempt of group.attempts) collect(attempt);
+  for (const result of report.run.results) for (const attempt of result.attempts) collect(attempt);
+
+  async function copyOnce(shard: number, root: string, relative: string, merged: string): Promise<{ size: number; sha256: string }> {
+    const from = await realpath(path.join(root, relative)).catch((cause: unknown) => {
+      if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
+      throw new Error(`artifact "${relative}" is missing from shard ${shard}; download the entire shard output`, { cause });
+    });
+    if (!isStrictlyInside(root, from) || !(await stat(from)).isFile()) {
+      throw new Error(`artifact in shard ${shard} must be a file inside its results directory`);
+    }
+    const to = path.join(destination, merged);
+    const dir = path.dirname(to);
+    let creating = createdDirs.get(dir);
+    if (creating === undefined) {
+      creating = mkdir(dir, { recursive: true }).then(() => undefined);
+      createdDirs.set(dir, creating);
+    }
+    await creating;
+    const digest = createHash('sha256');
+    let size = 0;
+    await pipeline(
+      createReadStream(from),
+      new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          size += chunk.length;
+          digest.update(chunk);
+          callback(null, chunk);
+        },
+      }),
+      createWriteStream(to),
+    );
+    return { size, sha256: digest.digest('hex') };
+  }
+
+  await runPool(tasks, COPY_CONCURRENCY, async ({ shard, root, relative, merged, artifact }) => {
+    let pending = copied.get(merged);
+    if (pending === undefined) {
+      pending = copyOnce(shard, root, relative, merged);
+      copied.set(merged, pending);
+    }
+    const bytes = await pending;
+    if ((artifact.size !== undefined && artifact.size !== bytes.size) ||
+        (artifact.sha256 !== undefined && artifact.sha256 !== bytes.sha256)) {
+      throw new Error(`artifact "${relative}" in shard ${shard} does not match its recorded size or digest`);
+    }
+  });
 }
