@@ -863,6 +863,8 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `TEST_SETUP_FAILED` | The device reports that the app selected for the link is missing. On an iOS simulator the OS handles custom schemes, so opening the link itself does not check for a missing app. On a physical iPhone a launch by display name checks for it. |
 | `ENGINE_FAILURE` | A link bound to a missing dotted package or bundle id on Android, on an iOS simulator for a web link, or on a physical iPhone. |
 
+<ExampleBanner slug="deep-links" />
+
 #### `back`
 
 ```ts
@@ -1196,6 +1198,8 @@ On Android it switches location services on first.
 | --- | --- |
 | `INVALID_ARGUMENT` | A latitude outside -90 to 90, a longitude outside -180 to 180, or either one not a finite number. Fails before any device command. |
 
+<ExampleBanner slug="location" />
+
 #### `clearLocation`
 
 ```ts
@@ -1325,6 +1329,8 @@ await context.setBiometrics('faceid', 'nonmatch');
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | `fingerprint` on iOS, `faceid` or `touchid` on Android or on a physical iOS device, or `fingerprint` on an Android phone without `cmd fingerprint`. |
+
+<ExampleBanner slug="biometrics" />
 
 #### `enrollBiometrics`
 

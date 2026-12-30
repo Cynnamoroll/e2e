@@ -72,6 +72,7 @@ docs:
   - 'README.md'
   - 'packages/*/README.md'
   - 'docs/**'
+  - 'examples/examples.json'
   - 'skills/e2e/**'
   # The docs check and the modules it imports: the `docs-*.ts` helpers (the
   # example list, the page walker, the languages, the prose reader), and

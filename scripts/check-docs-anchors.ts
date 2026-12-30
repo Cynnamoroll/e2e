@@ -8,9 +8,11 @@ import { split } from './docs-prose.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DOCS = join(ROOT, 'docs');
+const EXAMPLES_REGISTRY = join(ROOT, 'examples', 'examples.json');
 const HEADING = /^ {0,3}(#{1,4})\s+(.+?)\s*#*\s*$/;
 const CUSTOM_ID = /\s*\{#([^}]+)\}$/;
 const COMPONENT = /<(Tab|Accordion|[a-z][\w-]*|ShowMore)\b([^>]*)>/g;
+const EXAMPLE_BANNER = /<ExampleBanner\b((?:"[^"]*"|'[^']*'|[^>])*?)\/?>/g;
 const ATTRIBUTE = (name: string) => new RegExp(`(?:^|\\s)${name}="([^"]*)"`);
 const LINK = /\]\(((?:\/[^)\s#?]*)?)(?:\?[^)\s#]*)?#([^)\s]+)\)|href="((?:\/[^"#?]*)?)(?:\?[^"#]*)?#([^"]+)"/g;
 const PAGE_LINK = /\]\((\/[^)\s#?]*)[^)\s]*\)|href="(\/[^"#?]*)[^"]*"/g;
@@ -104,10 +106,35 @@ function anchorsOf(page: string): Set<string> {
   return ids;
 }
 
+interface ExamplesRegistry {
+  examples: { slug: string; source: string }[];
+}
+
+const examplesRegistry = JSON.parse(readFileSync(EXAMPLES_REGISTRY, 'utf8')) as ExamplesRegistry;
+const exampleSlugs = new Set(
+  examplesRegistry.examples
+    .filter((entry) => entry.source === 'official' || entry.source === 'partner')
+    .map((entry) => entry.slug),
+);
+
 const problems: string[] = [];
 let checked = 0;
 for (const page of all) {
-  for (const [line, text] of prose(readFileSync(page, 'utf8'))) {
+  const lines = prose(readFileSync(page, 'utf8'));
+  const joined = lines.map(([, text]) => text).join('\n');
+  for (const match of joined.matchAll(EXAMPLE_BANNER)) {
+    const slug = ATTRIBUTE('slug').exec(match[1] ?? '')?.[1];
+    const lineIndex = joined.slice(0, match.index).split('\n').length - 1;
+    const line = lines[lineIndex]?.[0] ?? 1;
+    if (!slug) {
+      problems.push(`${relative(ROOT, page)}:${line}: <ExampleBanner> is missing a slug attribute`);
+    } else if (!exampleSlugs.has(slug)) {
+      problems.push(
+        `${relative(ROOT, page)}:${line}: <ExampleBanner slug="${slug}"> is not an official or partner example in examples/examples.json`,
+      );
+    }
+  }
+  for (const [line, text] of lines) {
     for (const match of text.matchAll(PAGE_LINK)) {
       const path = match[1] ?? match[2]!;
       if (!FILE.test(path) && !pageFor(path)) {

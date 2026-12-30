@@ -574,6 +574,8 @@ canonical zone.
 `web({ browser: 'webkit', timezoneId })` fails with `UNSUPPORTED_CAPABILITY`
 until `e2e-browser` WebKit supports full time zone emulation.
 
+<ExampleBanner slug="calendar" />
+
 #### Media emulation
 
 `web({ colorScheme, reducedMotion })` sets the media features every page of
@@ -818,6 +820,8 @@ The errors are the same at the page and inside a frame:
 | `INVALID_LOCATOR` | The selector matches one element and it isn't an `<iframe>` or a frameset's `<frame>`, such as a placeholder `<div>` that took the iframe's id. It fails at once, even for `toHaveCount(0)`. |
 | `LOCATOR_NOT_FOUND` | No frame matches. |
 | `LOCATOR_AMBIGUOUS` | Several elements match, even if only one is an iframe. |
+
+<ExampleBanner slug="iframes" />
 
 <a id="goto" />
 
@@ -1805,6 +1809,8 @@ expect(csv).toContain('Invoice');
 
 A trigger still running at the timeout fails with the step timeout. One that
 throws fails with its own error.
+
+<ExampleBanner slug="file-upload" />
 
 #### `waitForDownloads`
 
