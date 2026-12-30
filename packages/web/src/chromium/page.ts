@@ -12,6 +12,7 @@ import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/i
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
+import { LOCATE_UNCHANGED } from './locate-watch.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
 
@@ -108,8 +109,14 @@ const CALL_PRESSABLE = withOwnBuiltins(`function (id, x, y, checkEnabled) {
   }
   return this(element, 'hitTest', [x, y]);
 }`);
+const CALL_GUARD_PRESSABLE = withOwnBuiltins(`function (id, x, y) {
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const hit = this(element, 'hitTest', [x, y]);
+  return hit.ok ? this(element, 'guardPress', []) : hit.reason;
+}`);
 
-const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
+const FOLLOW_LABEL = `function (id) {
   const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
   const element = registry?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
@@ -125,7 +132,29 @@ const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
   control[LABEL_REF_KEY] = next;
   registry.set(next, new WeakRef(control));
   return next;
+}`;
+const CALL_FOLLOW_LABEL = withOwnBuiltins(FOLLOW_LABEL);
+
+const CALL_STABLE_UNCHANGED = withOwnBuiltins(`async function (id, watch) {
+  if (!(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const { box, moving } = await this(element, 'stableBox', []);
+  return { kind: 'stable', box, moving };
 }`);
+
+const CALL_PREPARE_FILL = withOwnBuiltins(`function (id) {
+  const controlId = (${FOLLOW_LABEL}).call(this, id);
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})].get(id).deref();
+  const ready = this(element, 'checkEditable', []);
+  return ready.ok ? { ok: true, controlId } : ready;
+}`);
+
+type StableUnchanged =
+  | { readonly kind: 'changed' }
+  | ({ readonly kind: 'stable' } & Awaited<ReturnType<NodeOps['stableBox']>>);
+
+type FillReadiness = { readonly ok: true; readonly controlId: string | null } | Extract<Readiness, { readonly ok: false }>;
 
 const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
@@ -1216,6 +1245,46 @@ export class CdpPage {
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     return (result.value as string | null) ?? null;
+  }
+
+  async stableUnchanged(watch: number, registryId: string): Promise<StableUnchanged> {
+    const frame = this.live(this.mainFrame);
+    const contextId = await this.engineWorld(this.mainFrame);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_STABLE_UNCHANGED,
+      arguments: [{ value: registryId }, { value: watch }],
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as StableUnchanged;
+  }
+
+  async prepareFill(frameId: string, registryId: string): Promise<FillReadiness> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_PREPARE_FILL,
+      arguments: [{ value: registryId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as FillReadiness;
+  }
+
+  async guardPressable(frameId: string, registryId: string, x: number, y: number, objectGroup: string): Promise<{ readonly objectId: string } | { readonly missed: string }> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_GUARD_PRESSABLE,
+      arguments: [{ value: registryId }, { value: x }, { value: y }],
+      objectGroup,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.objectId === undefined ? { missed: String(result.value) } : { objectId: result.objectId };
   }
 
   async callNodeOpForObject(

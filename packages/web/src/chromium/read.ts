@@ -36,6 +36,7 @@ import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
 import { capturePixels } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
+import { LOCATE_UNCHANGED, LOCATE_WATCH_KEY, locateWatch } from './locate-watch.ts';
 import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
 
 export const ROOT_NODE_ID = 'root';
@@ -182,49 +183,6 @@ export interface ScopedKeep {
   readonly scopes: readonly string[];
   readonly selector: string;
 }
-
-const LOCATE_WATCH_KEY = 'e2e.locateWatch';
-
-function locateWatch(arm: boolean, token: number, closedKey: string, watchKey: string): boolean {
-  interface Watch {
-    readonly token: number;
-    readonly roots: number;
-    readonly observer: MutationObserver;
-    changed: boolean;
-  }
-  const key = Symbol.for(watchKey);
-  const closed = Reflect.get(globalThis, Symbol.for(closedKey)) as WeakMap<Element, ShadowRoot> | undefined;
-  const roots: (Document | ShadowRoot)[] = [document];
-  for (let at = 0; at < roots.length; at += 1) {
-    for (const element of roots[at]!.querySelectorAll('*')) {
-      const shadow = element.shadowRoot ?? closed?.get(element);
-      if (shadow !== null && shadow !== undefined) roots.push(shadow);
-    }
-  }
-  const current = Reflect.get(globalThis, key) as Watch | undefined;
-  if (!arm) {
-    if (current?.token !== token) return false;
-    if (current.observer.takeRecords().length > 0) current.changed = true;
-    return !current.changed && current.roots === roots.length;
-  }
-  current?.observer.disconnect();
-  const watch: Watch = {
-    token,
-    roots: roots.length,
-    changed: false,
-    observer: new MutationObserver(() => {
-      watch.changed = true;
-      watch.observer.disconnect();
-    }),
-  };
-  for (const root of roots) watch.observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
-  Reflect.set(globalThis, key, watch);
-  return true;
-}
-
-const LOCATE_UNCHANGED = `function (token) {
-  return (${locateWatch.toString()})(false, token, ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, ${JSON.stringify(LOCATE_WATCH_KEY)});
-}`;
 
 export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch: number): Promise<boolean> {
   const answer = await page.callFunction(frameId, LOCATE_UNCHANGED, [{ value: watch }]).catch(() => undefined);

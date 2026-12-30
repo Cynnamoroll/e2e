@@ -24,6 +24,11 @@ export interface ActionableTarget {
   readonly ownBox: Box | null;
 }
 
+export interface LocatedCheck {
+  readonly watch: number;
+  readonly confirm: () => Promise<void>;
+}
+
 type ReadinessCheck = { [K in keyof NodeOps]: ReturnType<NodeOps[K]> extends Readiness ? K : never }[keyof NodeOps];
 
 export function op<K extends keyof NodeOps>(
@@ -53,20 +58,38 @@ export async function beforeDeadline<T>(target: NodeTarget, read: Promise<T>): P
   }
 }
 
-export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
+export function waitReady<K extends ReadinessCheck>(target: NodeTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
+  return waitFor(target, async () => (await op(target, check, ...args)) as Readiness, check === 'checkEditable' || check === 'checkSelect');
+}
+
+export async function waitFillable<T extends NodeTarget>(target: T): Promise<T> {
+  if (target.frameId !== target.page.mainFrame) {
+    await waitReady(target, 'checkEditable');
+    return { ...target, registryId: (await target.page.followLabel(target.frameId, target.registryId)) ?? target.registryId };
+  }
+  let registryId = target.registryId;
+  await waitFor(target, async () => {
+    const ready = await target.page.prepareFill(target.frameId, target.registryId);
+    if (ready.ok) registryId = ready.controlId ?? target.registryId;
+    return ready;
+  }, false);
+  return { ...target, registryId };
+}
+
+async function waitFor(target: NodeTarget, check: () => Promise<Readiness>, throughFrames: boolean): Promise<void> {
   let reason = '';
   await pollCondition({
     deadline: target.deadline,
     signal: target.call.signal,
     negated: false,
     evaluate: async () => {
-      const state = (await op(target, check, ...args)) as Readiness;
+      const state = await check();
       if (!state.ok) {
         if (state.final === true) throw notActionable(`the element cannot take the action: ${state.reason}`);
         reason = state.reason;
         return false;
       }
-      if (target.frameId !== target.page.mainFrame && (check === 'checkEditable' || check === 'checkSelect')) {
+      if (throughFrames && target.frameId !== target.page.mainFrame) {
         const ancestor = await target.page.checkFrameAncestors(target.frameId);
         if (!ancestor.ok) {
           reason = ancestor.reason;
@@ -147,10 +170,40 @@ export async function waitFrames(page: CdpPage, frameIds: readonly string[]): Pr
   await Promise.all(frameIds.map((id) => page.evaluateEngineWorld<void>(id, nextFrame).catch(() => undefined)));
 }
 
+const NO_BOX = 'it has no box on screen (hidden, or empty)';
+const MOVING = 'it is still moving';
+
+async function readStable(target: NodeTarget, located: LocatedCheck | undefined): Promise<Awaited<ReturnType<NodeOps['stableBox']>> | typeof ENDED> {
+  if (located !== undefined && target.frameId === target.page.mainFrame) {
+    const first = await beforeDeadline(target, target.page.stableUnchanged(located.watch, target.registryId).catch(() => undefined));
+    if (first === ENDED || target.call.signal.aborted || target.deadline.expired()) return ENDED;
+    if (first !== undefined && first.kind === 'stable') return first;
+    await located.confirm();
+    if (target.call.signal.aborted || target.deadline.expired()) return ENDED;
+  }
+  return beforeDeadline(target, op(target, 'stableBox'));
+}
+
+async function probeNode(
+  target: NodeTarget,
+  enabled: boolean | { readonly swipe: ScrollDirection },
+  scroll: boolean,
+  align: ScrollAlign | undefined,
+  located: LocatedCheck | undefined,
+): Promise<ReturnType<NodeOps['swipeBox']> | string | typeof ENDED> {
+  const alignment = align === undefined ? [] as const : [align] as const;
+  if (typeof enabled === 'object') return beforeDeadline(target, op(target, 'swipeBox', enabled.swipe === 'up' || enabled.swipe === 'down', ...alignment));
+  const still = await readStable(target, located);
+  if (still === ENDED || target.call.signal.aborted || target.deadline.expired()) return ENDED;
+  if (still.box === null) return NO_BOX;
+  if (still.moving) return MOVING;
+  return beforeDeadline(target, op(target, 'probeActionable', enabled, scroll, ...alignment));
+}
+
 export async function actionableTarget(
   target: NodeTarget,
   enabled: boolean | { readonly swipe: ScrollDirection },
-  { scroll = true, followFrame = false, missed = 'it never became actionable' }: { readonly scroll?: boolean; readonly followFrame?: boolean; readonly missed?: string } = {},
+  { scroll = true, followFrame = false, missed = 'it never became actionable', located }: { readonly scroll?: boolean; readonly followFrame?: boolean; readonly missed?: string; readonly located?: LocatedCheck | undefined } = {},
 ): Promise<ActionableTarget> {
   let reason = missed;
   let found: ActionableTarget | undefined;
@@ -158,6 +211,7 @@ export async function actionableTarget(
   let retries = 0;
   let frameRetries = 0;
   let frameScrolled = false;
+  let unconfirmed = located;
   const scrollsFrameFirst = scroll && typeof enabled !== 'object' && target.frameId !== target.page.mainFrame;
   const probe = async (): Promise<ActionableTarget | string> => {
     let align: ScrollAlign | undefined;
@@ -169,22 +223,15 @@ export async function actionableTarget(
       align = COVERED_ALIGNS[retries % COVERED_ALIGNS.length];
     }
     covered = false;
-    const alignment = align === undefined ? [] as const : [align] as const;
     if (scrollsFrameFirst && align === undefined && frameRetries === 0) {
       const shown = await beforeDeadline(target, scrollIntoFrameView(target));
       if (shown === ENDED || target.call.signal.aborted) return reason;
     }
-    if (typeof enabled !== 'object') {
-      const still = await beforeDeadline(target, op(target, 'stableBox'));
-      if (still === ENDED || target.call.signal.aborted) return reason;
-      if (still.box === null) return 'it has no box on screen (hidden, or empty)';
-      if (still.moving) return 'it is still moving';
-    }
-    const check = typeof enabled === 'object'
-      ? op(target, 'swipeBox', enabled.swipe === 'up' || enabled.swipe === 'down', ...alignment)
-      : op(target, 'probeActionable', enabled, scroll, ...alignment);
-    const probed = await beforeDeadline(target, check);
+    const check = unconfirmed;
+    unconfirmed = undefined;
+    const probed = await probeNode(target, enabled, scroll, align, check);
     if (probed === ENDED || target.call.signal.aborted) return reason;
+    if (typeof probed === 'string') return probed;
     if (!probed.ok && probed.final) throw notActionable(`the element cannot take the action: ${probed.reason}`);
     const viewed = typeof enabled === 'object' ? undefined : await beforeDeadline(target, aimFrameInPage(target, probed));
     if (viewed === ENDED || target.call.signal.aborted) return reason;
