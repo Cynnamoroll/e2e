@@ -1,7 +1,7 @@
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
-export default {
+export default defineConfig({
   targets: [
     {
       name: 'electron',
@@ -11,4 +11,4 @@ export default {
   credentials: {
     ada: { username: 'ada', password: process.env.ADA_PASSWORD ?? '' },
   },
-} satisfies E2EConfig;
+});

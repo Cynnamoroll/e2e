@@ -5,26 +5,22 @@ description: "Run agent.act and agent.assert through a decision model and a smal
 "twitter:image": "https://e2e.com/docs/images/og/decision-models.png?v=bc0d69c206"
 ---
 
-`@e2e-dev/decision` runs `agent.act` and `agent.assert` through a decision
-model instead of an LLM agent. For each action, the decision model picks an
-operation, then an element, from the goal, the recent actions, and the
-newest semantic tree. It never writes free text: a small text model writes
-field values. The runner still authorizes every action.
+`@e2e-dev/decision` runs `agent.act` and `agent.assert` with a decision model
+instead of a full LLM agent. On each step, the decision model picks an action
+and a target element from the screen tree, while a small text model chooses
+what text to type.
 
 Any AI SDK decision model that answers `choice` questions with probabilities
-works, such as TypeSafe Jev or OpenAI `gpt-6-luna` (including
-`evaluationModel()` instances). Passing a plain string or a standard
-language model fails config validation.
-
-The same package's `decisionFilter()` runs only the tests a pull request can
-affect. See [Test filters](/filters).
+works (such as TypeSafe Jev or OpenAI `gpt-6-luna`). The same package also
+provides `decisionFilter()` for running only affected tests on pull requests
+([Test filters](/filters)).
 
 <ExampleBanner slug="system-one" />
 
 ## Install and configure
 
-Install the package, a decision model provider, and a text model provider.
-Decision models need `ai` 7.0.134 or later.
+Install `@e2e-dev/decision` along with a decision model provider and a text
+model provider (requires `ai` 7.0.134 or later):
 
 <CodeGroup>
 ```bash npm
@@ -40,16 +36,16 @@ bun add -d @e2e-dev/decision @ai-sdk/typesafe-ai @openrouter/ai-sdk-provider
 ```
 </CodeGroup>
 
-Set the executor on the agents entry:
+Configure `decisionExecutor` in `e2e.config.ts`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { decisionExecutor } from '@e2e-dev/decision';
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
 import { openrouter } from '@openrouter/ai-sdk-provider';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
@@ -59,10 +55,10 @@ export default {
       }),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-Tests are plain `agent.act` and `agent.assert` calls:
+Tests stay plain `agent.act` and `agent.assert` calls:
 
 ```ts title="tests/todos.e2e.ts"
 import { test } from '@e2e-dev/web';
@@ -78,8 +74,7 @@ test('adds a todo', async ({ screen, agent }) => {
 
 <Accordion title="Use OpenAI gpt-6-luna">
 
-Use `@ai-sdk/openai` 4.0.90 or later, which accepts the
-[vision](#vision) screenshot. Set `OPENAI_API_KEY`.
+Use `@ai-sdk/openai` 4.0.90 or later with `OPENAI_API_KEY`:
 
 <CodeGroup>
 ```bash npm
@@ -107,89 +102,45 @@ const executor = decisionExecutor({
 
 </Accordion>
 
-## What the model can do
+## How it executes steps
 
-Each turn offers the operations the engine supports on the elements of the
-newest screen: `tap`, `type`, `typeSecret`, `submit`, `select`, `check`,
-`upload`, `hover`, `secondary_tap` (a right-click), `double_tap`,
-`long_press`, `drag`, `scroll_to`, `scroll_up`, `scroll_down`, and `back`.
-Hover, right-click, drag, and scroll-to also reach labeled nodes that are
-not controls, such as a card that opens a menu on hover, and a drag can drop
-onto any of them. `tap` also reaches text fields, to open a date picker or a
-suggestion list. `upload` also reaches buttons and links, for an upload
-button that opens a file chooser. While an on-screen
-keyboard shows on an engine that can dismiss it, such as the mobile engine,
-the executor also offers `dismiss_keyboard`, even when the keyboard is
-missing from the tree. If an agent or replayed dismissal may have moved
-the screen before failing, Decision withholds another dismissal in that
-step until the engine reports the keyboard closed and it appears again.
+- **Actions:** each turn picks from the operations the engine supports (`tap`,
+  `type`, `typeSecret`, `submit`, `select`, `check`, `upload`, `hover`,
+  `secondary_tap`, `double_tap`, `long_press`, `drag`, scrolling, `back`, and
+  `dismiss_keyboard` on mobile).
+- **Text and secrets:** `textModel` (or `agents.<name>.model`) supplies values
+  for `type`, `upload` paths, `waitFor`, and `extract` (including
+  [`unique()`](/reference/agent#unique) fresh inputs). Trailing periods at the
+  end of an instruction aren't typed; quote the value or pass it in `params`
+  when punctuation matters. Secrets only fill via `typeSecret` from a `Secret`
+  handle, and password fields never reach the text model unless a page script
+  hides them ([where redaction stops](/reference/security#where-redaction-stops)).
+- **Completion checks:** before ending a step as `done` or `failed`, the
+  executor double-checks the fresh screen once to confirm the outcome.
 
-Every operation that acts on an element asks for its target, even when only
-one element fits it.
-Every target question has a `none` option, so a provider with no fitting
-target answers `none` instead of refusing. `none` blocks the step.
+## Confidence gates
 
-## How text gets typed
-
-When the decision model picks `type`, the text model uses the goal, params,
-field label, and page text to choose what to enter. It can return a literal
-string or point to a [fresh input](/reference/agent#unique) so replay fills
-the field with the current value. If the goal supplies no value, the
-decision model picks again.
-
-The full stop that ends an instruction isn't typed, so
-`Add a todo named Buy coffee.` types `Buy coffee`. To type a value that
-ends with one, quote it, as in `Type "Done." into the note field`, put it
-after a colon and a space, as in `Type exactly: Done.`, or pass it in
-`params`. A full-width colon (`：`) needs no space.
-
-For `upload`, the text model lists the project-relative paths the goal or
-params name, and the runner authorizes each one. Model output never becomes
-a selector, a URL, or a key.
-
-Password fields never reach the text model, unless a page script hides one
-from e2e. Then the text model sees its value, and `type` can fill it
-([where redaction stops](/reference/security#where-redaction-stops)).
-Only `typeSecret` fills a configured secret, from its declared handle.
-
-The text model also answers `waitFor` and `extract`. Instead of
-`textModel`, you can set `model` on the agents entry. With neither, the
-executor never offers `type`, `upload`, `tap_at`, or `type_at`.
-
-## Finishing a step
-
-When the decision model says `done` or `failed`, the executor double-checks
-on a fresh screen whether the task is actually complete (without seeing
-model reasoning or secrets). Confirmed results finish the step; an
-unconfirmed claim goes back to the model once before failing or blocking the
-step.
-
-## Gates
-
-Both gates are off by default, so the executor follows the most probable
-choice. Set `minProbability` or `minConfidence` to block weaker actions,
-reject weaker completion checks, and fail weaker assertions as
+By default, the executor takes the most probable choice. Set `minProbability`
+or `minConfidence` to block uncertain actions and mark weak assertions as
 inconclusive:
 
 ```ts title="Executor setup"
 const executor = decisionExecutor({ model, minProbability: 0.9, minConfidence: 0.8 });
 ```
 
-Probability is the chosen option's share of the answer distribution.
-Confidence is the provider's own statistic, 0 when it reports none. OpenAI
-rounds both to two decimals. Measure accuracy on your own tests before you
-set a threshold.
+Measure accuracy on your suite before raising thresholds (`confidence` is
+provider-reported and defaults to `0` when omitted).
 
 ## Vision
 
-`vision: true` adds a screenshot to every observation. Assertions and
-completion checks see it, so the model can judge drawn content the tree
-doesn't show. The operation and target questions read the tree only.
+Set `vision: true` to include a screenshot in assertions, completion checks,
+and pixel actions (`tap_at` / `type_at` for controls missing from the tree).
 `agent.assert(..., { vision: true })` and `vision: 'only'` work too.
 
-The model must accept images and answer `score` questions. TypeSafe Jev
-does with `@ai-sdk/typesafe-ai` 3.0.19 or later and a TypeSafe API key in
-`TYPESAFE_AI_API_KEY`:
+Vision requires a decision model that accepts images and `score` questions
+(such as TypeSafe Jev with `@ai-sdk/typesafe-ai` 3.0.19+ and
+`TYPESAFE_AI_API_KEY`, or `openai.decisionModel('gpt-6-luna')`). Keep `vision`
+off on Vercel AI Gateway, which rejects screenshots for decision models.
 
 ```ts title="e2e.config.ts"
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
@@ -202,36 +153,11 @@ const executor = decisionExecutor({
 });
 ```
 
-`openai.decisionModel('gpt-6-luna')` takes images too. Vercel AI Gateway
-rejects the screenshot for every decision model, so keep `vision` off
-there.
-
-With a text model, vision also offers `tap_at` for a control the tree
-doesn't list. The text model names the control, such as "the 3 key on the
-keypad", and the decision model finds it on the screenshot, then on two
-zoomed crops. A point tap costs four decide calls and one text call, or one
-of each to repeat a tap on the same page.
-
-If the keyboard blocks a tap by id and dismissal or scrolling cannot
-uncover the control, Decision can target a clearly visible part of it.
-While the keyboard is visible, Decision locates each point on the current
-screenshot. It discards saved points because controls can move when the
-keyboard opens or closes. If a point action fails, Decision locates that
-target again before retrying, even if the screenshot changed.
-
-When the engine can type into whatever has focus, vision also offers
-`type_at` for a drawn field. The text model names the field and the value
-from the goal, the decision model finds the field on the screenshot, and
-the executor taps it and types the value at the caret, after any text
-already there. It costs two decide calls and one text call. A successful
-tap cannot confirm which drawn field has focus. If the layout can shift,
-prefer a listed field and `type` by id.
-
 ## Provider options
 
-The executor's `providerOptions` go with every decide call, completion
-checks included, and reach the decision model only. Use them for options
-such as zero data retention on Vercel AI Gateway:
+`decisionExecutor({ providerOptions })` applies only to decision calls (for
+example, zero data retention or conditional model fallbacks on Vercel AI
+Gateway), while `agents.<name>.providerOptions` applies to the text model:
 
 ```ts title="Executor setup"
 import { gateway } from 'ai';
@@ -239,45 +165,28 @@ import { gateway } from 'ai';
 const executor = decisionExecutor({
   model: gateway.decisionModel('typesafe-ai/jev'),
   textModel: gateway('openai/gpt-6-luna-fast'),
-  providerOptions: { gateway: { zeroDataRetention: true } },
-});
-```
-
-The text model takes the agents entry's `providerOptions`, so a setting
-for one model, such as a gateway fallback list, never reaches the other.
-
-AI Gateway can rerun an uncertain decision on another model. Add the
-conditional entry to `gateway.models`; it reaches every decide call, and a
-triggered fallback bills both models:
-
-```ts title="Executor setup"
-const executor = decisionExecutor({
-  model: gateway.decisionModel('typesafe-ai/jev'),
-  textModel: gateway('openai/gpt-6-luna-fast'),
   providerOptions: {
-    gateway: { models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }] },
+    gateway: {
+      zeroDataRetention: true,
+      models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }],
+    },
   },
 });
 ```
 
-A decision model fallback keeps the gates: the executor reads the fallback
-model's probabilities and confidence. A language model fallback, such as
-`openai/gpt-6-luna-fast`, answers with a choice and no distribution. The
-executor takes that choice with probability 1 and confidence 0, so a
-`minConfidence` gate blocks every escalated answer.
+Note that a language-model fallback returns confidence `0`, so a
+`minConfidence` gate will block escalated answers from a non-decision fallback.
 
 ## Limits
 
-- No `navigate` tool: click links in-app, and put URLs in test code
-  (`screen.navigate`).
-- No multi-select `listbox` or `scrollUntil`, and `type_at` never clears a
-  drawn field first (it suits empty fields).
-- The text model doesn't see screenshots, so it can't read instructions that
-  only exist as drawn pixels (like a canvas prompt).
-- Every decision call and text call counts toward `maxModelCalls`.
-- Three consecutive actions that fail or change nothing block the step.
-- Each question is capped at 255 options (TypeSafe's limit); on huge pages,
-  visible elements come first so the model can scroll to reach the rest.
+- No `navigate` tool: navigate with `screen.navigate()` in test code or click
+  in-app links.
+- No multi-select `listbox` or `scrollUntil`, and `type_at` appends without
+  clearing an existing drawn field.
+- The text model doesn't see screenshots, so it can't read canvas-only prompts.
+- Every decision and text call counts toward `maxModelCalls`, and three
+  consecutive actions that fail or change nothing block the step.
+- Questions are capped at 255 options (visible elements come first).
 
 ## Next
 

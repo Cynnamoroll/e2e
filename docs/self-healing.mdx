@@ -43,8 +43,8 @@ test('applies a discount code', async ({ agent, screen }) => {
 
 Replay never guesses. A recorded control that no longer matches is a
 hand-off, never a tap on the closest control. See
-[How a replay works](/cache#how-a-replay-works) for how controls are
-matched.
+[Review and edit recordings](/reference/config#review-and-edit-recordings) for
+how controls are matched.
 
 ## What the agent is told
 
@@ -62,7 +62,7 @@ The prompt tells the agent not to repeat those actions, such as a submit
 that already went through. Two stop reasons add a warning:
 
 - `end-mismatch`: the result already showed before an action, an unexpected
-  alert appeared, or a final [replay check](/cache#replay-checks) failed. Before replay starts, an automatic recording lets the agent act normally. With an edited recording or after a replayed action the agent only reads the screen to decide whether the step
+  alert appeared, or a final [replay check](/reference/config#replay-checks) failed. Before replay starts, an automatic recording lets the agent act normally. With an edited recording or after a replayed action the agent only reads the screen to decide whether the step
   took effect. It cannot submit a second payment during this handoff.
 - `action-uncertain`: an action failed, and it may have reached the app.
   The agent is told to check the current state before it tries anything
@@ -70,17 +70,17 @@ that already went through. Two stop reasons add a warning:
 
 The replayed actions and the wait count toward the step's
 [budgets](/reference/agent#budgets) and deadline. The
-[cache page](/cache#why-a-step-was-not-replayed) lists every stop reason.
+[cache page](/reference/config#why-a-step-was-not-replayed) lists every stop reason.
 When replay stops before its first action, the step is a miss, not a
 hand-off: the agent runs it from the beginning with no notice.
 
 ## How the recording repairs itself
 
 A healed step saves a fresh recording in `read-write` mode when its
-[replay checks](/cache#replay-checks) pass and the test passes. Otherwise
+[replay checks](/reference/config#replay-checks) pass and the test passes. Otherwise
 the stale entry is removed, for instance if the step failed or had no
 valid checks. A recording you
-[edited by hand](/cache#review-and-edit-recordings) is never overwritten or
+[edited by hand](/reference/config#review-and-edit-recordings) is never overwritten or
 removed.
 
 If the run was cancelled or the model couldn't be reached, the existing

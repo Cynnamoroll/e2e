@@ -393,10 +393,44 @@ disable replay. Every context uses the launch settings.
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | the file store |
 
-[Replay recorded steps](/core#replay-recorded-steps) says how a recording is
-keyed and when it is saved.
+Each recording is keyed by the context `name`, app, effective engine settings,
+agent name, instruction, params, and occurrence within the context. See
+[Replay recorded steps](/core#replay-recorded-steps) for when entries are saved
+and how to share them across preview hosts.
 
 </Fold>
+
+## Several launches on devices
+
+Without a `session` option, each direct `launch(mobile(...))` uses its own
+agent-device session (`e2e-h<host>-p<pid>-<run id>-t<target>-0`) and never
+takes over a device held by another launch or `e2e run` worker.
+
+- Boot one free device per launch, or pin each launch with `device`. Inside an
+  `e2e run` test, leave a device free with `--workers` locally; in CI
+  (`CI=true`), unpinned extra booted devices fail with `INVALID_CONFIG`, so set
+  `device` on every target and launch.
+- A launch holds its device once its app opens. For an app configured only with
+  `appPath`, call `context.app.install()` and `context.app.open()` before
+  starting the next launch, or set `device` on each launch.
+- Orphaned local sessions from killed processes close automatically on the next
+  run. If `dispose()` fails to close a session in a still-running process, it
+  throws an error naming the session; close it manually with
+  `agent-device close --session "SESSION"`:
+
+<CodeGroup>
+```bash npm
+npx agent-device close --session "SESSION"
+```
+
+```bash pnpm
+pnpm dlx agent-device close --session "SESSION"
+```
+
+```bash bun
+bunx agent-device close --session "SESSION"
+```
+</CodeGroup>
 
 ## Related
 

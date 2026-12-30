@@ -1739,16 +1739,19 @@ export default defineConfig({
 with the value you want tests to get, and stop the dependency after the
 `yield`. The code after `yield` runs when the services are no longer needed.
 `start` receives `{ signal, services, projectRoot, env, notice, fail }`.
-`signal` aborts when startup is cancelled, when another service fails while this
-one is still starting, when the service doesn't yield within `startupTimeout`,
-when cleanup after `yield` doesn't finish within `shutdownTimeout`, or when
-Ctrl+C is pressed a second time in `e2e run` or `e2e explore` during the tests
-or while services are stopping. Call `notice(message)` to emit a progress line,
-and call `fail(cause)` to report an unexpected crash after `yield`. In
-`e2e run`, `fail(cause)` fails unfinished dependent targets with
-`APP_UNREACHABLE` (or the cause's error code) and skips their queued tests. In
-`e2e mcp` and `e2e session`, it logs a warning and the next session starts the
-service again.
+`signal` aborts when startup is cancelled (including a cancelled `open_session`
+or `e2e session open` with no other session waiting), when another service
+fails while this one is still starting, when the service doesn't yield within
+`startupTimeout`, when cleanup after `yield` doesn't finish within
+`shutdownTimeout`, or when Ctrl+C is pressed a second time in `e2e run` or
+`e2e explore` during the tests or while services are stopping. Call
+`notice(message)` to emit a progress line (keep secrets out of it), and call
+`fail(cause)` to report an unexpected crash after `yield`. In `e2e run`,
+`fail(cause)` fails unfinished dependent targets with `APP_UNREACHABLE` (or the
+cause's non-test e2e error code) and skips their queued tests. In `e2e mcp` and
+`e2e session`, it logs a warning and the next session starts the service again.
+In `e2e run`, an uncaught exception or unhandled rejection in a service fails
+with `UNCAUGHT_ERROR`, stops every test and service, and exits 3.
 
 On a service, `startupTimeout` and `shutdownTimeout` are the time limits in
 milliseconds for starting (default 60000) and stopping (default 10000).
@@ -1778,6 +1781,8 @@ in their `needs`.
 - `e2e mcp` and `e2e session`: a service starts when the first session on a
   config file opens for a target that uses it, either directly or through
   another service's `needs`, and stops after every session using it has stopped.
+  Config edits apply after the last session using a service closes and a new
+  session opens.
 
 If a service fails to start, e2e cancels services still starting and stops
 services that already started. In `e2e mcp` and `e2e session`, services needed
@@ -1819,12 +1824,26 @@ visible to that target. It starts no additional services. See
 | `INVALID_CONFIG` | At config load, `services` isn't a plain object, an entry isn't a plain object with a `start` function, an entry has an unknown key, `autoStart` isn't a boolean, `needs` breaks the same rules as a target's `needs`, one service is registered under two names, services need each other in a cycle, or an engine's `app: { service }` names a service that isn't in `services`. |
 | `UNSUPPORTED_CAPABILITY` | A test calls `launch()` on a target that needs a service with `autoStart: false` that this run didn't start. |
 | `SERVICE_START_FAILED` | `start` throws, finishes without yielding, isn't an async generator, or doesn't yield within its `startupTimeout`. |
-| `INVALID_SERVICE_VALUE` | The yielded value isn't a plain object, contains a value that can't be copied, like a custom class instance, or contains a function inside a map or a set. See [What a service can yield](/services#what-a-service-can-yield). |
+| `INVALID_SERVICE_VALUE` | The yielded value isn't a plain object, contains a value that can't be copied, like a custom class instance, or contains a function inside a map or a set. See the yielded-value rules below. |
 | `SERVICE_STOP_FAILED` | The code after `yield` throws, yields a second time, or doesn't finish within the service's `shutdownTimeout`. |
 
 `defineService` returns the service unchanged. Yielding a value that can't be
 copied to tests is a type error. Define a service with `defineService` rather
 than inline in `services` so `services` in `start` is typed from `needs`.
+
+**What a service can yield.** Yield a plain object copied with
+[`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue):
+
+- Plain objects, arrays, `Map`, and `Set` can nest at any depth.
+- Strings, numbers, booleans, bigints, `null`, `undefined`, `Date`, `RegExp`,
+  built-in errors (like `TypeError`), `ArrayBuffer`, and typed arrays (like
+  `Buffer`) keep their type.
+- Functions work at any depth in plain objects and arrays, but not inside a
+  `Map` or `Set`. They run with `this` set to `undefined` (wrap methods that
+  use `this` in an arrow function), and their arguments and return values
+  cannot contain functions.
+- Custom class instances (including custom `Error` subclasses) pass structural
+  TypeScript checks but fail at startup with `INVALID_SERVICE_VALUE`.
 
 </Fold>
 
@@ -2115,7 +2134,7 @@ export default defineConfig({
 ### cache
 
 Replay cache mode or options. In `read-write` mode the replay cache records an
-`agent.act()` whose [replay checks](/cache#replay-checks) passed, once the
+`agent.act()` whose [replay checks](/reference/config#replay-checks) passed, once the
 test passes.
 
 ```ts
@@ -2408,3 +2427,220 @@ way TypeScript resolves it:
   contents as the default export.
 - Stack traces and failure locations point at the TypeScript source, through
   another loader's source map too (`NODE_OPTIONS=--import tsx`).
+
+## Replay cache
+
+This section covers the replay cache's stop reasons, report fields, limits, and
+`.replay.yaml` format. For everyday usage and CI setup, see [Caching](/cache).
+
+### Why a step was not replayed
+
+Each `act` step includes cache details in the
+[trace page](/debugging#traces) and on `result.cache`.
+
+| Run summary | `step.cache.mode` | Meaning |
+| --- | --- | --- |
+| `replayed` | `self-finalized` | Replayed completely with no model call. |
+| `handed off` | `agent-concluded` | Started replaying, then handed off to the agent. |
+| `missed` | `missed` | Called the model from the start, or failed under [`--strict-cache`](/cache#fail-on-a-stale-recording). |
+
+When a step misses or hands off, the trace shows the reason and which action
+stopped. A `truncated` recording never replays, so the default reporter also
+says so on the step's line until the step changes:
+
+```text
+   ✓ adds a note > agent.act "Add a note to the first row" 9.41s · 3 model calls · not replayed: truncated
+```
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `no-entry` | No recording matches this step and params. | The next verified pass will record it. |
+| `retry` | Retries skip replay and call the model (unless `--strict-cache` is on). | Nothing. |
+| `invalid-entry` | The recording is unreadable, incompatible, or cannot safely use the current inputs. | Check the step detail. For a `unique()` conflict, use distinct field values and plain params for targets. Clear unreadable recordings with `npx e2e cache clear`. |
+| `truncated` | Recording hit a size or action limit ([Limits and gaps](#limits-and-gaps)). | Split the step into smaller goals, or pass secrets as `Secret` handles. |
+| `wrong-context` | App started on a different route than recorded. | Open the same screen before the step. |
+| `target-not-found` | A recorded control didn't appear within 15 seconds (including a point tap/hover/drag whose control stayed hidden or out of view). | If the UI changed, the next passing run updates the cache. Give unnamed controls labels or put them in named containers. |
+| `target-ambiguous` | Multiple controls matched where the recording expected one (or the count of matching controls changed). | Give repeated controls distinct names or use unique test data. |
+| `gap` | An action can't be replayed safely ([Limits and gaps](#limits-and-gaps)). | Let the agent handle it, or pass stable values via `params`. |
+| `action-failed` | An action failed, or replay couldn't read the full screen before the next action. | Check the trace. In a normal run, the agent can finish the remaining actions. |
+| `action-uncertain` | A replayed action failed and may have taken effect; the agent checks the screen before acting. | Check the app. |
+| `viewport-changed` | A coordinate tap/hover/drag was recorded at a different viewport size. | Keep the viewport size consistent. |
+| `end-mismatch` | The result was already present, an unexpected alert appeared, or the final checks failed. When the result is visible before replay begins, an automatic recording lets the agent act normally. After a replayed action or with an edited recording, the agent can only inspect the outcome. | Check for leftover data, flaky banners, or a real regression. |
+
+In the JSON report, `step.cache.write` records what happened to the entry:
+
+| `step.cache.write` | Meaning |
+| --- | --- |
+| `saved` | Recorded for future runs. |
+| `kept` | Existing entry left as is, including any file [you edited](#review-and-edit-recordings). |
+| `unconfirmed` | Not saved because the test failed before a later check confirmed the step (including a failed [`expect.soft`](/reference/expect#soft-assertions)). |
+| `evicted` | Deleted because the replay failed, needed repair, or wasn't confirmed before a failure. Edited files and runs where the model couldn't be reached are never evicted; flow failures (`MODEL_OUTPUT_INVALID`, `CONTEXT_OVERFLOW`, `MODEL_REFUSED`, `STEP_TIMEOUT`, or an `afterEach` failure) still evict. |
+| `no-change` | Not saved because the step had no valid replay checks, they were all true before the step (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)), the engine couldn't confirm an action happened, or an unexpected alert appeared. |
+| `not-written` | Not saved because the cache store rejected it or failed to write it (for example, exceeding the size limit). |
+
+### Limits and gaps
+
+A recording is marked `truncated` if a step took more than 50 actions, typed a
+string longer than 4,096 characters (or a registered secret directly),
+interacted with a control that had no usable description, or acted inside a
+container whose identifying label exceeds 300 characters or includes a secret
+learned after reading the screen. If the engine cuts off the accessibility
+tree, e2e skips recording the step; narrow the view (for example, filter a
+large table) before recording again.
+
+The decision executor records a step only when one visible text proves the
+result (a status, alert, or log message, a heading, or short text on an element
+with a test ID).
+
+Some actions can't be replayed safely and are marked as a `gap`. Recording
+stops at the first gap, and replay hands the step to the agent there:
+
+- a mutating [project tool](/tools), a read-only project tool whose call can't
+  replay ([Cached runs](/tools#cached-runs)), or a tool a
+  [custom executor](/executors#replay-cache) brings itself,
+- typing a value the agent read off the screen (like a freshly generated
+  one-time code or token) or read from a screenshot.
+
+Values in the instruction, `params`, or composed by the agent (like a date
+worked out from "tomorrow") replay verbatim, so compute relative dates in the
+test and pass them in `params`. In a one-time-code field, or the focused field
+in a step that showed one, only a whole value of two or more characters spelled
+out in the instruction or `params` replays; codes typed across separate digit
+boxes or single characters via `press`/`pressKey` are a gap.
+
+Under `--strict-cache`, any `truncated` recording, `gap`, unsaved step, or
+read-only tool that threw or changed output fails with `REPLAY_MISSING`. Split
+the step, pass typed values in `params`, or drive that part with `screen`
+calls. Only the built-in file store distinguishes a changed cache key
+(`REPLAY_STALE`) from a missing entry (`REPLAY_MISSING`).
+
+### Replay checks
+
+Each entry is a YAML file under `.e2e/cache/`, named after its test file and
+title with a short hash, like
+`cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml`. Recordings hold `prompt`,
+`verify`, steps, target descriptions, typed text, a short summary, route
+checks, read-only tool calls (name, plaintext input, and a hash of the output,
+not the output itself), `metadata`, and a checksum. They never store system
+prompts, transcripts, screenshots, DOM trees, or registered secret values.
+
+```yaml title=".e2e/cache/cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml (excerpt)"
+prompt: Add one item to the cart
+
+verify:
+  - role: status
+    check: exact
+    expected: 1 item
+
+  - testId: cart-row
+    withinTestId: cart-panel
+    check: count
+    expected: "1"
+
+  - role: button
+    name: Checkout
+    withinTestId: cart-panel
+    check: visible
+```
+
+| Field | Meaning |
+| --- | --- |
+| `testId`, `role`, or `text` | How to find the element. Use exactly one. |
+| `name` | Accessible name, only together with `role`. Required for a `visible` role check. |
+| `withinTestId` | Test ID of a parent to search inside. |
+| `withinLabel` | Identifying text of that parent (requires `withinTestId`). Protects results in rows whose IDs get reused. |
+| `beforeLabel` | The same row before its button changed (requires `withinLabel`), used to detect an outcome that already happened. |
+| `check` | `visible`, `hidden`, `checked`, `unchecked`, `exact`, `contains`, `value`, or `count`. On a `testId` element with text or a value, `visible` can't be the only outcome check. Assertion recordings use only `exact`, `checked`, and `unchecked`. |
+| `expected` | Text for `exact`/`contains`, field value for `value`, or a quoted whole number for `count`. |
+
+- Use `exact` for result messages and pair `contains`, `hidden`, or a zero
+  `count` with a positive change so an empty screen or `"Not paid"` can't false-pass.
+- A check matching more than one element fails, except for `hidden` and
+  `count` (scope counts with `withinTestId`).
+
+### Review and edit recordings
+
+You can edit `verify` and `steps` in a `.replay.yaml` file by hand. Changing
+any recorded value (not whitespace, comments, or formatting) invalidates the
+bottom checksum and marks the file as edited. e2e still replays it, never
+overwrites or evicts it, and falls back to the model (or fails under
+`--strict-cache`) if it stops matching. Delete the file or run
+`e2e cache clear` to record it again. Leave `metadata` and the checksum intact.
+
+- **Route matching:** routes compare origin, path, and query parameters while
+  ignoring dynamic IDs, tokens, timestamps, and fragments. Pages on your app's
+  own origin compare by path only so preview URLs with a shared `appIdentity`
+  and `environment` match.
+- **Target matching:** e2e prefers a stable unique test ID and also checks
+  `actionLabel` (accessible name or visible text), placeholder, and row/dialog
+  scope (`withinTestId`, `within`). For system dialogs whose title changes
+  between OS versions, set `alertText` on the target to require exact dialog
+  text.
+- **Intermediate paths (`onPath`):** replay waits for recorded intermediate
+  paths before acting. If your app generates a new URL every run (like a fresh
+  order ID), split creation and the next action into separate `agent.act` steps.
+- **Timeouts:** replay waits up to 15 seconds per action. Final checks share
+  [`assertionTimeout`](#assertiontimeout) (5 seconds by default), capped by the
+  remaining step time. Outside strict mode, replay reserves half the remaining
+  step time (up to 20 seconds) for the agent to inspect a mismatch.
+
+### Share the cache across checkouts
+
+Point multiple checkouts or worktrees at one shared folder with `E2E_CACHE_DIR`
+or `--cache-dir`, and set the same `projectId` (or `package.json` `name`) in
+each checkout:
+
+<CodeGroup>
+```bash npm
+E2E_CACHE_DIR=~/.cache/my-app/e2e npx e2e run
+```
+
+```bash pnpm
+E2E_CACHE_DIR=~/.cache/my-app/e2e pnpm exec e2e run
+```
+
+```bash bun
+E2E_CACHE_DIR=~/.cache/my-app/e2e bunx e2e run
+```
+</CodeGroup>
+
+- Writes are atomic, so parallel runs can share the directory. A failing run in
+  any checkout evicts the shared entry, and different branches with the same
+  app identity overwrite each other.
+- While the override is set, a cache committed in `cache.dir` isn't read. Keep
+  one directory per project so `--strict-cache` doesn't mix entries across
+  repos.
+
+### Replace JSON recordings
+
+Earlier `e2e` versions wrote `.json` recordings, which no longer replay. To
+migrate:
+
+1. Run your suite once in `read-write` mode with a model.
+2. Commit the new `.replay.yaml` files.
+3. Delete the old `.json` files (don't run `e2e cache clear`, which deletes
+   both `.json` and `.replay.yaml` files).
+
+### Verify payments during replay
+
+Use [`onAction`](/reference/agent#agent-act) to check a test API during both
+uncached and cached runs. Give each attempt an isolated checkout:
+
+```ts
+let paid = false;
+await agent.act('Pay invoice INV-731 in full', {
+  onBeforeAction() {
+    if (paid) throw new Error('Payment already settled');
+  },
+  async onAction() {
+    const charges = await checkout.settledCharges();
+    if (charges === null) return;
+    expect(charges).toEqual([{ invoice: 'INV-731', cents: 2500, status: 'paid' }]);
+    paid = true;
+  },
+});
+expect(paid).toBe(true);
+```
+
+A hook failure stops the step, and the final check catches a step that never
+submitted a payment.

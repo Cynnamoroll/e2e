@@ -128,10 +128,10 @@ any origin in `app.credentialOrigins`. The password is a plain string, and
 `web()` keeps it out of reports, logs, and model input on its own:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -142,7 +142,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewports
@@ -157,18 +157,18 @@ Set a viewport on the target to run a suite at that size, or call
 1280 by 720. Add one target for each size:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Every test runs on every target, with a separate result per target name,

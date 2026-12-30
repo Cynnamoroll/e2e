@@ -72,12 +72,12 @@ JavaScript from Metro. Use a [`server()`](/reference/config#server) service to
 start Metro and pass launch arguments on iOS to jump straight into the app:
 
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const metro = server({ executable: 'npx', args: ['expo', 'start', '--port', '8081'], port: 8081, host: 'localhost', readyPath: '/status', autoStart: false });
 
-export default {
+export default defineConfig({
   services: { metro },
   targets: [
     {
@@ -96,7 +96,7 @@ export default {
       needs: { metro },
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 - Start each test with `app.open()`, and give the first assertion a longer
@@ -203,18 +203,18 @@ Add one target per platform to run the same suite on both iOS and Android. Scope
 platform-specific tests with `{ platforms: ['ios'] }` or `{ platforms: ['android'] }`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const app = { bundleId: 'com.example.app' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'iphone', engine: mobile({ app, platform: 'ios' }) },
     { name: 'pixel', engine: mobile({ app, platform: 'android' }) },
   ],
   workers: 1,
-} satisfies E2EConfig;
+});
 ```
 
 To run test files in parallel on one platform, pass a list of devices and raise

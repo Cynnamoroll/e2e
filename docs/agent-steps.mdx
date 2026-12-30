@@ -6,142 +6,81 @@ description: "Learn how an agent step runs in e2e, from what the AI model sees a
 ---
 
 An agent step is one `agent.act`, `agent.assert`, `agent.waitFor`, or
-`agent.extract` call. The model reads the screen, asks for actions, and ends
-the step with a verdict. Every step has a deadline and a model-call budget.
-
-## Who does what
-
-The executor chooses the actions and returns the verdict. The runner
-redacts the screen, authorizes and performs each action, enforces budgets,
-fills secrets, and writes the report. The built-in agent is the executor
-unless the agents entry sets a [custom one](/executors).
+`agent.extract` call. The model reads the redacted screen, requests actions
+that the runner authorizes and performs, and finishes with a verdict within the
+step's timeout and model-call budget.
 
 ## What the model sees
 
-For `act`, the first prompt holds the instruction, the params, the completed
-steps, and a redacted text snapshot of the screen: roles, names, text, and
-states. It holds no raw HTML, cookies, headers, or environment values.
-A password field's value is left out, unless a page script hides the field from e2e
-([where redaction stops](/reference/security#where-redaction-stops)).
-A configured secret value on screen becomes `<secret:name>`.
-
-After an action, the model gets the changes to the screen, or a new full
-snapshot when most of it changed. Node ids stay the same while their
-elements exist. A failed action also returns the current screen, so the
-model can choose its next action.
-
-Default judgments from `assert`, `waitFor`, and `extract` see the instruction,
-the current screen and its location, and the agent's `context`, never completed steps or the
-acting agent's summaries. They can use a separate [judge model](/models#a-judge-of-its-own).
-Built-in exploring assertions use `agents.<name>.model`, even when `judge` is set.
-
-`vision: true` adds a screenshot, and `vision: 'only'` judges the
-screenshot alone. See the [agent reference](/reference/agent#vision) for
-the modes. Screenshots show the screen as it is, passwords included when the
-app shows them ([after a secret fill](/reference/security#screenshots-after-a-secret-fill)).
+- **`agent.act`** sees the instruction, params, completed steps, and a redacted
+  text snapshot of the screen (roles, names, text, states; no raw HTML,
+  cookies, headers, or env vars). After each action, it receives what changed.
+- **`agent.assert`, `agent.waitFor`, and `agent.extract`** see only the
+  instruction, the current screen and location, and the agent's `context` (not
+  earlier steps). They can use a separate [judge model](/models#a-judge-of-its-own);
+  exploring assertions (`explore: true`) use the main model so they can scroll.
+- **Secrets and vision:** configured secret values appear as `<secret:name>`
+  and password field values are omitted (unless a page script hides the field;
+  see [where redaction stops](/reference/security#where-redaction-stops)). Passing
+  `vision: true` or `vision: 'only'` sends screenshots, which show the screen
+  as drawn ([after a secret fill](/reference/security#screenshots-after-a-secret-fill)).
 
 ## What the model may do
 
-The agent gets whatever action tools the target engine supports (`tap`,
-`type`, `press`, `select`, `scroll`, `navigate`, focused keyboard input, and
-coordinate-based pixel actions when the accessibility tree isn't enough).
-See the [tool reference](/reference/agent#pixel-tools-screenshot-and-the-point-verbs).
+The agent gets the action tools your engine supports (`tap`, `type`, `press`,
+`select`, `scroll`, `navigate`, keyboard input, and pixel actions when the tree
+isn't enough; see [tools](/reference/agent#pixel-tools-screenshot-and-the-point-verbs)),
+plus any [project tools](/tools) you add. Targeted actions time out after 15
+seconds.
 
-For a `Secret` param, the model calls `type_secret` using only the secret's
-name and purpose. e2e validates the field and types the real value itself
-so it never enters prompts, transcripts, reports, or AI traces.
-
-Targeted actions time out after 15 seconds. You can also expose custom
-operations with [project tools](/tools).
-
-To avoid duplicate submissions, the built-in agent only clicks Save/Submit
-buttons once unless the screen clearly shows the submission didn't go
-through (like a validation error) or the tap only dismissed the keyboard.
-A silent save with no visible confirmation can end the step as `failed`, so
-tell the agent how to confirm it, for example `"save the product, then
-confirm it appears in the product list"`.
-
-A built-in loop guard catches repeated failures, cycles, or long stalls on
-an unchanged screen, prompting the agent to wrap up with a verdict before it
-burns its budget or hits the deadline.
-
-<Accordion title="Loop-guard thresholds and same-turn verdicts">
-- **Failed actions:** the loop warns after 3 consecutive failed actions and
-  asks for a verdict after 5.
-- **Repeated actions:** the same call warns after 3 times in a row with no
-  new result and asks for a verdict after 5. While each call gets a new
-  result, like a counter going up, the agent gets one notice at 5 and a
-  verdict is asked for after 12. A clock or countdown that changes on its own
-  is not a new result.
-- **Repeated observations:** `observe` or `screenshot` calls warn after 6
-  looks without a change to the listing, location, or tabs (verdict at 10),
-  or 12 total consecutive looks even when the screen changes (verdict at 20).
-- **Same-turn verdicts:** when a step only asks for actions, the agent can
-  send its verdict in the same turn as its last action to save a model call.
-  The runner refuses that verdict if an earlier action failed or the last
-  action changed nothing. When recording, the agent is asked to read the
-  result before it returns a verdict. A verdict sent with the action can
-  pass the step but cannot supply [replay checks](/cache).
-</Accordion>
-
-## Assertion exploration
-
-With `explore: true`, `agent.assert` can scroll and combine evidence from several
-viewports using read-only tools. The viewport remains where exploration ends.
-Use it for content elsewhere on the current screen, and `waitFor` for changes over time. See
-[assertion exploration](/reference/agent#agent-assert) for tools, budgets, and verdicts.
+- **Secrets:** for a `Secret` param, the model calls `type_secret` by name only
+  and the runner validates the field and types the real value itself.
+- **Submit buttons:** to avoid duplicate submissions, the built-in agent taps
+  Save/Submit once unless the screen clearly shows it didn't go through. For a
+  silent save with no banner, tell the agent how to verify it (e.g., `"save the
+  product, then confirm it appears in the list"`).
+- **Loop guard:** if the agent stalls or repeats failing actions, e2e prompts
+  it to finish with a verdict before burning its budget.
 
 ## How a step ends
 
-A step ends with one of three verdicts:
+Every step ends with one of three verdicts:
 
-- `passed`: the screen shows that the step succeeded.
-- `failed`: the required condition is false or can't be shown. Too little
-  evidence is `ASSERTION_INCONCLUSIVE`.
-- `blocked`: a prerequisite, the environment, or a limit stopped the step
-  before a product verdict. The error code sets the exit code.
-
-Only `failed` and `blocked` carry an error code.
+- `passed`: the screen proves the step succeeded.
+- `failed`: the condition is false or lacks evidence (`ASSERTION_INCONCLUSIVE`).
+- `blocked`: an environment issue, missing prerequisite, or budget limit
+  stopped the step.
 
 | Blocked by | Codes | Exit |
 | --- | --- | ---: |
-| A credential the app rejected, or one that is not configured | `AUTH_CREDENTIAL_INVALID`, `AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
-| An environment that is down | `ENVIRONMENT_UNAVAILABLE` | 3 |
-| Seed data or a prerequisite outside the product that is not there | `SEED_DATA_MISSING`, `TEST_SETUP_FAILED` | 2 |
-| A budget or the clock | `STEP_BUDGET_EXHAUSTED`, `STEP_TIMEOUT` | 1 |
-| An interaction the toolset cannot perform | `AUTOMATION_UNSUPPORTED` | 1 |
+| Invalid or missing credential | `AUTH_CREDENTIAL_INVALID`, `AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
+| Environment down | `ENVIRONMENT_UNAVAILABLE` | 3 |
+| Missing seed data or setup | `SEED_DATA_MISSING`, `TEST_SETUP_FAILED` | 2 |
+| Budget or timeout | `STEP_BUDGET_EXHAUSTED`, `STEP_TIMEOUT` | 1 |
+| Unsupported interaction | `AUTOMATION_UNSUPPORTED` | 1 |
 
-The [errors reference](/reference/errors#agenterror) lists every code a
-verdict can carry.
+See [AgentError](/reference/errors#agenterror) for every verdict error code.
 
 ## What a step costs
 
-Each call has a model-call budget and a default timeout. See
-[budgets](/reference/agent#budgets).
+Each call has a timeout and model-call budget ([budgets](/reference/agent#budgets)):
 
-- `assert` without exploration and `extract` make one judgment, plus one repair call if the
-  answer is malformed. When the data is not on screen, `extract` fails with
-  `ASSERTION_INCONCLUSIVE` and returns no placeholder.
-- `waitFor` makes no model call while the screen and its location stay the same.
-- A screenshot adds input tokens to every call that carries it. `act` asks
-  for one only when the text snapshot is not enough.
-- The [replay cache](/cache) reruns passing `act` steps with no model calls.
-- Under a [custom executor](/executors#what-the-executor-handles), `assert`
-  uses the `act` budgets.
-
-Use `expect` for exact checks, and give each `act` the
-steps toward one [goal](/core-concepts#goals). When the provider caches prompts,
-`--debug` shows the cached share of input tokens per step.
+- `assert` (without `explore: true`) and `extract` make one model call, plus
+  one repair call if the output is malformed. Cached `assert` checks can reuse
+  their recording on an unchanged screen with zero model calls.
+- `waitFor` skips model calls while the screen hasn't changed.
+- Screenshots add input tokens; `act` only asks for one when the text tree
+  isn't enough.
+- The [replay cache](/cache) replays passing `agent.act` steps with zero model
+  calls. Use `expect()` for exact checks.
 
 ## Split a long flow into goals
 
-Start with one `agent.act` call for the behavior under test. Split it at a
-meaningful transition when the next step needs a known state (such as the
-payment page of a long checkout), when a long flow risks the `maxSteps` or
-`maxModelCalls` budgets, or when a failure in the middle needs its own step
-boundary. Say why the split is needed, and wait for the intermediate screen
-state before you continue. Each call has its own
-[budgets](/reference/agent#budgets) and can replay from its own recording.
+Start with one `agent.act` call per behavior. Split at a clear transition when
+the next step needs a known screen state, when a long flow nears `maxSteps` or
+`maxModelCalls`, or when you want a cleaner failure boundary. Wait for the
+intermediate state between calls so each goal can replay from its own
+recording:
 
 ```ts title="Complete one checkout across two screens"
 import { expect, test } from 'e2e';
@@ -160,15 +99,11 @@ test('places an order with a saved card', async ({ agent, screen }) => {
 });
 ```
 
-- **Wait after setup, assert at the end.** When setup uses `agent.act`, end
-  setup with a wait for the starting state, and check the final outcome in
-  the assert block. If the test fails later, that wait also lets the
-  [replay cache](/cache#when-a-recording-is-written) keep the setup goals.
-- **Match the UI's wording.** Use the field and button names shown on
-  screen, and say the order when it matters, such as filling shipping info,
-  picking a delivery option, then placing the order.
-- **When a goal fails, tighten the instruction.** Terms that every goal
-  shares go into the agent's [`context`](/agents) instead.
+- **Wait after setup, assert at the end:** waiting for the starting state lets
+  the [replay cache](/cache#when-a-recording-is-written) keep setup goals even
+  if a later assertion fails.
+- **Use on-screen labels:** match the exact field and button text your users
+  see, and move shared app vocabulary into [`agents.<name>.context`](/agents).
 
 ## Next
 

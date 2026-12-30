@@ -8,10 +8,9 @@ keywords: [login, sign in, password, secrets, session]
 
 import { Video } from './snippets/video.jsx';
 
-A setup test signs in once and saves a named session. Other tests restore
-that session so they start already signed in. Passwords and other secrets
-are opaque handles: e2e types the real value for you and shows
-`<secret:name>` everywhere else (with
+Sign in once in a setup test and save a named session so other tests start
+already signed in. Passwords and secrets are opaque handles: e2e types the real
+value for you and replaces it with `<secret:name>` everywhere else (with
 [a few limits](/reference/security#where-redaction-stops)).
 
 <Video>
@@ -24,9 +23,9 @@ are opaque handles: e2e types the real value for you and shows
 
 ## Reuse authenticated sessions
 
-Save the session in a `test.setup` body. Restore it with the `session`
-option. The runner runs the setup a test needs, even when you select only
-the test:
+Save the session in a top-level `test.setup`, then restore it with `{ session }`.
+The runner automatically runs the setup a test needs, even when you run a
+single test file:
 
 <Tabs>
   <Tab title="tests/auth.setup.e2e.ts">
@@ -77,48 +76,31 @@ signed-in element before you save.
 
 ## Session rules
 
-| Rule | What happens if broken |
-| --- | --- |
-| Define setup tests at the top level, never inside `describe` | Collection error |
-| Only one setup can declare a given session name | Collection error |
-| The setup body must save every name it declares | Session contract failure |
-| Don't save undeclared session names | Session contract failure |
-| The target engine must support saving/restoring state | The setup fails with `UNSUPPORTED_CAPABILITY` when it saves (per-attempt cloud browsers and hosted mobile `DeviceProvider`s without `storage` can't save sessions) |
-
-If a setup fails, any tests that depend on its session are skipped while
-independent tests keep running.
-
-In browsers, a session captures cookies, localStorage, and IndexedDB (not
-server or database state). On local mobile simulators and emulators, a session
-captures the app's persisted data: on iOS, the app container, App Groups,
-preferences, and simulator-wide keychain (use dedicated test simulators); on
-Android, `/data/data/<package>` for debuggable builds or on rooted emulators
-(Android Keystore keys stay device-bound, so Keystore-encrypted apps need
-`workers: 1`). Mobile targets using sessions need
-a reverse-DNS `app.bundleId` already installed on each worker device, and state
-saved or restored in an attempt is cleared when that attempt ends.
-
-Restoring a session doesn't open a page or launch the app. Start each test
-with `screen.navigate()` on web or `app.open()` on mobile. On local Android
-devices, `session.save()` stops the app for a consistent snapshot. Save at
-the end of `test.setup` or call `app.open()` again before further assertions.
-
-Sessions last one run, are encrypted on disk with a key
-held only in memory, and are deleted at cleanup. See
-[Sessions](/reference/security#sessions).
+- Define `test.setup` at the top level (never inside `describe`), with unique
+  session names, and save every name you declare. If a setup fails, tests that
+  need its session are skipped.
+- Restoring a session doesn't open the app: start each test with
+  `screen.navigate()` on web or `app.open()` on mobile.
+- On web, sessions capture cookies, `localStorage`, and `IndexedDB`. On local
+  simulators and emulators, they capture persisted app data (use dedicated iOS
+  simulators since the snapshot includes the simulator keychain; see
+  [mobile session storage](/reference/mobile#session-storage)).
+- Sessions last one run, are encrypted on disk with an in-memory key, and are
+  deleted at cleanup ([Sessions](/reference/security#sessions)). Engines
+  without storage support throw `UNSUPPORTED_CAPABILITY`.
 
 <ExampleBanner slug="clerk" />
 
 ## Credentials
 
-Declare test accounts in your config and read passwords from the
+Declare test accounts in `e2e.config.ts` and read passwords from the
 environment:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -126,26 +108,23 @@ export default {
       password: process.env.ADMIN_PASSWORD ?? '',
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-e2e validates passwords when loading the config: if `ADMIN_PASSWORD` is
-missing or shorter than 6 characters, every command fails with a config
-error unless you pass an [env override](#override-a-value-per-run).
+Missing passwords or passwords shorter than 6 characters fail config load
+unless overridden via [env vars](#override-a-value-per-run).
 
-<Accordion title="Keep the value out of the environment">
+<Accordion title="Fetch passwords lazily from a vault">
 
-Any process the runner starts can read a string from `process.env`.
-`password` also accepts a function, `username` doesn't. The runner calls the
-function only for an authorized fill, in the runner process, so the value
-can come from a vault or be a fresh one-time code:
+To keep a secret out of `process.env`, pass a function to `password` (or a
+`secrets` entry). e2e calls it only when filling an authorized field:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { vault } from './support/vault.ts';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -153,20 +132,19 @@ export default {
       password: () => vault.read('e2e/admin-password'),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-The value is redacted only from its first fill on. If the app can show the
-value before a test types it, use a string. The same applies to a `secrets`
-entry.
+Lazy values are redacted starting from their first fill; use a string if the
+app might display the value before a test types it.
 
 </Accordion>
 
 ## The password is a handle
 
-`credentials.user(name)` returns the username as a plain string and the
-password as a `Secret` named `<name>.password`. A `Secret` has no `.value`.
-Pass it to a `fill` or to the `params` of an agent step:
+`credentials.user(name)` returns `username` as a plain string and `password` as
+a `Secret` handle (it has no `.value`). Pass it to `fill()` or `agent.act`
+`params`:
 
 ```ts
 await agent.act('Sign in', {
@@ -174,40 +152,34 @@ await agent.act('Sign in', {
 });
 ```
 
-The model sees only the secret's name and purpose. When the model fills a
-password, the runner requires a password field and types the value. See the
-[secret fill rules](/reference/security#secret-fills). The agent can't read
-a secure field, so assert that sign-in succeeded instead.
-
-Screenshots aren't masked. A value the app shows, such as behind a
-show-password toggle, reaches the model. See
-[screenshots after a secret fill](/reference/security#screenshots-after-a-secret-fill).
+The model sees only the secret's name and purpose, and the runner requires a
+password field before typing it ([secret fill rules](/reference/security#secret-fills)).
 
 <Warning>
-Redaction matches strings. A transformed value, such as the last four
-characters of a key, can still appear. Keep secret entry in setup tests, and
-assert the result of the submit. See
+Screenshots aren't masked, and redaction matches exact strings. Values shown
+on screen (such as behind a show-password toggle) or transformed (like the last
+four digits) can reach the model. Keep secret entry in setup tests and assert
+the signed-in outcome. See
 [where redaction stops](/reference/security#where-redaction-stops).
 </Warning>
 
 ## Secrets that are not passwords
 
-Use `secrets` for API keys, webhook tokens, and other values a test types:
+Use `secrets` for API keys, webhook tokens, and other sensitive values a test
+types into any editable input:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   secrets: {
     'stripe-key': process.env.STRIPE_TEST_KEY ?? '',
     'webhook-token': process.env.WEBHOOK_TOKEN ?? '',
   },
-} satisfies E2EConfig;
+});
 ```
-
-`secrets.get()` returns a handle. Use it like a password:
 
 ```ts
 import { secrets } from 'e2e';
@@ -218,28 +190,20 @@ await agent.act('Connect Stripe with the given key', {
 });
 ```
 
-`secrets` entries can fill any editable input, and asking for an
-unconfigured secret fails the step. A plain input shows the value, so
-screenshots (including model screenshots) show it too. `credentials.admin` and
-`secrets.admin` live in separate namespaces.
-
-The app's [`basicAuth`](/web#protected-previews) password is a plain string,
-not a `secrets` entry. `web()` redacts it on its own. See
-[Secrets in `app.basicAuth`](/reference/security#secrets-in-app-basicauth).
+`credentials` and `secrets` use separate namespaces. For HTTP basic auth, pass
+a plain string for [`app.basicAuth.password`](/web#protected-previews) instead
+(`web()` redacts it automatically).
 
 ## Override a value per run
 
-Override any configured credential or secret for a single run with an
-environment variable:
+Override any credential or secret for one run with an environment variable
+(entry names uppercase, non-alphanumeric characters become `_`):
 
 | Entry | Variable |
 | --- | --- |
 | `credentials.admin.username` | `E2E_USER_ADMIN_USERNAME` |
 | `credentials.admin.password` | `E2E_USER_ADMIN_PASSWORD` |
 | `secrets['stripe-key']` | `E2E_SECRET_STRIPE_KEY` |
-
-Entry names are uppercased with non-alphanumeric characters turned into `_`
-(two names that collide on the same env var fail config validation).
 
 <CodeGroup>
 ```bash npm
@@ -257,8 +221,7 @@ E2E_USER_ADMIN_PASSWORD=... E2E_SECRET_STRIPE_KEY=sk_test_... bunx e2e run
 
 ## Several signed-in users
 
-Save one session per user. Then run the same tests with each session and
-[agent](/agents):
+Save one session per user, then pair each session with an [agent](/agents):
 
 <Tabs>
   <Tab title="tests/personas.setup.e2e.ts">
@@ -303,15 +266,14 @@ for (const persona of ['buyer', 'admin'] as const) {
   </Tab>
 </Tabs>
 
-Each name refers to an `agents` entry, a `credentials` entry, and a saved
-session. When the personas don't need separate sessions,
+When personas don't need separate logins,
 [run one flow as several agents](/agents#one-flow-several-personas) instead.
 
 ## Two users in one test
 
-Use the `launch` fixture to add a second user with a separate
-`screen` and `agent`. List the second user's saved session in `sessions`
-so its setup test runs first. Pass that session to `launch`.
+Use the `launch` fixture for a second user with its own `screen` and `agent`.
+Declare its session in `sessions` so setup runs first, then pass that session
+to `launch`:
 
 ```ts title="tests/review.e2e.ts"
 import { test } from '@e2e-dev/web';
@@ -329,14 +291,9 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 });
 ```
 
-- Browser contexts start signed out unless you pass `session` or `storage`.
-- On mobile, the new context takes another free device from the local pool.
-  Pass `session` to [restore app data](/reference/mobile#session-storage) on that
-  device. Without `session` or `storage`, it keeps the device's existing app data.
-
-The report lists the reviewer's steps and video under `reviewer`. The
-test closes both contexts automatically. See the [`launch` reference](/reference/context#launch)
-for name rules, supported engines and how to launch on another target.
+Both contexts close automatically at the end of the test, and the report lists
+the second user's steps under `reviewer`. On mobile, `launch` claims another
+free device from the local pool. See the [`launch` reference](/reference/context#launch).
 
 ## Next
 

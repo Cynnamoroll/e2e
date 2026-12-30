@@ -4,8 +4,8 @@ description: "Test an Electron app end to end with @e2e-dev/electron."
 keywords: [desktop app, Chromium]
 ---
 
-`@e2e-dev/electron` launches your Electron app and drives its windows. Tests
-use the same `agent`, `screen`, and `expect` APIs as on every other platform.
+`@e2e-dev/electron` launches your Electron app and drives its windows with the
+same `agent`, `screen`, and `expect` APIs as every other platform.
 
 <Warning>
   **Electron support is experimental.** Its API and behavior can change in any
@@ -34,25 +34,20 @@ bun add --dev e2e @e2e-dev/electron electron
 ```
 </CodeGroup>
 
-In a project with no e2e config yet, `npx e2e init --yes --engine electron`
-writes the config and an example test for you.
-`npx e2e init my-app --example with-electron` starts a new project from the
-[Electron example](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron)
-instead.
-
-The engine launches the `electron` package installed in your project. Run
-`npx e2e doctor` to check your setup.
+In a new project, `npx e2e init --yes --engine electron` writes the config and
+an example test, or `npx e2e init my-app --example with-electron` clones the
+[Electron example](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron).
+Run `npx e2e doctor` to verify your setup.
 
 ## Point at your app
 
-Set `app.appPath` to your app's directory or main script. Every launch gets
-the switches in `app.launchArguments`.
+Set `app.appPath` to your app's directory or main script:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
-export default {
+export default defineConfig({
   targets: [
     {
       name: 'electron',
@@ -62,23 +57,20 @@ export default {
   credentials: {
     ada: { username: 'ada', password: process.env.ADA_PASSWORD ?? '' },
   },
-} satisfies E2EConfig;
+});
 ```
 
-The `credentials` block is the test user for the sign-in test below. See
-[Credentials](/authentication#credentials).
-
-The app doesn't inherit the runner's environment, so model keys and CI tokens
-stay out of it. Pass anything your app needs with `electron({ env })`. The
-reference lists every [option](/reference/electron#options), the
-[variables the app starts with](/reference/electron#environment), and the
-[switches the engine adds](/reference/electron#launch-arguments).
+`credentials` defines the test user for the sign-in test below (see
+[Credentials](/authentication#credentials)). The app doesn't inherit the
+runner's environment, so model keys and CI tokens stay out of it; pass
+variables your app needs via `electron({ env })`. See the
+[Electron engine reference](/reference/electron#options) for all options,
+default env vars, and engine switches.
 
 ## Write a test
 
-Import `test` from `@e2e-dev/electron`. `app.open()` launches the app and
-waits for a window to load. Every test starts with an empty user-data
-directory and quits the app when it ends. Call
+Import `test` from `@e2e-dev/electron`. `app.open()` launches the app with an
+empty user-data directory and quits it when the test ends. Call
 `app.open({ restart: true })` to relaunch on the same data.
 
 ```ts title="tests/sign-in.e2e.ts"
@@ -101,23 +93,11 @@ test('signs in and opens settings', async ({ app, screen, context }) => {
 });
 ```
 
-## Control the app
-
-`app` on an Electron target controls the app itself: its launch, main
-process, and menu bar. `context` holds its windows, dialogs, and downloads.
-The sections below show each one. The
-[Electron engine reference](/reference/electron#app) lists every member with
-its parameters, defaults, and errors.
-
 ## Launch with per-test arguments
 
-`app.open(options)` adds arguments and environment variables for one launch.
-`cwd` sets the process's working directory for that launch. The next launch
-uses the target's defaults unless you pass the options again. If the app
-is running, include `restart: true`.
-
-`app.userDataDir` exists before the app is launched, so a test can put
-data in it first:
+Pass `launchArguments`, `env`, or `cwd` to `app.open()` for one launch (add
+`restart: true` if the app is already running). `app.userDataDir` exists before
+launch so a test can seed files first:
 
 ```ts
 import { writeFileSync } from 'node:fs';
@@ -133,233 +113,45 @@ test('opens on saved settings', async ({ app, screen }) => {
 });
 ```
 
-To launch this way in every test, call `app.open(options)` from a
+To apply per-test options everywhere, call `app.open(options)` from a
 [fixture](/fixtures).
 
-## Work with several windows
+<a id="run-code-in-the-main-process" />
+<a id="run-code-in-a-window" />
+<a id="use-the-menu-bar" />
 
-Each window is a screen of the test's [`context`](/reference/context).
-`screen` is the first window for the whole test.
-`context.waitForScreen()` runs the step that opens another window and
-returns it as a screen of its own:
+## Everyday Electron APIs
 
-```ts
-const settings = await context.waitForScreen(() =>
-  screen.getByRole('button', 'Open settings').tap(),
-);
-await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
-await settings.close();
-await expect(screen.getByRole('button', 'Open settings')).toBeVisible();
-```
+- **Multiple windows:** `screen` stays on the first window. Use
+  `context.waitForScreen()` to capture a new window (or wait by `{ title }` /
+  `{ url }`), and call `win.activate()` to point the agent at it.
+- **Main process (`app.evaluate`):** run main-process code like stubbing a
+  native dialog (`dialog.showOpenDialog`). Functions serialize as text, so pass
+  plain JSON args and return plain JSON (secrets are refused).
+- **Window helpers:** `screen.evaluate()`, `screen.reload()`,
+  `expect(screen).toHaveTitle()`, `screen.keyboard`, `screen.mouse`,
+  `setInputFiles()`, `context.onDialog()`, and `context.waitForDownload()` work
+  the same way as on the web. `screen.waitForURL()` and
+  `expect(screen).toHaveURL()` require an absolute URL or a `RegExp`, since an
+  Electron app has no base URL.
+- **Menu bar (macOS):** `app.menu.click(['File', 'Save'])` and
+  `screen.keyboard.press('ControlOrMeta+S', { native: true })` drive macOS
+  menus (requires Accessibility permission for your terminal). On Windows and
+  Linux, trigger menu items through `app.evaluate()` with
+  `Menu.getApplicationMenu()?.getMenuItemById('save')?.click()`.
+- **Video:** `--video on` (or `video` in config) records `.webm` video using
+  ffmpeg (auto-downloaded, or set `E2E_FFMPEG_PATH`).
 
-A screen has everything `screen` has, and `title()`, `url()`, `locator()`,
-`evaluate()`, `reload()`, `isClosed()`, `isActive()`, `activate()`, and
-`close()`. It's driven in the background, whichever window is active. For a
-window the app opens by itself, wait for it by title or URL:
-
-```ts
-const updates = await context.waitForScreen({ title: 'Updates' });
-```
-
-The agent starts in the first window. Call `updates.activate()` to point
-it at the Updates window. You can use `expect(updates).toHaveTitle('Updates')`
-without activating it. See [Windows and the active window](/reference/electron#windows-and-the-active-window).
-
-## Run code in the main process
-
-Use `app.evaluate()` for main-process APIs that aren't reachable from a
-window, such as stubbing a native dialog:
-
-```ts
-await app.evaluate(({ dialog }, filePath) => {
-  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
-}, '/tmp/report.csv');
-```
-
-`fn` is sent as text, so it can't close over variables from the test: pass
-values as `arg` (plain JSON only; secrets are refused) and return plain data.
-`require` isn't in scope inside `fn`; use the `electron` argument or
-`process.getBuiltinModule('node:fs')`.
-
-## Run code in a window
-
-A screen's `evaluate()` runs a function in its window's page, where the
-app's own globals are. It follows the same rules as `app.evaluate()`:
-`fn` is sent as text, and `arg` and the result are plain JSON.
-
-```ts
-const theme = await screen.evaluate((key) => localStorage.getItem(key), 'theme');
-await screen.reload();
-```
-
-## Wait and assert on the window
-
-`expect(screen)` asserts on that screen's window and retries until the
-assertion timeout, as [`expect(screen)`](/reference/expect#browser-matchers)
-does on the web:
-
-```ts
-await expect(screen).toHaveURL(/\/settings$/);
-await expect(screen).toHaveTitle('Settings');
-await expect(screen.getByRole('row', 'Draft')).toHaveClass(/selected/);
-await expect(screen).not.toHaveTitle('Sign in');
-```
-
-- `toHaveURL` and `waitForURL` take an absolute URL or a `RegExp`. An Electron
-  app has no base URL, so a string with no scheme, such as `'settings.html'`
-  or `'**/settings'`, is `INVALID_ARGUMENT`. A string is never a glob: use a
-  `RegExp` for a pattern.
-- `expect(locator).toHaveClass(expected)` matches a string against the whole
-  normalized class list, or tests a `RegExp` against it. An element with no
-  `class` attribute matches no string, `''` included.
-- Every matcher takes `{ timeout }`, and `toHaveURL` also `{ ignoreCase }`.
-
-`screen.waitForURL()` runs the same wait as a step of its own:
-
-```ts
-await screen.waitForURL(/\/workspace\/[^/]+\/debug$/);
-```
-
-For any other condition of the page, such as a computed style, poll
-[`screen.evaluate()`](#run-code-in-a-window) with
-[`expect.poll`](/reference/expect#polling-a-value).
-
-## Keyboard and mouse
-
-`screen.keyboard` and `screen.mouse` send input to that screen's window,
-even when another window is active. Prefer
-`locator.press()` and `locator.fill()` when there is an element to name.
-
-```ts
-await screen.keyboard.press('Escape');
-await screen.keyboard.press('ControlOrMeta+P');
-await screen.keyboard.type('hello', { delay: 20 });
-await screen.mouse.move(0, 0);
-```
-
-- `keyboard` has `press`, `down`, `up`, `type`, and `insertText`. `mouse` has
-  `move`, `down`, `up`, and `wheel`. See
-  [`keyboard`](/reference/electron#keyboard) and
-  [`mouse`](/reference/electron#mouse).
-- A shortcut the page handles works. A menu accelerator needs a native
-  press, on macOS: see [Use the menu bar](#use-the-menu-bar).
-- `type` never takes a secret. Fill one with `locator.fill()`.
-
-To test touch handlers, enable
-[`electron({ touchscreen: true })`](/reference/electron#touchscreen). See the
-reference for which actions send touch input and which stay on the mouse.
-
-## Use the menu bar
-
-On macOS, `app.menu` reads and clicks the app's menu bar with the menus
-closed, so nothing opens on screen and the app can stay in the background.
-
-```ts
-await app.menu.click(['File', 'Save']);
-await app.menu.click(['View', /^Zoom In/]);
-
-const items = await app.menu.items();
-const save = items.find((item) => item.label === 'File')?.submenu?.find((item) => item.label === 'Save');
-expect(save).toMatchObject({ enabled: true, shortcut: 'Meta+S' });
-```
-
-To test the accelerator itself, press it with `{ native: true }`. The key
-goes through macOS to the screen's window, the way a real keyboard sends it,
-so the menu and `before-input-event` receive it:
-
-```ts
-await screen.keyboard.press('ControlOrMeta+S', { native: true });
-```
-
-<Note>
-Both need Accessibility permission for the app that starts e2e, such as your
-terminal. Grant it in System Settings > Privacy & Security > Accessibility.
-</Note>
-
-- `click` waits for the item to be there and enabled. A string matches a
-  label exactly, and a `RegExp` is tested against it.
-- A native press needs the window on screen, so it doesn't work while your
-  app hides its windows. With the app in the background, only the menu gets
-  the key.
-- Electron updates a checkbox item's `checked` up to a second after a click:
-  check it with `expect.poll`.
-- On Windows and Linux, trigger a menu item with
-  [`app.evaluate()`](#run-code-in-the-main-process):
-  `Menu.getApplicationMenu()?.getMenuItemById('save')?.click()`, with the
-  `id` your app gave the item in its menu template.
-
-## Handle alert and confirm dialogs
-
-`context.onDialog()` answers the dialogs the app opens from then on, the
-same way it [does on the web](/reference/web#ondialog). Pass
-`'accept'`, `'dismiss'`, or a function, and call what it returns to stop:
-
-```ts
-const off = await context.onDialog('accept');
-await screen.getByRole('button', 'Delete').tap();
-await off();
-
-await context.onDialog(async (dialog) => {
-  expect(dialog.message).toBe('Discard changes?');
-  await dialog.dismiss();
-});
-```
-
-A function handler must call `accept()` or `dismiss()`. A dialog no handler
-takes is dismissed (`confirm()` returns `false`) and fails the test's next
-step, or the test when its last step opened it.
-
-## Upload files
-
-`setInputFiles` attaches files by path, resolved from the project root, or
-from memory. Call it on a file `<input>` or on a button that opens a file
-chooser, and pass `[]` to clear an input. An input with `webkitdirectory`
-takes one directory, never files, and gets the files under it:
-
-```ts
-await screen.getByTestId('attachment').setInputFiles('fixtures/report.csv');
-await screen.getByRole('button', 'Choose file').setInputFiles('fixtures/report.csv');
-await screen.getByTestId('attachment').setInputFiles({
-  name: 'note.txt',
-  mimeType: 'text/plain',
-  buffer: Buffer.from('written in the test'),
-});
-await screen.getByTestId('attachment').setInputFiles([]);
-await screen.getByTestId('folder').setInputFiles('fixtures/photos');
-```
-
-## Downloads
-
-`context.waitForDownload()` runs the step that starts a download and waits
-for the file. It is copied into the test's artifacts:
-
-```ts
-const file = await context.waitForDownload(() => screen.getByRole('link', 'Export').tap());
-expect(file.suggestedFilename).toBe('report.csv');
-// file.path is the saved file's absolute path
-```
-
-Downloads go inside the test's user-data directory, not your own Downloads
-folder, unless the app picks the path itself or the download starts before its
-first window loads. A name already taken there gets a number, as
-`note (1).txt` ([details](/reference/electron#waitfordownload)).
-
-## Record video
-
-Run with `--video on`, or set `video` in the config, to record every test.
-The video follows the window `screen` reads, through `app.open({ restart: true })` too, and
-is saved as one `.webm` with the test's results. When it moves to a much larger
-window, such as the main window after a splash window, it goes on in a new
-`.webm`. To record part of a test,
-call `screen.startRecording()` and `screen.stopRecording()`.
-
-Encoding needs ffmpeg: the engine finds one, or downloads it on the first
-recording. Set `E2E_FFMPEG_PATH` to use your own.
+See the [Electron engine reference](/reference/electron) for full signatures,
+examples, differences from web, security notes, and current limits (no
+`window.prompt()`, no `iframe` traversal, no route/cookie interception, and no
+session save/restore yet).
 
 ## Test a packaged app
 
-To test a packaged build, point `executablePath` at the binary (not the
-`.app` directory on macOS) and omit `app.appPath`:
+Point `executablePath` at the built binary (not the `.app` directory on macOS,
+and the `.exe` inside `app-<version>` for Squirrel installers on Windows) and
+omit `app.appPath`:
 
 ```ts title="e2e.config.ts"
 {
@@ -370,34 +162,16 @@ To test a packaged build, point `executablePath` at the binary (not the
 }
 ```
 
-On Windows, name the app's `.exe`, not its folder or a shortcut:
-
-```ts title="e2e.config.ts"
-{
-  name: 'electron-packaged',
-  engine: electron({
-    executablePath: 'dist/win-unpacked/MyApp.exe',
-  }),
-}
-```
-
-An app installed by a Squirrel installer (`electron-winstaller`, Electron
-Forge's default) keeps a launcher of the same name beside its `app-<version>`
-folders. Name the `.exe` inside the version folder.
-
-- If the build disables the `EnableNodeCliInspectArguments` fuse, `screen`,
+- If your build disables the `EnableNodeCliInspectArguments` fuse, `screen`,
   `expect`, and the agent still work, but `app.evaluate()` and
-  `context.waitForDownload()` fail and a screen's `title()` is the
-  document's only. On Windows and
-  Linux, a screenshot of a window the app hid with `hide()` also times out,
-  and a recording of one has no frames.
-- On macOS, an unsigned build that reads the keychain (`safeStorage`) can
-  hang on a system prompt. Add `--use-mock-keychain` to `app.launchArguments`.
+  `context.waitForDownload()` fail.
+- On macOS, add `--use-mock-keychain` to `app.launchArguments` if an unsigned
+  build hangs on a keychain prompt.
 
 ## Run in CI on Linux
 
-Electron needs a display server to open windows. On Linux CI, run e2e under
-`xvfb-run`:
+Electron needs a display server on Linux CI. Run e2e under `xvfb-run` (the
+engine adds `--no-sandbox` automatically):
 
 <CodeGroup>
 ```bash npm
@@ -413,61 +187,11 @@ xvfb-run --auto-servernum bunx e2e run
 ```
 </CodeGroup>
 
-The engine adds `--no-sandbox` on Linux automatically.
-
-## What differs from the web
-
-| Area | On Electron |
-| --- | --- |
-| Finding elements | Every query finds an element inside an `inert` subtree, such as the page behind a modal. Input to it, such as `tap()` or `fill()`, fails with `it is inert` |
-| Launch arguments | The engine adds [switches of its own](/reference/electron#launch-arguments), such as `--inspect=0` and `--user-data-dir=...`. Strict argument parsers must allow them |
-| Parallel workers | Each test gets its own user-data directory, so tests run in parallel. If your app overrides `app.setPath('userData', ...)`, set `workers: 1` |
-| Clipboard | The app uses your OS clipboard, so a test's copy overwrites yours. Set `workers: 1` for clipboard tests |
-| Theme and locale | `prefers-color-scheme` follows `nativeTheme` and the OS. Chromium UI strings follow the OS locale; add `--lang=en-US` to `app.launchArguments` to pin English |
-| Long press | Holds for 800 ms by default, compared to 500 ms on the web |
-| CSS selectors | `screen.locator()` searches the window document and its shadow roots one root at a time, and never enters frames. A closed root is searched when a script attaches it; a declarative one (`shadowrootmode="closed"`) is not, and one attached while the app starts can be missed |
-| Large windows | A locator fails in a window with more than 50,000 elements |
-| Crashed renderers | A crashed window fails reads and input until you reload it with `screen.reload()` or restart the app |
-| Console and errors | [`app.logs`](/reference/app#logs) captures console messages from every window and from the main process, with main-process lines prefixed with `[main] `. [`app.errors`](/reference/app#errors) captures uncaught errors and renderer crashes from every window |
-
-[Behavior on Electron](/reference/electron#behavior-on-electron) has the full
-list.
-
-## Security
-
-The app runs in an isolated environment and password fields are never read.
-A window that leaves your app's directory for another local file is
-observed, captured, and logged like any other page. During each test the
-main process listens on an unauthenticated loopback port for
-`app.evaluate()`. See [Security](/reference/electron#security) for the
-details.
-
-## Limits
-
-### Not on Electron
-
-- **`prompt()`:** Electron doesn't implement `window.prompt()` and throws in
-  the page.
-- **Headless mode:** Electron always opens windows unless your app hides
-  them, and `--headed` has no effect. Use `xvfb-run` on Linux CI.
-- **Menu accelerators:** keyboard events go straight to the page, so menu
-  shortcuts and `before-input-event` don't receive them. See
-  [Use the menu bar](#use-the-menu-bar) for a native press on macOS.
-- **Very long pages:** a `fullPage` screenshot more than 16384 image pixels
-  on a side is refused, since Chromium repeats the top of the page past that
-  size. Capture a `clip` of the page instead.
-
-### Not supported yet
-
-- Content inside an `iframe` or `webview` (a `webview` guest is listed as a window, so `context.screens()` reaches it)
-- Routes and cookies (use `session.defaultSession` in `app.evaluate()` instead)
-- Session save and restore
-
 ## Next
 
 <CardGroup cols={2}>
   <Card title="Electron engine reference" icon="book" href="/reference/electron">
-    Every option and app member of `context`, with defaults and errors.
+    Every option, window/app API, difference from web, and limit.
   </Card>
   <Card title="Agent steps" icon="robot" href="/agent-steps">
     Let the agent fill a form or check the screen.
