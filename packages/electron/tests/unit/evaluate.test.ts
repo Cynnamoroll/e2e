@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { functionSource, plainData } from '../../src/evaluate.ts';
 
@@ -46,16 +47,61 @@ describe('plainData', () => {
     expect(plainData(timer)).toEqual({ delay: 50, list: { size: 1 } });
     const shared = { x: 1 };
     expect(plainData({ a: shared, b: shared })).toEqual({ a: { x: 1 }, b: { x: 1 } });
+    class Node {
+      parent: Node | undefined;
+      child: Node | undefined;
+      constructor(readonly name: string) {}
+      toJSON(): Record<string, unknown> {
+        return { name: this.name, parent: this.parent, child: this.child };
+      }
+    }
+    const parent = new Node('parent');
+    parent.child = new Node('child');
+    parent.child.parent = parent;
+    expect(plainData(parent)).toEqual({ name: 'parent', child: { name: 'child' } });
   });
 
-  it('sends a date as its ISO text, a bigint as its digits, and skips a getter that throws', () => {
+  it('sends a value with toJSON as what toJSON returns, a bigint as its digits, and skips a getter that throws', () => {
     const value = {
       at: new Date('2026-01-02T03:04:05.000Z'),
+      link: [new URL('https://example.com/a')],
       big: 12345678901234567890n,
       get broken(): never {
         throw new Error('no');
       },
     };
-    expect(plainData(value)).toEqual({ at: '2026-01-02T03:04:05.000Z', big: '12345678901234567890' });
+    expect(plainData(value)).toEqual({ at: '2026-01-02T03:04:05.000Z', link: ['https://example.com/a'], big: '12345678901234567890' });
+    expect(plainData({ model: new (class Model {
+      x = 1;
+      toJSON(): this {
+        return this;
+      }
+    })() })).toEqual({ model: { x: 1 } });
+  });
+
+  it('refuses a class instance with no toJSON that would lose its data, names where it is, and keeps the fields of any other without what they would lose', () => {
+    expect(() => plainData(new Map([['a', 1]]))).toThrow('is a Map, which is not plain JSON');
+    expect(() => plainData({ items: [1, new Set([2])] })).toThrow('holds a Set at .items[1]');
+    expect(() => plainData({
+      get failure() {
+        return new Error('boom');
+      },
+    })).toThrow('holds an Error at .failure');
+    expect(() => plainData({ cause: Object.assign(new Error('locked'), { code: 'E_LOCKED' }) })).toThrow('holds an Error at .cause');
+    expect(() => plainData({ cause: runInNewContext('Object.assign(new Error("locked"), { code: "E_LOCKED" })') as unknown })).toThrow('holds an Error at .cause');
+    expect(() => plainData(new (class Greeter {
+      greet(): string {
+        return 'hi';
+      }
+    })())).toThrow('is a Greeter');
+    expect(plainData(new (class Emitter {
+      delay = 50;
+      handlers = new Map([['x', 1]]);
+      list = [new Set([1])];
+    })())).toEqual({ delay: 50, list: [null] });
+    expect(() => plainData({ form: new (class Form {
+      field = new Map([['a', 1]]);
+    })() })).toThrow('holds a Form at .form');
+    expect(plainData([Object.create(null) as object, { nested: Object.assign(Object.create(null) as object, { x: 1 }) }])).toEqual([{}, { nested: { x: 1 } }]);
   });
 });

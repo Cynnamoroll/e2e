@@ -45,7 +45,7 @@ export class MainProcess {
     checkJsonArgument(arg, 'app.evaluate');
     const source = functionSource(fn, 'app.evaluate');
     const objectId = await this.electronModule();
-    return (await callForPlainData(this.connection.root, { objectId, source, leading: [{ objectId }], arg })) as R;
+    return (await callForPlainData(this.connection.root, { api: 'app.evaluate', objectId, source, leading: [{ objectId }], arg })) as R;
   }
 
   async bind(name: string, handler: (payload: string) => void): Promise<void> {

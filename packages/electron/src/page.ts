@@ -362,7 +362,7 @@ export class PageTarget implements InputTarget {
     const { result: scope } = await session.send('Runtime.evaluate', { expression: 'globalThis' });
     if (scope.objectId === undefined) throw new Error('the page has no global object to run code on');
     try {
-      return await callForPlainData(session, { objectId: scope.objectId, source, arg, userGesture: true });
+      return await callForPlainData(session, { api: 'screen.evaluate', objectId: scope.objectId, source, arg, userGesture: true });
     } finally {
       void session.send('Runtime.releaseObject', { objectId: scope.objectId }).catch(() => undefined);
     }
