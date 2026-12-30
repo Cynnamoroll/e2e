@@ -207,6 +207,10 @@
       {
         "id": "automation",
         "label": "Automation"
+      },
+      {
+        "id": "decision-models",
+        "label": "Decision models"
       }
     ],
     "platform": [
@@ -1078,6 +1082,32 @@
         "useCase": [
           "ci",
           "automation"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "system-one",
+      "title": "Testing with a decision model instead of an LLM",
+      "shortTitle": "System One",
+      "description": "A Vite and React issue tracker whose agent steps run on TypeSafe Jev, a decision model, with LLM agents to compare against and a filter that skips tests a change can't affect.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-system-one",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-system-one/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "useCase": [
+          "decision-models"
         ],
         "platform": [
           "web"
