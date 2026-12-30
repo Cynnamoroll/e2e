@@ -37,7 +37,7 @@
     "resend": "6.51.2"
   },
   "devDependencies": {
-    "@ai-sdk/devtools": "1.0.115",
+    "@ai-sdk/devtools": "1.0.116",
     "@swc/anyfiles-image": "0.4.0",
     "@types/node": "26.6.12",
     "ai": "7.1.15",

@@ -52,14 +52,14 @@
   },
   "peerDependencies": {
     "@e2e-dev/web": ">=0.16.1 <1",
-    "notte-sdk": ">=1.10.0 <2",
-    "e2e": ">=0.15.0 <1"
+    "e2e": ">=0.15.0 <1",
+    "notte-sdk": ">=1.10.0 <2"
   },
   "devDependencies": {
     "@e2e-dev/web": "workspace:*",
     "@types/node": "26.6.12",
     "e2e": "workspace:*",
-    "notte-sdk": "1.10.50",
+    "notte-sdk": "1.10.52",
     "typescript": "7.1.2",
     "vitest": "5.1.2"
   },

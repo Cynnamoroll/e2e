@@ -25,7 +25,7 @@
     "@openrouter/ai-sdk-provider": "3.1.0",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
-    "agentmail": "0.5.70",
+    "agentmail": "0.5.72",
     "ai": "7.1.15",
     "e2b": "2.68.0",
     "e2e": "workspace:*",

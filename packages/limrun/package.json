@@ -54,7 +54,7 @@
   },
   "devDependencies": {
     "@e2e-dev/mobile": "workspace:*",
-    "@limrun/api": "0.107.0",
+    "@limrun/api": "0.109.0",
     "@types/node": "26.6.12",
     "e2e": "workspace:*",
     "typescript": "7.1.2",
@@ -64,7 +64,7 @@
     "node": "^22.22.3 || >=24.8.0"
   },
   "dependencies": {
-    "@agent-device/limrun": "0.22.19",
-    "agent-device": "0.22.19"
+    "@agent-device/limrun": "0.22.21",
+    "agent-device": "0.22.21"
   }
 }
