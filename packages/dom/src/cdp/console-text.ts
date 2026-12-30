@@ -1,8 +1,15 @@
 import type { Protocol } from 'devtools-protocol';
 import type { EngineEvent, LogLevel, LogLocation } from '@e2e-dev/core/engine';
+import type { Session } from './connection.ts';
 
 export function consoleText(args: readonly Protocol.Runtime.RemoteObject[]): string {
   return args.map(argumentText).join(' ');
+}
+
+export function releaseArguments(session: Session, args: readonly Protocol.Runtime.RemoteObject[] | undefined): void {
+  for (const arg of args ?? []) {
+    if (arg.objectId !== undefined) void session.send('Runtime.releaseObject', { objectId: arg.objectId }).catch(() => undefined);
+  }
 }
 
 function argumentText(arg: Protocol.Runtime.RemoteObject): string {
