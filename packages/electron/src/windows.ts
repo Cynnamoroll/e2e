@@ -25,6 +25,7 @@ export function closedScreen(screen: string): TestError {
 
 export class Windows {
   private readonly byPage = new Map<PageTarget, AppWindow>();
+  private readonly openedBesideOthers = new Set<PageTarget>();
   private shownWindow: AppWindow | undefined;
   onShown: ((window: AppWindow | undefined) => void) | undefined;
   private history: AppWindow[] = [];
@@ -43,10 +44,15 @@ export class Windows {
     this.onShown?.(window);
   }
 
+  attach(page: PageTarget): void {
+    if (this.open().length > 0) this.openedBesideOthers.add(page);
+  }
+
   add(page: PageTarget): AppWindow | undefined {
+    const besideOthers = this.openedBesideOthers.delete(page);
     if (this.byPage.has(page) || page.isClosed()) return undefined;
     const window: AppWindow = { page, serial: this.nextSerial++ };
-    if (this.open().length === 0) this.firstSerial = window.serial;
+    if (!besideOthers && this.open().length === 0) this.firstSerial = window.serial;
     this.byPage.set(page, window);
     this.shown ??= window;
     page.on('close', () => this.discard(page));
@@ -54,6 +60,7 @@ export class Windows {
   }
 
   discard(page: PageTarget): void {
+    this.openedBesideOthers.delete(page);
     const window = this.byPage.get(page);
     this.byPage.delete(page);
     if (window !== undefined && this.shown === window) this.shown = this.fallback(window);
@@ -75,6 +82,7 @@ export class Windows {
     this.crashed.clear();
     this.locators.clear();
     this.byPage.clear();
+    this.openedBesideOthers.clear();
     this.shown = undefined;
     this.history = [];
   }

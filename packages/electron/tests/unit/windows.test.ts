@@ -164,6 +164,21 @@ describe('Windows', () => {
     expect(windows.resolve(FIRST_SCREEN)).toMatchObject({ kind: 'window', window: { serial: fourth.serial } });
   });
 
+  it('keeps a window that opened while the first one was open from taking its place, even when the first one closes before it is set up', () => {
+    const windows = new Windows();
+    const first = open(windows);
+    const replacement = new FakePage();
+    windows.attach(replacement as unknown as PageTarget);
+    first.page.close();
+    windows.add(replacement as unknown as PageTarget);
+    expect(windows.resolve(FIRST_SCREEN)).toEqual({ kind: 'closed', screen: FIRST_SCREEN });
+    replacement.close();
+    const next = new FakePage();
+    windows.attach(next as unknown as PageTarget);
+    const window = windows.add(next as unknown as PageTarget);
+    expect(windows.resolve(FIRST_SCREEN)).toMatchObject({ kind: 'window', window: { serial: window?.serial } });
+  });
+
   it('takes the window a launch ended on as the first, and forgets it when the app quits', () => {
     const windows = new Windows();
     open(windows);
