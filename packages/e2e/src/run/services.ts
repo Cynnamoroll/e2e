@@ -804,7 +804,7 @@ function serviceFunction(index: number, label: string, caller: ServiceCaller): (
     }
 
     const thrown = decode(reply.error);
-    const error = thrown instanceof Error ? Object.assign(thrown, decode(reply.properties)) : new Error(String(thrown));
+    const error = thrown instanceof Error ? Object.assign(thrown, decode(reply.properties)) : new Error(errorMessage(thrown));
 
     error.message = `${label} failed: ${error.message}`;
 

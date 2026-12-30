@@ -96,6 +96,16 @@ describe('classifyError', () => {
     expect(classifyError('string failure').category).toBe('test');
   });
 
+  it('shows what a thrown object holds', () => {
+    const rejected = { code: '23505', message: 'duplicate key value' };
+    const shown = "{ code: '23505', message: 'duplicate key value' }";
+    expect(classifyError(rejected).message).toBe(shown);
+    expect(classifyError([rejected]).message).toBe(`[ ${shown} ]`);
+    expect(classifyError(new Error('seeding failed', { cause: rejected })).message).toBe(`seeding failed: ${shown}`);
+    expect(classifyError({ response: { data: { error: { code: '23505' } } } }).message).toBe("{ response: { data: { error: { code: '23505' } } } }");
+    expect(classifyError(new URL('https://example.com/seed')).message).toBe('https://example.com/seed');
+  });
+
   it('keeps refused-connection details in direct aggregates and the fetch cause chain', () => {
     const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3000'), { code: 'ECONNREFUSED' });
     expect(classifyError(new TypeError('fetch failed', { cause: refused })).message).toBe(
