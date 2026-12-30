@@ -119,7 +119,7 @@ describe('desktop()', () => {
     await disposing;
   });
 
-  it('limits the target to one runtime, reserves the desktop, and checks the driver', async () => {
+  it('limits the target to one runtime, reserves nothing another desktop target needs, and checks the driver', async () => {
     let loads = 0;
     const engine = defineDesktop(resolveOptions({}), 'macos', () => {
       loads += 1;
@@ -129,7 +129,7 @@ describe('desktop()', () => {
       runId: 'run', targetName: 'mac',
       projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined,
     };
-    await expect(engine.provision?.({ ...scope, demand: 4 })).resolves.toEqual({ limit: 1, reservedResources: ['desktop'] });
+    await expect(engine.provision?.({ ...scope, demand: 4 })).resolves.toEqual({ limit: 1 });
     expect(loads).toBe(1);
   });
 

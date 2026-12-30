@@ -62,7 +62,7 @@ export function defineDesktop(
     async provision() {
       if (checkHost) requireSupportedOS();
       loadDriver();
-      return { limit: 1, reservedResources: ['desktop'] };
+      return { limit: 1 };
     },
     start: async (startOptions) => {
       if (checkHost) requireSupportedOS();
