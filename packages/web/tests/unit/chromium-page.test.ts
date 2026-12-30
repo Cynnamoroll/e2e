@@ -2249,6 +2249,7 @@ describe('CdpPage regressions on real Chromium', () => {
     { action: { kind: 'fill', value: 'Jo', sensitive: false }, controls: '<input id="en" disabled><input id="fr" hidden>', check: 'checkEditable', reason: 'it is disabled', read: 'fr.value', result: 'Jo' },
     { action: { kind: 'check' }, controls: '<input type="checkbox" id="en" disabled><input type="checkbox" id="fr" hidden>', check: 'checkControlEnabled', reason: 'the control its label names is disabled', read: 'fr.checked', result: true },
     { action: { kind: 'selectOption', value: 'B' }, controls: '<select id="en" disabled><option>A</option><option>B</option></select><select id="fr" hidden><option>A</option><option>B</option></select>', check: 'checkSelect', reason: 'it is disabled', read: 'fr.value', result: 'B' },
+    { action: { kind: 'setInputFilePayloads', files: [{ name: 'note.txt', mimeType: 'text/plain', buffer: new Uint8Array([110]) }] }, controls: '<input type="file" id="en" disabled><input type="file" id="fr" hidden>', check: 'checkFileInput', reason: 'it is disabled', read: 'fr.files.length', result: 1 },
   ] as const)('$action.kind on a label acts on the control the app points the label at while it waits', async ({ action, controls, check, reason, read, result }) => {
     const own = await tab('/plain');
     try {

@@ -1,16 +1,12 @@
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 
 export interface OwnNodeOps {
-  checkEnabled(enabled: boolean): Readiness;
   hitTest(x: number, y: number): Readiness;
   checkStable(): Promise<Readiness>;
   scrollIntoView(): void;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
-  followLabel(): Element | null;
-  checkControlEnabled(): Readiness;
-  checkFileInput(): Readiness;
 }
 
 export type NodeOps = Omit<SharedNodeOps, keyof OwnNodeOps> & OwnNodeOps;
@@ -20,7 +16,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   const TEXT_INPUT_TYPES = new Set(['', 'text', 'password', 'email', 'search', 'tel', 'url', 'number']);
   const SET_VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
   const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
-  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]';
   const live = (): Element => {
     if (owner === null || !Reflect.get(Node.prototype, 'isConnected', owner)) throw new Error('Node is detached: it is no longer in the document');
     return owner;
@@ -43,12 +38,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     return null;
   };
   const isContentEditable = (element: Element): boolean => element instanceof HTMLElement && Reflect.get(HTMLElement.prototype, 'isContentEditable', element);
-  const labelled = (): Element => {
-    const element = live();
-    if (Element.prototype.matches.call(element, FOLLOW_LABEL_STOPS) || isContentEditable(element)) return element;
-    const label = Element.prototype.closest.call(element, 'label');
-    return label instanceof HTMLLabelElement ? (label.control ?? element) : element;
-  };
   const editingHost = (target: Element): Element => {
     if (!isContentEditable(target)) return target;
     let host = target;
@@ -96,13 +85,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   };
 
   const ops: OwnNodeOps = {
-    checkEnabled(enabled) {
-      const element = live();
-      if (enabled && isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      if (getComputedStyle(element).visibility !== 'visible') return { ok: false, reason: 'it is not visible' };
-      return { ok: true };
-    },
     hitTest(x, y) {
       const element = live();
       const root = Node.prototype.getRootNode.call(element);
@@ -196,20 +178,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
       selection?.addRange(range);
       if (Reflect.get(Node.prototype, 'textContent', target) === '' && Reflect.get(Element.prototype, 'firstElementChild', target) === null) return 'empty';
       return selection?.isCollapsed === false ? 'selected' : 'empty';
-    },
-    followLabel() {
-      const control = labelled();
-      return control === owner ? null : control;
-    },
-    checkControlEnabled() {
-      return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
-    },
-    checkFileInput() {
-      const element = live();
-      if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { ok: false, reason: 'it is not a file input' };
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      return { ok: true };
     },
   };
   const run = ops[name] as (...values: Parameters<OwnNodeOps[K]>) => ReturnType<OwnNodeOps[K]>;

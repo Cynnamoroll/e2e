@@ -24,12 +24,14 @@ async function closeDialog(screen: ElectronScreen, id: string): Promise<void> {
 }
 
 describe('controls', () => {
-  it('refuses to tap a button when a disabled fieldset or an aria-disabled part of its component disables it', async () => {
+  it('refuses to tap a button when a disabled fieldset, its own disabled state, or an aria-disabled part of its component disables it', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <fieldset disabled><button onclick="document.querySelector('output').value++">In fieldset</button></fieldset>
       <span id="host"><button onclick="document.querySelector('output').value++">Slotted</button></span>
+      <x-button role="button" tabindex="0" disabled onclick="document.querySelector('output').value++">Custom</x-button>
       <output>0</output>
       <script>
+        customElements.define('x-button', class extends HTMLElement { static formAssociated = true; });
         document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<div aria-disabled="true"><slot></slot></div>';
       </script>`));
     await context.app.open();
@@ -37,6 +39,7 @@ describe('controls', () => {
 
     await expect(screen.getByRole('button', { name: 'In fieldset' }).tap(REFUSAL_WAIT)).rejects.toThrow('the element cannot take the action: it is disabled');
     await expect(screen.getByRole('button', { name: 'Slotted' }).tap(REFUSAL_WAIT)).rejects.toThrow('the element cannot take the action: it is disabled');
+    await expect(screen.getByRole('button', { name: 'Custom' }).tap(REFUSAL_WAIT)).rejects.toThrow('the element cannot take the action: it is disabled');
     await expect(screen.getByRole('status')).toHaveText('0');
   });
 

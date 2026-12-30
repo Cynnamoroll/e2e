@@ -130,6 +130,7 @@ export interface NodeOps {
   watchUpload(): void;
   uploadSettled(): Promise<void>;
   unwatchUpload(): void;
+  checkFileInput(): Readiness;
 }
 
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
@@ -1959,6 +1960,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { kind: 'chooser' };
       if (count > 1 && !element.multiple && !element.webkitdirectory) return { kind: 'invalid', reason: `the file input takes one file, not ${count}: it has no multiple attribute` };
       return { kind: 'ready' };
+    },
+    checkFileInput() {
+      const element = labelled();
+      if (!isInput(element) || typeOf(element) !== 'file') return { ok: false, reason: 'it is not a file input' };
+      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
+      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
+      return { ok: true };
     },
   };
   const run = ops[name] as (...values: Parameters<NodeOps[K]>) => ReturnType<NodeOps[K]>;

@@ -792,6 +792,8 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
       step.call.signal,
     );
   }
+  await waitReady(step, 'checkFileInput');
+  if (target !== step) target = await followLabel(step);
   await withHandle(target, (objectId) => attach(step.budget, { page: target.page, frameId: target.frameId, objectId }, upload, true));
 }
 

@@ -137,6 +137,15 @@ describe('uploading files', () => {
     },
   );
 
+  it.each([
+    ['disabled', '<input id="avatar" type="file" disabled>', 'it is disabled'],
+    ['inert', '<div inert><input id="avatar" type="file"></div>', 'it is inert'],
+  ])('refuses a file input that is %s and leaves it empty', async (_name, html, reason) => {
+    await page.setContent(`${html}${COUNT_CLICKS}`);
+    expect(await upload('#avatar')).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining(reason) });
+    expect(await state()).toEqual({ files: '', clicks: 0 });
+  });
+
   it('fails when the button opens no file chooser', async () => {
     await page.setContent(`<button id="pick" type="button">Choose avatar</button><input id="avatar" type="file" hidden>${COUNT_CLICKS}`);
     const error = await upload('#pick');
