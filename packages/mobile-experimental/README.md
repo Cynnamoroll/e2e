@@ -77,6 +77,31 @@ of an iPhone are. UIKit gives them no test id, so find them by name:
 A SwiftUI `Menu` is a `button` in locators. Tapping a menu in a `List` presses
 its trigger inside the row.
 
+A text that its app marks as a link is a `link`, such as a React Native `Text`
+with `accessibilityRole="link"`.
+
+A button that iOS also marks as a heading is a `button`, such as the header of
+a SwiftUI `DisclosureGroup`.
+
+`toBeEditable()` reads from UIKit whether a native field takes text. A text
+field is editable unless it is disabled, and a text view that cannot be edited
+is read-only. A field of a web view has no read-only state, and neither has a
+text view whose app sets its accessibility traits itself.
+
+While a popover is open, such as the calendar of a compact date picker, locators
+also find what it leaves in view of the screen behind it. Those nodes take no
+tap until the popover closes.
+
+A read takes longer while a popover is open, because the screen is read twice:
+once for the popover and once for what is behind it. With the calendar of a
+compact date picker open (about 210 nodes), a read took 67 ms on a simulator
+(iOS 26.2) and 224 ms on an iPhone 16 (iOS 27.3). The same calendar shown
+inline, read once, took 48 ms and 131 ms. A modal screen costs a simulator one
+small request more: a read took 13 ms with a full screen modal open (11 nodes)
+and 22 ms on the screen behind it (47 nodes). These are medians of 15 to 21
+reads on an M4 Pro Mac that was busy with other runs, at a load average of 13
+to 24.
+
 ### Typing on a simulator during a run
 
 A session disconnects the simulator's hardware keyboard. To type in that

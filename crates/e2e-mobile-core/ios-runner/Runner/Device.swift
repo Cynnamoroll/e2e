@@ -15,7 +15,7 @@ final class Device {
   init() {
     fast = E2EPrivate.capabilities()
     // Prove the two that can be tried without touching the device.
-    if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2)) == nil { fast.remove("snapshot") }
+    if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2, behindModals: false)) == nil { fast.remove("snapshot") }
     if fast.contains("screenshot"), (try? E2EPrivate.screenshot("public.jpeg", quality: 0.1)) == nil { fast.remove("screenshot") }
   }
 
@@ -28,7 +28,7 @@ final class Device {
     case "ping":
       return ping()
     case "snapshot":
-      return try snapshot(app: r["app"] as? String, levels: Int(n("levels")))
+      return try snapshot(app: r["app"] as? String, levels: Int(n("levels")), behind: r["behind"] as? Bool ?? false)
     case "foreground_app":
       return foregroundApp(behind: r["app"] as? String)
     case "screenshot":
@@ -275,8 +275,10 @@ final class Device {
 
   /// The tree of the app in front, or of `app`, as preorder rows `[depth, type, flags, x, y, width, height, identifier,
   /// label, value, placeholder]` with trailing empty texts left out. Flags: 1 disabled, 2 selected, 4 keyboard focus,
-  /// 8 heading, 16 scroller overflows its bounds. A very deep tree makes accessibility fail, so the depth steps down until it answers.
-  private func snapshot(app named: String?, levels: Int) throws -> Response {
+  /// 8 heading, 16 scroller overflows its bounds, 32 link, 64 takes text, 128 text view. A very deep tree makes
+  /// accessibility fail, so the depth steps down until it answers. `behind` asks also for what a modal view hides from
+  /// VoiceOver, which the private path alone can give.
+  private func snapshot(app named: String?, levels: Int, behind: Bool) throws -> Response {
     let front = named.map(app) ?? foreground()
     let deepest = levels > 0 ? levels : 56
     let steps = [deepest] + [40, 24, 12].filter { $0 < deepest }
@@ -284,12 +286,12 @@ final class Device {
     let root = try prefer("snapshot") {
       for step in steps.dropLast() {
         limit = step
-        do { return try E2EPrivate.snapshot(front.processID(), maxDepth: step) } catch let error as NSError {
+        do { return try E2EPrivate.snapshot(front.processID(), maxDepth: step, behindModals: behind) } catch let error as NSError {
           if error.code == E2EFailureMissing { throw error }
         }
       }
       limit = steps.last ?? deepest
-      return try E2EPrivate.snapshot(front.processID(), maxDepth: limit)
+      return try E2EPrivate.snapshot(front.processID(), maxDepth: limit, behindModals: behind)
     } else: { try front.snapshot() }
     var truncated = limit < deepest
     var keyboardTruncated = false

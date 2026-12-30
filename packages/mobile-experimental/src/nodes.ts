@@ -127,12 +127,13 @@ const REACT_NATIVE_STATE_WORDS: ReadonlySet<string> = new Set(['checked', 'unche
 const REACT_NATIVE_LOOSE_STATE_WORDS: ReadonlySet<string> = new Set(['mixed', 'busy']);
 
 function reactNativeValue({ roleDescription, value }: RawNode): { readonly expanded: boolean | undefined; readonly value: string | undefined } | undefined {
-  if (roleDescription === undefined || value === undefined) return undefined;
-  const words = value.split(', ').slice(1);
+  if (value === undefined) return undefined;
+  const described = roleDescription !== undefined;
+  const words = value.split(', ').slice(described ? 1 : 0);
   let expanded: boolean | undefined;
   const kept: string[] = [];
   for (let word = words[0]; word !== undefined; word = words[0]) {
-    const state = word.toLowerCase();
+    const state = described ? word.toLowerCase() : word;
     if (REACT_NATIVE_LOOSE_STATE_WORDS.has(state)) kept.push(word);
     else if (!REACT_NATIVE_STATE_WORDS.has(state)) break;
     else if (state === 'expanded' || state === 'collapsed') expanded = state === 'expanded';
@@ -333,8 +334,8 @@ function editableRole(role: string | undefined, editable: boolean | undefined): 
   return role !== undefined && TEXT_INPUT_ROLES.has(role) ? role : 'textbox';
 }
 
-function readOnlyState(role: string | undefined, editable: boolean | undefined, android: boolean): boolean | undefined {
-  if (!android || editable === undefined) return undefined;
+function readOnlyState(role: string | undefined, editable: boolean | undefined): boolean | undefined {
+  if (editable === undefined) return undefined;
   if (role === 'combobox') return editable ? false : undefined;
   if (role !== 'textbox' && role !== 'searchbox') return undefined;
   return !editable;
@@ -436,7 +437,7 @@ export function projectSnapshot(
     const onKeyboard = parentOnKeyboard || source.onKeyboard;
     const rect = rectOf(source);
     const android = isAndroidClass(source.role);
-    const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source);
+    const spelled = android || (kind !== 'other' && kind !== 'button') ? undefined : reactNativeValue(source);
     const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, source.subrole, containerKind(parent));
     const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? pressedRole(source, kind, android, nativeRole), source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
@@ -486,7 +487,7 @@ export function projectSnapshot(
     if (checked !== undefined) states.checked = checked;
     const expanded = source.expanded ?? spelled?.expanded;
     if (expanded !== undefined) states.expanded = expanded;
-    const readonly = readOnlyState(role, source.editable, android);
+    const readonly = readOnlyState(role, source.editable);
     if (readonly !== undefined) states.readonly = readonly;
     const node: MutableNode = { ref: { id, revision: '' } };
     if (role !== undefined) node.role = role;

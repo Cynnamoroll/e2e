@@ -349,6 +349,21 @@ describe('snapshot projection', () => {
     expect(disabled).toEqual(['link Order 42', 'group Profile', 'link Profile', 'text Terms']);
   });
 
+  it('reads the state React Native spells alone into the value of a control that UIKit types as a button', () => {
+    const projected = project([
+      { depth: 0, role: 'Application', label: 'Benchmark' },
+      { depth: 1, role: 'Button', label: 'How do refunds work?', value: 'expanded', identifier: 'faq-1' },
+      { depth: 1, role: 'Button', label: 'Plans', value: 'collapsed, 3 plans' },
+      { depth: 1, role: 'Button', label: 'Mute', value: 'checked', checked: true },
+      { depth: 1, role: 'Button', label: 'Timer', value: 'expanded view' },
+      { depth: 1, role: 'Button', label: 'Sheet Grabber', value: 'Expanded' },
+      { depth: 1, role: 'StaticText', label: 'State', value: 'expanded' },
+    ]);
+    const nodes = projected.index.slice(1).map((entry) => entry.node);
+    expect(nodes.map((node) => node.states)).toEqual([{ expanded: true }, { expanded: false }, { checked: true }, undefined, undefined, undefined]);
+    expect(nodes.map((node) => node.value)).toEqual([undefined, '3 plans', undefined, 'expanded view', 'Expanded', 'expanded']);
+  });
+
   it('reads the role and state React Native spells into an iOS accessibility value, and reports the rest as the value', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Benchmark' },
@@ -508,10 +523,12 @@ describe('snapshot projection', () => {
       { role: 'android.widget.Spinner', label: 'Country', editable: false },
       { role: 'android.widget.TextView', label: 'Hint', editable: false },
       { role: 'android.widget.Spinner', label: 'Search city', editable: true },
-      { role: 'TextView', label: 'Terms', editable: true },
+      { role: 'TextView', label: 'Notes', editable: true },
       { role: 'android.widget.EditText', label: 'Zip' },
+      { role: 'TextView', label: 'Terms', editable: false },
+      { role: 'TextField', label: 'Locked', editable: true, enabled: false },
     ]);
-    const [name, orderId, city, country, hint, searchCity, terms, zip] = projected.index.map((entry) => entry.node);
+    const [name, orderId, city, country, hint, searchCity, notes, zip, terms, locked] = projected.index.map((entry) => entry.node);
     expect(name).toMatchObject({ role: 'textbox', states: { readonly: false } });
     expect(orderId).toMatchObject({ role: 'textbox', states: { readonly: true } });
     expect(city!.role).toBe('textbox');
@@ -519,10 +536,11 @@ describe('snapshot projection', () => {
     expect(country!.states?.readonly).toBeUndefined();
     expect(hint!.states?.readonly).toBeUndefined();
     expect(searchCity).toMatchObject({ role: 'combobox', states: { readonly: false } });
-    expect(terms!.role).toBe('textbox');
-    expect(terms!.states?.readonly).toBeUndefined();
+    expect(notes).toMatchObject({ role: 'textbox', states: { readonly: false } });
     expect(zip!.role).toBe('textbox');
     expect(zip!.states?.readonly).toBeUndefined();
+    expect(terms).toMatchObject({ role: 'textbox', states: { readonly: true } });
+    expect(locked).toMatchObject({ role: 'textbox', states: { readonly: false, disabled: true } });
   });
 
   it('reads a field empty by its value and any other node by the text or value below it, on a located node only', () => {

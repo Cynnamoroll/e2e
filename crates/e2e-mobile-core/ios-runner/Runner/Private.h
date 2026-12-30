@@ -48,10 +48,12 @@ typedef struct {
 /// Hides the software keyboard, or shows it, as the key for it on a hardware keyboard does.
 + (BOOL)toggleKeyboard:(NSError **)error;
 
-/// One accessibility snapshot. The nodes conform to XCUIElementSnapshot.
-+ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth error:(NSError **)error;
+/// One accessibility snapshot. The nodes conform to XCUIElementSnapshot. With `behindModals` it has also what a modal
+/// view hides from VoiceOver, as a popover does with the screen around it.
++ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals error:(NSError **)error;
 
-/// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading.
+/// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading, 8 is a link, 16 takes text, 32 is a
+/// text view.
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node;
 
 /// The point UIKit's hit test finds the element visible at before `deadline`, when accessibility reports one.

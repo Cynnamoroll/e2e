@@ -1,7 +1,7 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
 use super::device::{LinkPrompt, is_running};
-use crate::ios_tree::{self, ElementType, Nested, Spoken, spoken, subtree_ends, toggled};
+use crate::ios_tree::{self, ElementType, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled};
 use crate::types::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -88,6 +88,10 @@ const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
 /// What a presentation draws and takes touches on, without the dimmed rest of the screen.
 const PRESENTED: &str = "UIDropShadowView";
 const DIMMING: &str = "UIDimmingView";
+/// What the popover of a compact date picker draws on. The view that holds it fills the screen.
+const DATE_PLATTER: &str = "_UIDatePickerOverlayPlatterView";
+/// How far below its presentation a popover is at most: the platter of a date picker is the farthest.
+const PANEL_DEPTH: u32 = 3;
 /// The identifier of the element, as large as the screen, that dismisses a popover. It stands for what is around the popover,
 /// though UIKit may list it after.
 const AROUND_POPOVER: &str = "PopoverDismissRegion";
@@ -191,6 +195,16 @@ impl Element {
         self.is_field() && !self.placeholder.is_empty() && (self.value.is_empty() || self.value == self.placeholder)
     }
 
+    /// Whether UIKit says that a field takes text. A text field does also while it is disabled, and a text view only while it
+    /// can be edited: one that cannot is read as static text. A text view whose app sets its traits says neither.
+    fn takes_text(&self) -> Option<bool> {
+        match self.is_field() {
+            true if self.has(trait_bit::TEXT_ENTRY) => Some(true),
+            true if self.kind == TEXT_VIEW && self.has(trait_bit::TEXT_AREA) => Some(false),
+            _ => None,
+        }
+    }
+
     /// Whether a field holds text. A password's value is dots, one per character.
     pub fn is_filled(&self) -> bool {
         !self.value.is_empty() && !self.shows_hint()
@@ -253,6 +267,8 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" => SWITCH,
         // The title in the header of a SwiftUI group takes the type of the group.
         DISCLOSURE_TRIANGLE if has(STATIC_TEXT) && !has(BUTTON) => kind::STATIC_TEXT,
+        // A text that its app says is a link, as React Native does for a `Text` with that role. UIKit types it by what it draws.
+        kind::STATIC_TEXT if has(LINK) => kind::LINK,
         0 if has(TEXT_ENTRY) && has(SECURE) => SECURE_TEXT_FIELD,
         // A range input of a web page.
         0 if class == "UISlider" => SLIDER,
@@ -464,6 +480,8 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
         } else {
             element.kind
         };
+        // WebKit gives the fields of a page the trait of one that takes text whether they are read-only or not.
+        let in_page = open.iter().rev().skip(1).any(|(holder, ..)| elements[*holder].kind == WEB_VIEW);
         nodes.push(RawNode {
             subrole: text(&element.class),
             role_description: role.map(str::to_owned),
@@ -471,15 +489,20 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             value: if secure { None } else { text(&element.value) },
             identifier: text(&element.identifier),
             placeholder: text(&element.placeholder),
-            rect: element.frame,
+            // UIKit makes the view that dims a screen three times as wide and as tall as the screen. All of it that is there
+            // to see or to tap is on the screen.
+            rect: if element.class == DIMMING { element.frame.clip(&screen) } else { element.frame },
             enabled,
             selected: element.has(trait_bit::SELECTED),
             checked: if element.toggles() { toggled(&element.value) } else { checked },
             expanded: element.expanded.filter(|_| element.kind != STATIC_TEXT),
             focused: element.is_focused(),
             secure,
+            editable: element.takes_text().filter(|_| !in_page),
             hint_showing: element.shows_hint(),
-            heading: element.has(trait_bit::HEADING) && !is_part_of(trait_bit::HEADING),
+            // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says
+            // what a tap does.
+            heading: element.has(trait_bit::HEADING) && kind != BUTTON && !is_part_of(trait_bit::HEADING),
             scrollable: element.is_scroller(),
             overflows: element.overflows,
             hidden_above: above,
@@ -491,6 +514,8 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
         });
         taps.push(tap.unwrap_or(element.frame.center()));
     }
+    let kept_ends = subtree_ends(&nodes);
+    name_held_alone(&mut nodes, &kept_ends);
     Tree { nodes, taps, keyboard }
 }
 
@@ -666,34 +691,89 @@ impl Modals {
     /// Lists the first presentation of a window again, with nothing in it, where a modal screen hides it. That there is one
     /// more tells a screen that is presented from the first one.
     pub fn stand_in_for_first(&self, pid: i32, elements: &mut Vec<Element>) {
-        let Some(windows) = self.0.get(&pid) else { return };
         let ends = subtree_ends(elements);
-        let hidden = presentations(elements, &ends).filter_map(|(window, held)| {
-            let (first, modal) = (windows.get(&elements[window].address)?.first()?, *held.first()?);
-            let is_hidden = held.iter().all(|at| elements[*at].address != *first);
-            is_hidden.then(|| (modal, Element { address: first.clone(), ..elements[modal].clone() }))
-        });
+        let hidden = self.hiding(pid, elements, &ends).map(|(modal, first)| (modal, Element { address: first.clone(), ..elements[modal].clone() }));
         for (at, first) in hidden.collect::<Vec<_>>().into_iter().rev() {
             elements.insert(at, first);
         }
     }
 
-    /// Takes what is behind the modal screens that stay out of a read of everything, but for the first presentation itself.
+    /// Whether a modal screen hides the screens behind it from a read that leaves those out, and if so whether it leaves a
+    /// part of the screen to them, where the user still sees them.
+    pub fn hides(&self, pid: i32, elements: &[Element]) -> Option<bool> {
+        let screen = elements.first()?.frame;
+        let ends = subtree_ends(elements);
+        let in_view = self.hiding(pid, elements, &ends).map(|(modal, _)| panel(&elements[modal..ends[modal]], screen) != screen);
+        in_view.reduce(|any, one| any || one)
+    }
+
+    /// The modal screen of each window that hides the first presentation of that window, with the address of that one.
+    fn hiding<'a>(&'a self, pid: i32, elements: &'a [Element], ends: &'a [usize]) -> impl Iterator<Item = (usize, &'a String)> + 'a {
+        let windows = self.0.get(&pid);
+        presentations(elements, ends).filter_map(move |(window, held)| {
+            let (first, modal) = (windows?.get(&elements[window].address)?.first()?, *held.first()?);
+            held.iter().all(|at| elements[*at].address != *first).then_some((modal, first))
+        })
+    }
+
+    /// Takes what is behind the modal screens that stay out of a read of everything, but for the first presentation itself and
+    /// for what those screens leave in view: a popover has the screen behind it all around.
     pub fn leave_out_what_is_behind(&self, pid: i32, elements: &mut Vec<Element>) {
         let (Some(windows), Some(screen)) = (self.0.get(&pid), elements.first().map(|app| app.frame)) else { return };
         let ends = subtree_ends(elements);
+        let (shown, _) = on_screen(elements, screen);
         let mut behind = vec![false; elements.len()];
+        let mut in_view = Vec::new();
         for (window, held) in presentations(elements, &ends) {
             let Some(modals) = windows.get(&elements[window].address) else { continue };
             let stays = |at: &&usize| modals.contains(&elements[**at].address) && !has_left(&elements[**at + 1..ends[**at]], screen);
-            if let Some(modal) = held.iter().rev().find(stays) {
-                behind[window + 1..*modal].fill(true);
-                behind[held[0]] = false;
+            let Some(modal) = held.iter().rev().find(stays).copied() else { continue };
+            behind[window + 1..modal].fill(true);
+            behind[held[0]] = false;
+            // Each screen covers what is behind its panel, whether or not a read has said that it hides it: one can open a
+            // popover before it was read once.
+            let in_front = held.iter().filter(|at| **at <= modal && !has_left(&elements[**at + 1..ends[**at]], screen));
+            let panels: Vec<_> = in_front.map(|at| (*at, panel(&elements[*at..ends[*at]], screen))).collect();
+            // The position of each open ancestor.
+            let mut open: Vec<usize> = Vec::new();
+            for at in window + 1..modal {
+                while open.pop_if(|last| elements[*last].depth >= elements[at].depth).is_some() {}
+                let seen = elements[at].frame.clip(&screen);
+                let covered = panels.iter().any(|(front, panel)| *front > at && panel.overlaps(&seen));
+                if shown[at] && !seen.is_empty() && !covered {
+                    in_view.extend(open.iter().copied().chain([at]));
+                }
+                open.push(at);
             }
+        }
+        for at in in_view {
+            behind[at] = false;
         }
         let mut behind = behind.into_iter();
         elements.retain(|_| behind.next() == Some(false));
     }
+}
+
+/// What a modal screen covers. A popover dims nothing and leaves the rest of the screen as it was, so that is the popover
+/// alone, or the platter of the one that a date picker opens. Any other dims what is around it, or fills the screen.
+fn panel(presentation: &[Element], screen: Rect) -> Rect {
+    let is_panel = |part: &&Element| part.kind == POPOVER || part.class == DATE_PLATTER;
+    // The views that hold a panel fill the screen, and are few. A popover further down is one of the screen's own.
+    let near = presentation.iter().skip(1).take_while(|part| part.depth <= presentation[0].depth + PANEL_DEPTH);
+    near.filter(|part| !part.frame.is_empty()).find(is_panel).map_or(screen, |panel| panel.frame)
+}
+
+/// Whether a window has more in front of its modal screen, which a read that leaves out what is behind that screen has
+/// first. UIKit leaves out with it what is in front of it and not modal itself, as a sheet of half the height is.
+/// `windows` is a read of everything, as far down as what the windows hold.
+pub fn has_in_front_of_modal(read: &[Element], windows: &[Element]) -> bool {
+    let (read_ends, ends) = (subtree_ends(read), subtree_ends(windows));
+    presentations(read, &read_ends).any(|(window, held)| {
+        let Some(modal) = held.first().map(|modal| &read[*modal].address) else { return false };
+        let same = windows.iter().position(|other| other.kind == WINDOW && other.address == read[window].address);
+        let held = same.map_or(&[][..], |same| &windows[same + 1..ends[same]]);
+        held.iter().filter(|part| part.depth == read[window].depth + 1).skip_while(|part| part.address != *modal).count() > 1
+    })
 }
 
 fn covers(elements: &[Element], ends: &[usize], presentation_ends: &[usize], viewport: ViewportSize, keyboard: &KeyboardInfo) -> Vec<Cover> {
@@ -1036,6 +1116,24 @@ mod tests {
         assert_eq!(name(element_kind(22, 0, "")), "TabBar");
         let group = |traits| name(element_kind(DISCLOSURE_TRIANGLE, traits, "UIResponder"));
         assert_eq!([group(1), group(1 << 6)], ["DisclosureTriangle", "StaticText"], "a group, and the title in its header");
+        let text = |traits| name(element_kind(STATIC_TEXT, traits, "UIView"));
+        assert_eq!([text(1 << 6), text(1 << 6 | 1 << 1)], ["StaticText", "Link"], "a text, and one that its app says is a link");
+    }
+
+    /// Traits of a React Native `Text` with `accessibilityRole="link"` on iOS 26.2, which lists its words again under it.
+    #[test]
+    fn a_text_that_is_a_link_is_one_and_the_words_under_it_are_not_another() {
+        const SPOKEN: u64 = 1 << trait_bit::LINK | 1 << trait_bit::STATIC_TEXT | 1 << 33;
+        let part = |depth, class: &str, identifier: &str| Element {
+            traits: SPOKEN,
+            class: class.into(),
+            identifier: identifier.into(),
+            ..el(depth, element_kind(STATIC_TEXT, SPOKEN, class), "Billing help", [129.0, 301.0, 75.0, 18.0])
+        };
+        let elements = [app(), vec![part(2, "UIView", "link-out"), part(3, "UIAccessibilityElement", "")]].concat();
+        let tree = read(&elements, SCREEN, false);
+        let read: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.role.as_str(), node.identifier.as_deref(), node.hittable)).collect();
+        assert_eq!(read, [("Link", Some("link-out"), true), ("StaticText", None, true)]);
     }
 
     #[test]
@@ -1141,6 +1239,43 @@ mod tests {
         assert!(node(&tree, "Name").hint_showing);
     }
 
+    /// Traits of UIKit's fields on iOS 26.2. `UITextViewAccessibility` reads a text view that is not editable as static text.
+    #[test]
+    fn a_field_says_whether_it_takes_text_where_uikit_does() {
+        const ENTRY: u64 = 1 << trait_bit::TEXT_ENTRY;
+        const AREA: u64 = 1 << trait_bit::TEXT_AREA;
+        const WORDS: u64 = 1 << trait_bit::STATIC_TEXT;
+        let field = |depth, kind, traits, label: &str| Element { traits, ..el(depth, kind, label, [13.0, 405.0, 376.0, 42.0]) };
+        let mut elements = app();
+        elements.push(field(2, TEXT_FIELD, ENTRY, "field"));
+        elements.push(field(2, TEXT_FIELD, ENTRY | 1 << trait_bit::NOT_ENABLED, "disabled"));
+        elements.push(field(2, SECURE_TEXT_FIELD, ENTRY | 1 << trait_bit::SECURE, "password"));
+        elements.push(field(2, TEXT_VIEW, ENTRY | AREA, "notes"));
+        elements.push(field(2, TEXT_VIEW, WORDS | AREA, "terms"));
+        elements.push(field(2, TEXT_VIEW, WORDS, "own traits"));
+        elements.push(field(2, BUTTON, 1, "button"));
+        elements.push(el(2, WEB_VIEW, "", [0.0, 300.0, 390.0, 300.0]));
+        elements.push(field(3, TEXT_FIELD, ENTRY, "of a page"));
+        let tree = read(&elements, SCREEN, false);
+        let editable: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.label.as_deref().unwrap_or_default(), node.editable)).collect();
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(
+            editable,
+            [
+                ("field", yes),
+                ("disabled", yes),
+                ("password", yes),
+                ("notes", yes),
+                ("terms", no),
+                ("own traits", None),
+                ("button", None),
+                ("", None),
+                ("of a page", None)
+            ]
+        );
+        assert!(!node(&tree, "disabled").enabled);
+    }
+
     #[test]
     fn only_a_node_a_tap_reaches_is_hittable() {
         let mut elements = app();
@@ -1206,6 +1341,47 @@ mod tests {
         const LINK: (&str, bool) = ("Link", false);
         const HEADING: (&str, bool) = ("Other", true);
         assert_eq!(page, [HEADING, TEXT, LINK, TEXT, HEADING, LINK, TEXT, LINK, ("Image", false), HEADING, TEXT]);
+    }
+
+    /// Traits of the header of a SwiftUI `DisclosureGroup` on iOS 26.2, and of the title of a navigation bar.
+    #[test]
+    fn a_button_that_is_a_heading_too_is_read_as_a_button() {
+        let traits = |bits: &[u32]| bits.iter().fold(0, |traits, bit| traits | 1 << bit);
+        let mut elements = app();
+        elements.push(Element { traits: traits(&[trait_bit::HEADING]), ..el(2, STATIC_TEXT, "Settings", [155.0, 74.0, 92.0, 21.0]) });
+        elements.push(Element { traits: traits(&[trait_bit::BUTTON, trait_bit::HEADING]), ..el(2, BUTTON, "Advanced", [16.0, 727.0, 358.0, 52.0]) });
+        let tree = read(&elements, SCREEN, false);
+        assert!(node(&tree, "Settings").heading);
+        assert!(!node(&tree, "Advanced").heading);
+    }
+
+    /// What iOS 26.2 lists for the Done button of a SwiftUI toolbar, and for a React Native view around a button of its own.
+    #[test]
+    fn a_view_named_after_the_button_it_holds_gives_its_name_to_the_button_alone() {
+        let named =
+            |depth: u32, kind: u16, identifier: &str, label: &str, frame: [f64; 4]| Element { identifier: identifier.into(), ..el(depth, kind, label, frame) };
+        let bar = [316.0, 66.0, 66.0, 36.0];
+        let mut elements = app();
+        elements.extend([
+            named(2, OTHER, "native-done", "Done", bar),
+            el(3, OTHER, "", bar),
+            named(4, BUTTON, "native-done", "Done", bar),
+            named(2, OTHER, "row", "Row", [0.0, 200.0, 390.0, 60.0]),
+            named(3, BUTTON, "row", "Open", [300.0, 210.0, 80.0, 40.0]),
+        ]);
+        let tree = read(&elements, SCREEN, false);
+        let found: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.role.as_str(), node.identifier.as_deref(), node.label.as_deref())).collect();
+        let done = (Some("native-done"), Some("Done"));
+        assert_eq!(
+            found,
+            [
+                ("Other", None, None),
+                ("Other", None, None),
+                ("Button", done.0, done.1),
+                ("Other", Some("row"), Some("Row")),
+                ("Button", Some("row"), Some("Open"))
+            ]
+        );
     }
 
     #[test]
@@ -1352,6 +1528,23 @@ mod tests {
         // A tab bar controller holds the screen of its tab in a view of the same class, after the bar.
         let tabs = [el(2, OTHER, "", full), el(3, BUTTON, "Sign out", [0.0, 791.0, 402.0, 83.0]), of(PRESENTATION, el(3, OTHER, "", full))];
         assert!(hittable(&[app().as_slice(), &tabs].concat()));
+    }
+
+    /// Frames and classes of a UIKit page sheet on iOS 26.2. A tap at an offset from the dimmed part starts at its corner.
+    #[test]
+    fn the_view_that_dims_what_is_behind_a_sheet_reaches_no_further_than_the_screen() {
+        let of = |class: &str, element: Element| Element { class: class.into(), ..element };
+        let mut elements = app();
+        elements.extend([
+            of(PRESENTATION, el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0])),
+            of(DIMMING, Element { identifier: AROUND_POPOVER.into(), ..el(3, OTHER, "", [-390.0, -844.0, 1170.0, 2532.0]) }),
+            of(PRESENTED, el(3, OTHER, "", [0.0, 422.0, 390.0, 422.0])),
+            el(4, BUTTON, "Close", [20.0, 500.0, 300.0, 40.0]),
+        ]);
+        let tree = read(&elements, SCREEN, false);
+        let dimmed = tree.nodes.iter().find(|node| node.identifier.as_deref() == Some(AROUND_POPOVER)).expect("the dimmed part");
+        assert_eq!(dimmed.rect, SCREEN.rect());
+        assert_eq!(node(&tree, "Close").rect, elements[5].frame);
     }
 
     #[test]
@@ -1507,6 +1700,113 @@ mod tests {
         modals.stand_in_for_first(pid, &mut elements);
         let shown: Vec<_> = elements[2..].iter().map(|element| (element.class.as_str(), element.address.as_str())).collect();
         assert_eq!(shown, [(PRESENTATION, "window"), (PRESENTATION, "login"), (DIMMING, "")], "the app came up with a modal screen");
+    }
+
+    /// Classes of UIKit on iOS 26.2: a screen that fills the display over the first one, and a sheet of half the height over it.
+    #[test]
+    fn a_screen_in_front_of_a_modal_one_is_read_though_uikit_leaves_it_out() {
+        let held = |class: &str, address: &str, inside: &str| {
+            let part = |class: &str, address: &str, depth: u32| Element {
+                class: class.into(),
+                address: address.into(),
+                ..el(depth, OTHER, "", [0.0, 0.0, 390.0, 844.0])
+            };
+            vec![part(PRESENTATION, address, 2), part(class, "", 3), el(4, BUTTON, inside, [20.0, 500.0, 300.0, 40.0])]
+        };
+        let screen = |parts: &[&[Element]]| {
+            let mut elements = app();
+            elements[1].address = "window".into();
+            [elements, parts.concat()].concat()
+        };
+        let windows = |parts: &[&[Element]]| screen(parts).into_iter().filter(|element| element.depth <= 2).collect::<Vec<_>>();
+        let (root, cover, sheet) = (held(PRESENTED, "root", "Open"), held("UIView", "cover", "Behind"), held(DIMMING, "sheet", "Close"));
+        let pid = std::process::id() as i32;
+        let mut modals = Modals::default();
+        modals.note(pid, &screen(&[&root]));
+        assert_eq!(modals.hides(pid, &screen(&[&root])), None);
+        // UIKit lists the modal screen alone, with the sheet over it or without.
+        let read = screen(&[&cover]);
+        modals.note(pid, &read);
+        assert_eq!(modals.hides(pid, &read), Some(false));
+        assert!(!has_in_front_of_modal(&read, &windows(&[&root, &cover])));
+        assert!(has_in_front_of_modal(&read, &windows(&[&root, &cover, &sheet])));
+        assert!(!has_in_front_of_modal(&read, &windows(&[&root, &sheet])), "the modal screen went in between");
+        let mut everything = screen(&[&root, &cover, &sheet]);
+        modals.leave_out_what_is_behind(pid, &mut everything);
+        let buttons: Vec<_> = everything.iter().filter(|element| element.kind == BUTTON).map(|element| element.label.as_str()).collect();
+        assert_eq!(buttons, ["Behind", "Close"]);
+    }
+
+    /// Classes of UIKit on iOS 26.2: the popover of a compact date picker over the screen that holds the picker.
+    #[test]
+    fn a_popover_leaves_the_rest_of_the_screen_to_read_and_takes_its_touches() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let of = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", full) };
+        let mut window = app();
+        window[1].address = "window".into();
+        let root = [
+            of(PRESENTATION, "root", 2),
+            of(PRESENTED, "", 3),
+            el(4, STATIC_TEXT, "date: 2026-01-01", [20.0, 100.0, 300.0, 20.0]),
+            el(4, BUTTON, "Under", [40.0, 320.0, 100.0, 40.0]),
+            el(4, BUTTON, "Save", [20.0, 700.0, 300.0, 40.0]),
+        ];
+        let picker = [
+            of(PRESENTATION, "picker", 2),
+            of("_UIDatePickerContainerView", "", 3),
+            of("UIView", "", 4),
+            Element { class: DATE_PLATTER.into(), ..el(5, OTHER, "", [20.0, 300.0, 350.0, 330.0]) },
+            el(6, BUTTON, "15", [100.0, 400.0, 40.0, 40.0]),
+            Element { identifier: AROUND_POPOVER.into(), ..el(4, BUTTON, "dismiss popup", full) },
+        ];
+        let screen = |parts: &[&[Element]]| [window.as_slice(), parts.concat().as_slice()].concat();
+        let pid = std::process::id() as i32;
+        let mut modals = Modals::default();
+        modals.note(pid, &screen(&[&root]));
+        // UIKit lists the popover alone.
+        let read_alone = screen(&[&picker]);
+        modals.note(pid, &read_alone);
+        assert_eq!(modals.hides(pid, &read_alone), Some(true));
+        let mut everything = screen(&[&root, &picker]);
+        modals.leave_out_what_is_behind(pid, &mut everything);
+        let tree = read(&everything, SCREEN, false);
+        let hittable: Vec<_> = tree.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
+        assert_eq!(hittable, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
+    }
+
+    /// A screen that fills the display can open a popover before it was read once. UIKit lists the popover alone then, and no
+    /// read has said that the screen in between hides the first one.
+    #[test]
+    fn a_popover_brings_back_nothing_from_behind_the_screen_it_opened_on() {
+        let full = [0.0, 0.0, 390.0, 844.0];
+        let of = |class: &str, address: &str, depth: u32| Element { class: class.into(), address: address.into(), ..el(depth, OTHER, "", full) };
+        let mut window = app();
+        window[1].address = "window".into();
+        let root = [of(PRESENTATION, "root", 2), of(PRESENTED, "", 3), el(4, STATIC_TEXT, "first screen", [20.0, 100.0, 300.0, 20.0])];
+        let cover = [of(PRESENTATION, "cover", 2), of("UIView", "", 3), el(4, STATIC_TEXT, "date: 2026-01-01", [20.0, 100.0, 300.0, 20.0])];
+        let picker = [
+            of(PRESENTATION, "picker", 2),
+            of("_UIDatePickerContainerView", "", 3),
+            of("UIView", "", 4),
+            Element { class: DATE_PLATTER.into(), ..el(5, OTHER, "", [20.0, 300.0, 350.0, 330.0]) },
+            el(6, BUTTON, "15", [100.0, 400.0, 40.0, 40.0]),
+            Element { identifier: AROUND_POPOVER.into(), ..el(4, BUTTON, "dismiss popup", full) },
+        ];
+        let screen = |parts: &[&[Element]]| [window.as_slice(), parts.concat().as_slice()].concat();
+        let pid = std::process::id() as i32;
+        for cover_was_read in [false, true] {
+            let mut modals = Modals::default();
+            modals.note(pid, &screen(&[&root]));
+            if cover_was_read {
+                modals.note(pid, &screen(&[&cover]));
+            }
+            modals.note(pid, &screen(&[&picker]));
+            let mut everything = screen(&[&root, &cover, &picker]);
+            modals.leave_out_what_is_behind(pid, &mut everything);
+            let tree = read(&everything, SCREEN, false);
+            let shown: Vec<_> = tree.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
+            assert_eq!(shown, [("date: 2026-01-01", false), ("15", true), ("dismiss popup", true)], "the screen was read before: {cover_was_read}");
+        }
     }
 
     /// UIKit gives the address of a view that is gone to the next one, and that one need not be modal.

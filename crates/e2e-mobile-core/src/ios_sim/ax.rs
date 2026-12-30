@@ -6,7 +6,10 @@
 
 use super::device::{Device, SERVICE_STARTS, TICK, process_name};
 use super::objc::*;
-use super::tree::{Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, kind, overflow_candidates, proves_overflow, shows_what_is_behind};
+use super::tree::{
+    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, has_in_front_of_modal, kind, overflow_candidates, proves_overflow,
+    shows_what_is_behind,
+};
 use crate::call::Call;
 use crate::types::*;
 use block2::RcBlock;
@@ -52,11 +55,15 @@ mod attribute {
     pub const AUTOMATION_TYPE: i64 = 5058;
     pub const ALL: [i64; 12] =
         [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER, IN_TRANSITION, EXPANDED];
+    /// What tells one element from another, and what it is.
+    pub const PLACE: [i64; 3] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE];
 }
 
 /// UIKit builds an element for every row of a table, on screen or not, so a very long list needs an end.
 const MAX_CHILDREN: u32 = 1000;
 const MAX_DEPTH: u32 = 250;
+/// How many levels a read has that ends with what each window of an app holds.
+const WINDOWS_DEPTH: u32 = 3;
 
 /// How deep web pages and widgets inside one another are followed.
 const MAX_NESTING: u32 = 4;
@@ -201,20 +208,35 @@ impl Accessibility {
         if front.behind_modals {
             return self.whole(app, elements, front, call).map(Some);
         }
+        let all = Extent { behind_modals: true, ..front };
         if !shows_what_is_behind(&elements.list) {
             // A long list that was cut says as much of the presentations. One that was cut above them does not.
             if !elements.keyboard_truncated {
                 self.modals.note(app.pid, &elements.list);
             }
-            let mut whole = self.whole(app, elements, front, call)?;
-            self.modals.stand_in_for_first(app.pid, &mut whole.list);
-            return Ok(Some(whole));
+            if !self.misses(app, &elements.list, all, call)? {
+                let mut whole = self.whole(app, elements, front, call)?;
+                self.modals.stand_in_for_first(app.pid, &mut whole.list);
+                return Ok(Some(whole));
+            }
         }
-        let all = Extent { behind_modals: true, ..front };
         let Some(elements) = self.tree(&app.element, all, call)? else { return Ok(None) };
         let mut whole = self.whole(app, elements, all, call)?;
         self.modals.leave_out_what_is_behind(app.pid, &mut whole.list);
         Ok(Some(whole))
+    }
+
+    /// Whether a read that left out what is behind a modal screen lacks some of what the user sees: what that screen leaves
+    /// in view of the ones behind it, or a screen in front of it that is not modal itself, which UIKit leaves out as well.
+    fn misses(&self, app: &App, read: &[Element], all: Extent, call: &Call) -> Outcome<bool> {
+        match self.modals.hides(app.pid, read) {
+            None => Ok(false),
+            Some(true) => Ok(true),
+            Some(false) => {
+                let windows = self.read(&app.element, &attribute::PLACE, WINDOWS_DEPTH, all, call)?;
+                Ok(windows.is_some_and(|windows| has_in_front_of_modal(read, &windows.list)))
+            }
+        }
     }
 
     /// The whole tree, with what is behind a modal screen.
@@ -261,7 +283,11 @@ impl Accessibility {
     }
 
     fn tree(&self, element: &AnyObject, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
-        let Some(root) = self.raw_tree(element, &attribute::ALL, MAX_DEPTH, extent, call)? else { return Ok(None) };
+        self.read(element, &attribute::ALL, MAX_DEPTH, extent, call)
+    }
+
+    fn read(&self, element: &AnyObject, attributes: &[i64], max_depth: u32, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
+        let Some(root) = self.raw_tree(element, attributes, max_depth, extent, call)? else { return Ok(None) };
         guard("reading the accessibility tree", || {
             let mut read = Elements { list: Vec::with_capacity(256), truncated: false, keyboard_truncated: false };
             if let Some(root) = as_dict(&root) {

@@ -66,6 +66,24 @@ pub fn subtree_ends<T: Nested>(nodes: &[T]) -> Vec<usize> {
     ends
 }
 
+/// Leaves the identifier of a view to the part of it that has the same one and the same frame, and its label too when that
+/// is the same. On iOS 26 SwiftUI names the view that holds a button of its toolbar after that button: one identifier would
+/// find two.
+pub fn name_held_alone(nodes: &mut [RawNode], ends: &[usize]) {
+    for at in 0..nodes.len() {
+        let holder = &nodes[at];
+        if holder.role != ElementType::Other.name() || holder.identifier.is_none() {
+            continue;
+        }
+        let held = nodes[at + 1..ends[at]].iter().find(|part| part.identifier == holder.identifier && part.rect == holder.rect);
+        let Some(same_label) = held.map(|held| held.label == holder.label) else { continue };
+        nodes[at].identifier = None;
+        if same_label {
+            nodes[at].label = None;
+        }
+    }
+}
+
 /// The roles React Native spells into the value of a view that UIKit has no trait for.
 const REACT_NATIVE_ROLES: [&str; 16] = [
     "alert",

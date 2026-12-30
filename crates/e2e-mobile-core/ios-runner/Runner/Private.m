@@ -170,7 +170,7 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   return NO;
 }
 
-+ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth error:(NSError **)error {
++ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals error:(NSError **)error {
   // Never ask for `children`: XPC cannot decode that reply and drops it, and the call then hangs for a minute. The tree
   // comes without asking.
   static NSArray *attributes;
@@ -185,6 +185,7 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
     id client = [XCUIDevice.sharedDevice accessibilityInterface];
     NSMutableDictionary *parameters = [NSMutableDictionary dictionaryWithDictionary:[client defaultParameters] ?: @{}];
     parameters[@"maxDepth"] = @(maxDepth);
+    if (behindModals) parameters[@"snapshotKeyHonorModalViews"] = @NO;
     NSError *inner = nil;
     id result = [client requestSnapshotForElement:[NSClassFromString(@"XCAccessibilityElement") elementWithProcessIdentifier:pid] attributes:attributes parameters:parameters error:&inner];
     failure = inner;
@@ -198,7 +199,13 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   id object = node;
   NSInteger flags = 0;
   if ([object respondsToSelector:@selector(hasKeyboardFocus)] && [object hasKeyboardFocus]) flags |= 1;
-  if ([object respondsToSelector:@selector(traits)] && ([object traits] & UIAccessibilityTraitHeader)) flags |= 2;
+  uint64_t traits = [object respondsToSelector:@selector(traits)] ? [object traits] : 0;
+  if (traits & UIAccessibilityTraitHeader) flags |= 2;
+  // 4 is taken: the snapshot marks a scroller that overflows with it.
+  if (traits & UIAccessibilityTraitLink) flags |= 8;
+  // The traits of a field that takes text, and of a text view: neither has a public name.
+  if (traits & (1ULL << 18)) flags |= 16;
+  if (traits & (1ULL << 47)) flags |= 32;
   return flags;
 }
 

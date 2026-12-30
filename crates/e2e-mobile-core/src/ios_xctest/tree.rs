@@ -3,13 +3,15 @@
 //! The runner reports what accessibility says and decides nothing. What a tap reaches, what the keyboard covers, and
 //! what React Native means by a value are worked out here.
 
-use crate::ios_tree::{ElementType, Spoken, spoken, subtree_ends, toggled};
+use crate::ios_tree::{ElementType, Spoken, name_held_alone, spoken, subtree_ends, toggled};
 use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Point, RawNode, RawSnapshot, Rect, ViewportSize};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
 use std::ops::Range;
 
 pub const SPRINGBOARD: &str = "com.apple.springboard";
+/// The identifier UIKit gives to what is around a sheet or a popover, where a tap dismisses it.
+const AROUND_PRESENTED: &str = "PopoverDismissRegion";
 
 /// What the runner answers to `snapshot`.
 #[derive(Debug, Deserialize)]
@@ -24,6 +26,9 @@ pub struct Capture {
     #[serde(rename = "keyboardTruncated")]
     keyboard_truncated: Option<bool>,
     nodes: Vec<Row>,
+    /// The rows of the screen that a popover in front of it leaves in view. The popover takes their touches.
+    #[serde(skip)]
+    behind_popover: Range<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -68,6 +73,77 @@ impl<'de> Deserialize<'de> for Row {
     }
 }
 
+/// What the runner says of a node beside its type, as bits of a row's flags.
+mod flag {
+    pub const DISABLED: u32 = 1;
+    pub const SELECTED: u32 = 2;
+    pub const FOCUSED: u32 = 4;
+    pub const HEADING: u32 = 8;
+    pub const OVERFLOWS: u32 = 16;
+    pub const LINK: u32 = 32;
+    /// UIKit gives it to a text field, also a disabled one, and to a text view only while that can be edited.
+    pub const TAKES_TEXT: u32 = 64;
+    /// UIKit gives it to a text view, unless its app sets the traits.
+    pub const TEXT_VIEW: u32 = 128;
+}
+
+/// Takes the trait of a heading or a link from what is part of one that says the same: React Native lists the words of a
+/// text again under it, and all that is in a link or a heading of a web page has its trait too.
+fn leave_parts(rows: &mut [Row]) {
+    let label = |row: &Row| row.texts[1].clone().unwrap_or_default();
+    let mut open: Vec<usize> = Vec::new();
+    let mut parts: Vec<u32> = Vec::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        while open.pop_if(|last| rows[*last].depth >= row.depth).is_some() {}
+        let is_part_of = |flag: &u32| open.iter().any(|holder| rows[*holder].flags & flag != 0 && label(&rows[*holder]).contains(&label(row)));
+        parts.push([flag::HEADING, flag::LINK].into_iter().filter(|flag| row.flags & flag != 0).filter(is_part_of).sum());
+        open.push(at);
+    }
+    for (row, parts) in rows.iter_mut().zip(parts) {
+        row.flags &= !parts;
+    }
+}
+
+/// A popover that hides the screen it opened on from VoiceOver, as the calendar of a compact date picker does. UIKit lists
+/// it alone then, with a button around it that dismisses it. A sheet has a view there that dims, and is larger than the
+/// screen.
+struct Popover {
+    /// Where the child of its window that holds it starts.
+    held: usize,
+    /// What it covers of the screen.
+    panel: Rect,
+    /// Its window lists nothing before it.
+    alone: bool,
+}
+
+impl Popover {
+    fn of(rows: &[Row]) -> Option<Self> {
+        let kind = |row: &Row| ElementType::from_raw(row.kind);
+        let around = rows.iter().position(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED) && kind(row) == ElementType::Button)?;
+        let window = rows[..around].iter().rposition(|row| kind(row) == ElementType::Window)?;
+        let held = rows[..around].iter().rposition(|row| row.depth == rows[window].depth + 1).filter(|held| *held > window)?;
+        // The views that hold the panel fill the screen, as the button around it does.
+        let panel = rows[held..around].iter().map(|row| row.rect).find(|rect| !rect.is_empty() && *rect != rows[held].rect)?;
+        Some(Self { held, panel, alone: held == window + 1 })
+    }
+}
+
+/// Which rows of a screen a panel in front of it leaves in view: those with a part on the screen that it does not reach,
+/// and the ones they are in. A row with nothing to see says nothing of the ones it is in.
+fn in_view(rows: &[Row], screen: Rect, panel: Rect) -> Vec<bool> {
+    let mut kept = vec![false; rows.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        while open.pop_if(|last| rows[*last].depth >= row.depth).is_some() {}
+        let seen = row.rect.clip(&screen);
+        if !seen.is_empty() && !panel.overlaps(&seen) {
+            open.iter().chain([&at]).for_each(|at| kept[*at] = true);
+        }
+        open.push(at);
+    }
+    kept
+}
+
 pub fn takes_text(role: &str) -> bool {
     matches!(role, "TextField" | "SecureTextField" | "SearchField" | "TextView")
 }
@@ -77,17 +153,30 @@ fn scrolls(role: &str) -> bool {
 }
 
 fn node(index: usize, row: Row) -> RawNode {
-    let role = ElementType::from_raw(row.kind).name();
+    let has = |flag: u32| row.flags & flag != 0;
+    // A text that its app says is a link, as React Native does for a `Text` with that role. UIKit types it by what it draws.
+    let kind = match ElementType::from_raw(row.kind) {
+        ElementType::StaticText if has(flag::LINK) => ElementType::Link,
+        kind => kind,
+    };
+    let role = kind.name();
     let [identifier, label, value, placeholder] = row.texts;
     let mut node = RawNode::new(index as u32, row.depth, role);
     node.rect = row.rect;
-    node.enabled = row.flags & 1 == 0;
-    node.selected = row.flags & 2 != 0;
-    node.focused = row.flags & 4 != 0;
-    node.heading = row.flags & 8 != 0;
+    node.enabled = !has(flag::DISABLED);
+    node.selected = has(flag::SELECTED);
+    node.focused = has(flag::FOCUSED);
+    // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says what
+    // a tap does.
+    node.heading = has(flag::HEADING) && kind != ElementType::Button;
     node.scrollable = scrolls(role);
-    node.overflows = node.scrollable && row.flags & 16 != 0;
+    node.overflows = node.scrollable && has(flag::OVERFLOWS);
     node.secure = role == "SecureTextField";
+    node.editable = match takes_text(role) {
+        true if has(flag::TAKES_TEXT) => Some(true),
+        true if role == "TextView" && has(flag::TEXT_VIEW) => Some(false),
+        _ => None,
+    };
     match role {
         "Switch" | "Toggle" | "CheckBox" | "RadioButton" => node.checked = value.as_deref().and_then(toggled),
         role if takes_text(role) => node.hint_showing = placeholder.is_some() && (value == placeholder || value.is_none()),
@@ -135,6 +224,28 @@ impl Capture {
         Some(value.as_ref().filter(|value| Some(*value) != placeholder.as_ref()).map_or(0, |value| value.chars().count()))
     }
 
+    /// Whether this read has a popover alone, which hides the screen it opened on from VoiceOver. One that comes with that
+    /// screen hides nothing.
+    pub fn has_popover_alone(&self) -> bool {
+        Popover::of(&self.nodes).is_some_and(|popover| popover.alone)
+    }
+
+    /// Puts behind a popover what it leaves in view of the screen it opened on, out of a read of `everything`. That is what
+    /// its window holds right before it: what is further back was behind that screen already.
+    pub fn with_screen_behind_popover(mut self, everything: Capture) -> Self {
+        let (Some(here), Some(there)) = (Popover::of(&self.nodes), Popover::of(&everything.nodes)) else { return self };
+        let mut rows = everything.nodes;
+        let top = rows[there.held].depth;
+        let behind = rows[..there.held].iter().rposition(|row| row.depth <= top).filter(|behind| rows[*behind].depth == top);
+        let Some(behind) = behind.filter(|_| self.nodes[here.held].depth == top) else { return self };
+        let mut kept = in_view(&rows[behind..there.held], rows[0].rect, there.panel).into_iter();
+        let shown: Vec<Row> = rows.drain(behind..there.held).filter(|_| kept.next() == Some(true)).collect();
+        self.behind_popover = here.held..here.held + shown.len();
+        self.nodes.splice(here.held..here.held, shown);
+        self.truncated |= everything.truncated;
+        self
+    }
+
     pub fn into_snapshot(mut self, capture_ms: f64) -> RawSnapshot {
         let root = self.nodes.first().map(|row| row.rect).unwrap_or_default();
         let orientation = match self.orientation {
@@ -159,11 +270,20 @@ impl Capture {
             let frames = self.nodes.iter_mut().map(|row| (row.depth, &mut row.rect));
             crate::facing::face_user(frames, orientation, ViewportSize { width: short, height: long });
         }
+        // UIKit makes the view that dims what is behind a sheet three times as wide and as tall as the screen. All of it that
+        // is there to see or to tap is on the screen.
+        let screen = viewport.rect();
+        let around = self.nodes.iter_mut().filter(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED));
+        around.for_each(|row| row.rect = row.rect.clip(&screen));
+        leave_parts(&mut self.nodes);
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
+        type_menu_buttons(&mut nodes, &ends);
+        name_held_alone(&mut nodes, &ends);
+        leave_page_fields(&mut nodes, &ends);
         let keyboard = mark_keyboard(&mut nodes, &ends, viewport, self.keyboard_truncated.unwrap_or(self.truncated));
         mark_hidden(&mut nodes, &ends);
-        mark_hittable(&mut nodes, &ends, viewport, keyboard);
+        mark_hittable(&mut nodes, &ends, viewport, keyboard, &self.behind_popover);
         mark_invisible(&mut nodes, viewport);
         RawSnapshot {
             app_name: nodes.first().and_then(|root| root.label.clone()),
@@ -178,6 +298,27 @@ impl Capture {
             truncated: self.truncated,
             warnings: Vec::new(),
             capture_ms,
+        }
+    }
+}
+
+/// Types the button of a SwiftUI menu as the pop-up button it is, which iOS 27 types as any other button. It is the button
+/// around the one that opens the menu and has no name, and that one alone is in it.
+fn type_menu_buttons(nodes: &mut [RawNode], ends: &[usize]) {
+    for at in 0..nodes.len().saturating_sub(1) {
+        let inside = &nodes[at + 1];
+        let opens = inside.role == "Button" && inside.identifier.is_none() && inside.label.is_none() && ends[at + 1] == ends[at];
+        if opens && nodes[at].role == "Button" {
+            nodes[at].role = ElementType::PopUpButton.name().into();
+        }
+    }
+}
+
+/// Says nothing of whether a field of a web page takes text: WebKit gives it the trait whether it is read-only or not.
+fn leave_page_fields(nodes: &mut [RawNode], ends: &[usize]) {
+    for page in 0..nodes.len() {
+        if nodes[page].role == "WebView" {
+            nodes[page + 1..ends[page]].iter_mut().for_each(|node| node.editable = None);
         }
     }
 }
@@ -277,7 +418,7 @@ fn scroll_bar(node: &RawNode) -> Option<ScrollBar> {
 }
 
 /// Marks what a tap at its own center reaches.
-fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, keyboard: KeyboardInfo) {
+fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, keyboard: KeyboardInfo, behind_popover: &Range<usize>) {
     let alert = alert(nodes).map(|at| at..ends[at]);
     let bars: Vec<Bar> = (0..nodes.len()).filter_map(|at| Bar::at(nodes, ends, at, viewport)).collect();
     // The scrollers around the current node, with their depth, frame, and whether they clip to their bounds.
@@ -291,7 +432,7 @@ fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, 
         let behind_alert = alert.as_ref().is_some_and(|alert| !alert.contains(&at));
         let under_bar = !around.is_empty() && bars.iter().any(|bar| bar.covers(at, center));
         let shown = !node.rect.is_empty() && viewport.contains(center) && around.iter().all(|(_, frame, clips)| !*clips || frame.contains(center));
-        node.hittable = node.enabled && shown && !under_keyboard && !behind_alert && !under_bar;
+        node.hittable = node.enabled && shown && !under_keyboard && !behind_alert && !under_bar && !behind_popover.contains(&at);
         if node.scrollable && !node.rect.is_empty() {
             around.push((node.depth, node.rect, !node.overflows));
         }
@@ -462,6 +603,170 @@ mod tests {
         assert!(read.nodes[2].heading);
         assert_eq!(read.nodes[3].role, "Other");
         assert!(serde_json::from_value::<Row>(json!([1, 9, 0, 10])).is_err());
+    }
+
+    /// Rows of a React Native `Text` with a role on an iPhone 16 with iOS 27.3: the words are listed again under it.
+    #[test]
+    fn a_text_that_is_a_heading_or_a_link_is_one_and_the_words_under_it_are_not_another() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 48, 8, 12, 262, 378, 18, "heading-main", "Invoices"],
+                [2, 48, 8, 12, 262, 378, 18, "", "Invoices"],
+                [1, 48, 32, 129, 301, 75, 18, "link-out", "Billing help"],
+                [2, 48, 32, 129, 301, 75, 18, "", "Billing help"],
+                [1, 48, 0, 12, 400, 300, 48, "terms", "Read the Terms of Service."],
+                [2, 42, 32, 100, 400, 75, 24, "", "Terms of Service"],
+                [1, 1, 8, 12, 500, 300, 48, "", "Plans"],
+                [2, 48, 8, 12, 500, 300, 20, "", "Monthly"],
+                [1, 9, 8, 16, 600, 370, 52, "advanced-group", "Advanced"]
+            ]),
+        );
+        let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
+        let (text, link) = (("StaticText", false), ("Link", false));
+        assert_eq!(roles, [("StaticText", true), text, link, text, text, link, ("Other", true), ("StaticText", true), ("Button", false)]);
+    }
+
+    /// As an iPhone 16 with iOS 27.3 reports the dimmed part around a UIKit page sheet: one screen further out on every side.
+    #[test]
+    fn the_view_that_dims_what_is_behind_a_sheet_reaches_no_further_than_the_screen() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"],
+                [1, 1, 0, 0, 400, 400, 400, "", "sheet"],
+                [2, 9, 0, 20, 500, 300, 40, "", "Close"]
+            ]),
+        );
+        assert_eq!(read.nodes[1].rect, Rect { x: 0.0, y: 0.0, width: 400.0, height: 800.0 });
+        assert_eq!(read.nodes[3].rect, Rect { x: 20.0, y: 500.0, width: 300.0, height: 40.0 });
+    }
+
+    /// As an iPhone 16 with iOS 27.3 lists the calendar of a compact date picker: alone, and in a read of everything after
+    /// the screen it opened on, which comes after a view of the window that holds none of the app.
+    #[test]
+    fn a_popover_leaves_the_rest_of_the_screen_to_read_and_takes_its_touches() {
+        let capture = |rows: &[&[Value]]| {
+            let nodes = [&[json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), json!([1, 4, 0, 0, 0, 400, 800])], rows.concat().as_slice()].concat();
+            let read = json!({ "app": "com.example.shop", "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": nodes });
+            serde_json::from_value::<Capture>(read).unwrap()
+        };
+        let screen = [
+            json!([2, 1, 0, 0, 0, 400, 800]),
+            json!([3, 9, 0, 20, 40, 100, 40, "", "Back"]),
+            json!([2, 1, 0, 0, 0, 400, 800]),
+            json!([3, 1, 0, 0, 0, 400, 800]),
+            json!([4, 48, 0, 20, 100, 300, 20, "", "date: 2026-01-01"]),
+            json!([4, 9, 0, 40, 320, 100, 40, "", "Under"]),
+            json!([4, 9, 0, 40, 380, 100, 40, "", "Under, with an empty image"]),
+            json!([5, 43, 0, 0, 0, 0, 0]),
+            json!([4, 46, 0, 40, 440, 300, 100, "", "Under, with a card past the screen"]),
+            json!([5, 9, 0, 430, 450, 100, 80, "", "Card past the screen"]),
+            json!([3, 9, 0, 20, 700, 300, 40, "", "Save"]),
+        ];
+        let popover = [
+            json!([2, 1, 0, 0, 0, 400, 800]),
+            json!([3, 1, 0, 0, 0, 400, 800]),
+            json!([4, 1, 0, 20, 300, 350, 330]),
+            json!([5, 9, 0, 100, 400, 40, 40, "", "15"]),
+            json!([3, 9, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
+        ];
+        let alone = capture(&[&popover]);
+        assert!(alone.has_popover_alone() && !capture(&[&screen]).has_popover_alone() && !capture(&[&screen, &popover]).has_popover_alone());
+        let read = alone.with_screen_behind_popover(capture(&[&screen, &popover])).into_snapshot(1.0);
+        let taps: Vec<_> = read.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
+        assert_eq!(taps, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
+        // A sheet has no button around it, and is all there is to read.
+        let sheet = [json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"]), json!([3, 1, 0, 0, 400, 400, 400])];
+        assert!(!capture(&[&sheet]).has_popover_alone());
+    }
+
+    /// As an iPhone 16 with iOS 27.3 lists a SwiftUI menu and a plain button in the rows of a list.
+    #[test]
+    fn the_button_around_the_one_that_opens_a_menu_is_a_pop_up_button() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 9, 0, 16, 153, 361, 52, "actions-menu", "Actions"],
+                [2, 9, 0, 36, 169, 57, 20],
+                [3, 48, 0, 36, 169, 57, 20, "", "Actions"],
+                [1, 9, 0, 16, 263, 361, 52, "context-row", "Quarterly report"],
+                [2, 48, 0, 39, 278, 159, 23, "", "Quarterly report"],
+                [1, 9, 0, 16, 373, 361, 52, "", "Stepper"],
+                [2, 9, 0, 36, 389, 57, 20, "", "Increment"],
+                [1, 9, 0, 16, 483, 361, 52, "", "Last"]
+            ]),
+        );
+        let roles: Vec<_> = read.nodes.iter().skip(1).map(|node| node.role.as_str()).collect();
+        assert_eq!(roles, ["PopUpButton", "Button", "StaticText", "Button", "StaticText", "Button", "Button", "Button"]);
+    }
+
+    /// As iOS 26.2 lists the Done button of a SwiftUI toolbar on a simulator, and a React Native view around a button of its
+    /// own. No iPhone with iOS 26 was there to read one from.
+    #[test]
+    fn a_view_named_after_the_button_it_holds_gives_its_name_to_the_button_alone() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 1, 0, 316, 66, 66, 36, "native-done", "Done"],
+                [2, 1, 0, 316, 66, 66, 36],
+                [3, 9, 0, 316, 66, 66, 36, "native-done", "Done"],
+                [1, 1, 0, 0, 200, 390, 60, "row", "Row"],
+                [2, 9, 0, 300, 210, 80, 40, "row", "Open"]
+            ]),
+        );
+        let found: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.role.as_str(), node.identifier.as_deref(), node.label.as_deref())).collect();
+        let done = (Some("native-done"), Some("Done"));
+        assert_eq!(
+            found,
+            [
+                ("Other", None, None),
+                ("Other", None, None),
+                ("Button", done.0, done.1),
+                ("Other", Some("row"), Some("Row")),
+                ("Button", Some("row"), Some("Open"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_says_whether_it_takes_text_where_uikit_does() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800, "", "Shop"],
+                [1, 49, 64, 13, 100, 376, 42, "", "field"],
+                [1, 49, 65, 13, 150, 376, 42, "", "disabled"],
+                [1, 50, 64, 13, 200, 376, 42, "", "password"],
+                [1, 52, 192, 13, 250, 376, 42, "", "notes"],
+                [1, 52, 128, 13, 300, 376, 42, "", "terms"],
+                [1, 52, 0, 13, 350, 376, 42, "", "own traits"],
+                [1, 9, 64, 13, 400, 376, 42, "", "button"],
+                [1, 58, 0, 0, 450, 400, 300, "", "page"],
+                [2, 49, 64, 13, 500, 376, 42, "", "of a page"]
+            ]),
+        );
+        let editable: Vec<_> = read.nodes.iter().skip(1).map(|node| (node.label.as_deref().unwrap_or_default(), node.editable)).collect();
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(
+            editable,
+            [
+                ("field", yes),
+                ("disabled", yes),
+                ("password", yes),
+                ("notes", yes),
+                ("terms", no),
+                ("own traits", None),
+                ("button", None),
+                ("page", None),
+                ("of a page", None)
+            ]
+        );
+        assert!(!read.nodes[2].enabled);
     }
 
     /// SpringBoard turns with the device, and the window of its alert does not.
