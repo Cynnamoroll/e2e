@@ -5,7 +5,7 @@ import { raceTimeout } from '../network-trace.ts';
 import { lowercaseNames } from '../protected-app.ts';
 import type { RequestTrackerHub, TrackedResponseSource } from '../request-tracker.ts';
 import type { WebRequest } from '../browser.ts';
-import { loadFromCache, refetchable, requestView } from './network.ts';
+import { EventOrder, loadFromCache, readPostData, refetchable, requestView } from './network.ts';
 import { statusPhrase } from './status-phrase.ts';
 
 const REDIRECT_BODY = 'Response body is unavailable for redirect responses';
@@ -47,6 +47,7 @@ async function readBody(hop: Hop, response: Protocol.Network.Response, fulfilled
 
 export class CdpRequestFeed {
   private readonly hops = new Map<string, Hop>();
+  private readonly order = new EventOrder();
 
   constructor(private readonly hub: RequestTrackerHub) {}
 
@@ -56,7 +57,7 @@ export class CdpRequestFeed {
   }
 
   private listen(session: Session, isLeftOut: () => boolean, fulfilledBody: (requestId: string) => Buffer | undefined): void {
-    const { hops, hub } = this;
+    const { hops, hub, order } = this;
     const forget = (requestId: string): Hop | undefined => {
       const hop = hops.get(requestId);
       hops.delete(requestId);
@@ -67,7 +68,8 @@ export class CdpRequestFeed {
         if (!gone(hop)) continue;
         hops.delete(requestId);
         hop.end(bodyFailure);
-        hub.failed(hop, failure, Math.max(0, Date.now() - hop.announcedMs));
+        const durationMs = Math.max(0, Date.now() - hop.announcedMs);
+        order.run(() => hub.failed(hop, failure, durationMs));
       }
     };
     session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, type, timestamp, wallTime, initiator, frameId, loaderId }) => {
@@ -75,7 +77,8 @@ export class CdpRequestFeed {
       if (previous !== undefined) {
         if (redirectResponse === undefined) return;
         hops.delete(requestId);
-        hub.response(previous, this.response(previous, redirectResponse, timestamp));
+        const source = this.response(previous, redirectResponse, timestamp);
+        order.run(() => hub.response(previous, source));
         previous.end(REDIRECT_BODY);
       }
       if (!hub.active || initiator.type === 'preflight' || /^data:/i.test(request.url) || isLeftOut()) return;
@@ -84,14 +87,18 @@ export class CdpRequestFeed {
       const view = requestView(request);
       const hop: Hop = { requestId, session, request: view, announcedUrl: request.url, resourceType: type, frameId, loaderId, startTimestamp: timestamp, announcedMs: Date.now(), bodyBytes: 0, outlived: false, lateResponse: undefined, ended, end };
       hops.set(requestId, hop);
-      hub.request(hop, { request: view, resourceType: (type ?? 'Other').toLowerCase(), startedAt: new Date(wallTime * 1000).toISOString() });
+      const facts = { request: view, resourceType: (type ?? 'Other').toLowerCase(), startedAt: new Date(wallTime * 1000).toISOString() };
+      hub.request(hop, facts, order.turn(readPostData(session, requestId, request)));
     });
     session.on('Network.responseReceived', ({ requestId, response, timestamp }) => {
       const hop = hops.get(requestId);
       if (hop === undefined) return;
       const fulfilled = { bytes: fulfilledBody(requestId) };
-      hub.response(hop, this.response(hop, response, timestamp, fulfilled));
-      fulfilled.bytes = undefined;
+      const source = this.response(hop, response, timestamp, fulfilled);
+      order.run(() => {
+        hub.response(hop, source);
+        fulfilled.bytes = undefined;
+      });
     });
     session.on('Network.dataReceived', ({ requestId, dataLength }) => {
       const hop = hops.get(requestId);
@@ -103,12 +110,12 @@ export class CdpRequestFeed {
       if (hop === undefined) return;
       const failure = errorText || blockedReason || 'failed';
       hop.end(failure);
-      hub.failed(hop, failure, elapsedMs(hop, timestamp));
+      order.run(() => hub.failed(hop, failure, elapsedMs(hop, timestamp)));
     });
     const settleOutlived = (hop: Hop, { statusCode, headers }: Protocol.Network.ResponseReceivedExtraInfoEvent): void => {
       hops.delete(hop.requestId);
       hop.end(OUTLIVED_BODY);
-      hub.response(hop, {
+      order.run(() => hub.response(hop, {
         url: hop.request.url,
         status: statusCode,
         statusText: statusPhrase(statusCode),
@@ -116,7 +123,7 @@ export class CdpRequestFeed {
         durationMs: Math.max(0, Date.now() - hop.announcedMs),
         capture: () => Promise.resolve({ failure: OUTLIVED_BODY }),
         read: () => Promise.reject(new Error(OUTLIVED_BODY)),
-      });
+      }));
     };
     session.on('Network.responseReceivedExtraInfo', (event) => {
       const hop = hops.get(event.requestId);

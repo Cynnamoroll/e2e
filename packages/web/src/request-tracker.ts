@@ -123,7 +123,7 @@ export interface TrackedResponseSource {
 }
 
 interface TrackerSink {
-  onRequest(key: object, facts: TrackedRequestFacts): void;
+  onRequest(key: object, facts: TrackedRequestFacts, ready?: Promise<void>): void;
   onResponse(key: object, source: TrackedResponseSource): void;
   onRequestFailed(key: object, errorText: string, durationMs: number): void;
   onDispose(): void;
@@ -180,8 +180,8 @@ export class RequestTrackerHub {
     };
   }
 
-  request(key: object, facts: TrackedRequestFacts): void {
-    for (const sink of Array.from(this.sinks)) sink.onRequest(key, facts);
+  request(key: object, facts: TrackedRequestFacts, ready?: Promise<void>): void {
+    for (const sink of Array.from(this.sinks)) sink.onRequest(key, facts, ready);
   }
 
   response(key: object, source: TrackedResponseSource): void {
@@ -402,6 +402,7 @@ export function createRequestTracker(
   let cursor = 0;
   let generation = 0;
   let pendingCount = 0;
+  let admitting = 0;
   let stopped = false;
   let bodyBudget = { remaining: MAX_TRACKER_BODY_BYTES };
 
@@ -502,39 +503,57 @@ export function createRequestTracker(
     notify();
   };
 
-  const sink: TrackerSink = {
-    onRequest(key, facts) {
-      if (stopped) return;
-      let matched: boolean;
-      try {
-        matched = pattern.matches(facts.request);
-      } catch (cause) {
-        hub.latchPredicateError(cause);
-        notify();
-        return;
-      }
-      if (!matched) return;
-      totalMatched += 1;
-      if (entries.length >= MAX_TRACKED_REQUESTS) {
-        notify();
-        return;
-      }
-      const entry: InternalEntry = {
-        request: facts.request,
-        resourceType: facts.resourceType,
-        startedAt: facts.startedAt,
-        durationMs: undefined,
-        state: 'pending',
-        responseStatus: undefined,
-        response: undefined,
-        loadBody: undefined,
-        error: undefined,
-        consumed: false,
-      };
-      entries.push(entry);
-      byRequest.set(key, entry);
-      pendingCount += 1;
+  const record = (key: object, facts: TrackedRequestFacts, sent: WebRequest): void => {
+    let matched: boolean;
+    try {
+      matched = pattern.matches(sent);
+    } catch (cause) {
+      hub.latchPredicateError(cause);
       notify();
+      return;
+    }
+    if (!matched) return;
+    totalMatched += 1;
+    if (entries.length >= MAX_TRACKED_REQUESTS) {
+      notify();
+      return;
+    }
+    const entry: InternalEntry = {
+      request: facts.request,
+      resourceType: facts.resourceType,
+      startedAt: facts.startedAt,
+      durationMs: undefined,
+      state: 'pending',
+      responseStatus: undefined,
+      response: undefined,
+      loadBody: undefined,
+      error: undefined,
+      consumed: false,
+    };
+    entries.push(entry);
+    byRequest.set(key, entry);
+    pendingCount += 1;
+    notify();
+  };
+
+  const sink: TrackerSink = {
+    onRequest(key, facts, ready) {
+      if (stopped) return;
+      if (ready === undefined) {
+        record(key, facts, facts.request);
+        return;
+      }
+      const sent = { ...facts.request };
+      const at = generation;
+      pendingCount += 1;
+      admitting += 1;
+      void ready.then(() => {
+        if (generation !== at) return;
+        admitting = Math.max(0, admitting - 1);
+        const { postData } = facts.request;
+        record(key, facts, postData === undefined ? sent : { ...sent, postData });
+        settle();
+      });
     },
 
     onResponse(key, source) {
@@ -565,6 +584,7 @@ export function createRequestTracker(
     onDispose() {
       stopped = true;
       pendingCount = 0;
+      admitting = 0;
       notify();
     },
   };
@@ -677,7 +697,7 @@ export function createRequestTracker(
                 });
                 return;
               }
-              if (stopped && !hasPendingCandidate() && !hasCurrentEvaluation()) {
+              if (stopped && admitting === 0 && !hasPendingCandidate() && !hasCurrentEvaluation()) {
                 finish({
                   error: failure(
                     `tracker.waitFor: tracker was stopped before a matching ${stage === 'request' ? 'request' : 'settled request'} arrived for ${pattern.label}`,
@@ -796,6 +816,7 @@ export function createRequestTracker(
       cursor = 0;
       generation += 1;
       pendingCount = 0;
+      admitting = 0;
       bodyBudget = { remaining: MAX_TRACKER_BODY_BYTES };
       if (stopped) detach();
       notify();

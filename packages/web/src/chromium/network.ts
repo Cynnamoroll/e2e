@@ -14,6 +14,7 @@ import type { BrowserMembers, PageResponse, WebRequest, WebRoute } from '../brow
 import { browserOwned, configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
 import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision, type FulfillDecision } from '../route-options.ts';
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern, type RouteLimit } from '../route-pattern.ts';
+import { raceTimeout } from '../network-trace.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
 import { isDisconnectedError } from './errors.ts';
 import { statusPhrase } from './status-phrase.ts';
@@ -101,10 +102,16 @@ export class NetworkWaiters {
   readonly responses = new Set<Listener<PageResponse>>();
 }
 
+const POST_DATA_TIMEOUT_MS = 1_000;
+
+function decodeText(bytes: Buffer): string {
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+}
+
 function postDataOf(request: Protocol.Network.Request): string | undefined {
   const entries = request.postDataEntries;
   const text = entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)
-    ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))))
+    ? decodeText(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))))
     : request.postData;
   return text || undefined;
 }
@@ -119,6 +126,42 @@ export function requestView(request: Protocol.Network.Request): WebRequest {
   const view = { url, method, headers: lowercaseNames(headers), ...(postData === undefined ? {} : { postData }) };
   requestViews.set(request, view);
   return view;
+}
+
+const postDataReads = new WeakMap<WebRequest, Promise<void>>();
+
+export function readPostData(session: Session, requestId: string, request: Protocol.Network.Request): Promise<void> | undefined {
+  const view = requestView(request);
+  if (request.hasPostData !== true || view.postData !== undefined) return undefined;
+  let read = postDataReads.get(view);
+  if (read === undefined) {
+    const sent = session.send('Network.getRequestPostData', { requestId });
+    read = raceTimeout(sent, Date.now() + POST_DATA_TIMEOUT_MS).then((reply) => {
+      const postData = reply && (reply.base64Encoded ? decodeText(Buffer.from(reply.postData, 'base64')) : reply.postData);
+      if (postData && view.postData === undefined) Object.assign(view, { postData });
+    });
+    postDataReads.set(view, read);
+  }
+  return read;
+}
+
+export class EventOrder {
+  private tail: Promise<unknown> | undefined;
+  private queued = 0;
+
+  turn(reading?: Promise<void>): Promise<void> | undefined {
+    if (reading === undefined && this.queued === 0) return undefined;
+    this.queued += 1;
+    const turn = Promise.all([this.tail, reading]).then(() => undefined);
+    this.tail = turn.then(() => { this.queued -= 1; });
+    return turn;
+  }
+
+  run(task: () => void, reading?: Promise<void>): void {
+    const turn = this.turn(reading);
+    if (turn === undefined) task();
+    else void turn.then(task).catch(() => undefined);
+  }
 }
 
 const NATIVE_FETCH = globalThis.fetch;
@@ -512,6 +555,7 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
 
 export class CdpNetworkManager {
   private readonly sessions = new Map<Session, SessionState>();
+  private readonly order = new EventOrder();
   private readonly requests: Set<Listener<WebRequest>>;
   private readonly responses: Set<Listener<PageResponse>>;
   private readonly abortListeners = new Set<AbortListener>();
@@ -564,7 +608,7 @@ export class CdpNetworkManager {
       off: [], activeRoutes: 0, intercepting: false, bypassing: false, cacheDisabled: false,
     };
     this.sessions.set(session, state);
-    const announce = (sent: InFlight, paused?: Interception) => {
+    const announce = (sent: InFlight, paused?: Interception, waiting = sent.waiting) => {
       if (paused) {
         sent.interception = paused;
         const postData = sent.redirected ? paused.request.postData ?? sent.request.postData : sent.request.postData ?? paused.request.postData;
@@ -574,7 +618,6 @@ export class CdpNetworkManager {
         });
         paused.announced = sent.request;
       }
-      const waiting = sent.waiting;
       delete sent.waiting;
       for (const listener of waiting ?? []) {
         if (this.requests.has(listener)) listener(sent.request, () => ({ view: sent.request }));
@@ -589,22 +632,27 @@ export class CdpNetworkManager {
       return state;
     };
     const finish = (id: string, failure?: string) => {
-      const owner = ownerOf(id);
-      const sent = owner.requests.get(id);
-      if (sent) announce(sent);
-      sent?.finish?.(failure ?? session);
-      if (owner.worker) forgetRequest(ownerOf(id, 'fetchIds'), id);
-      forgetRequest(owner, id);
-      if (owner !== state) forgetRequest(state, id);
+      const sent = ownerOf(id).requests.get(id);
+      this.order.run(() => {
+        const owner = ownerOf(id);
+        if (sent) announce(sent);
+        sent?.finish?.(failure ?? session);
+        if (owner.worker) forgetRequest(ownerOf(id, 'fetchIds'), id);
+        forgetRequest(owner, id);
+        if (owner !== state) forgetRequest(state, id);
+      });
     };
     state.off.push(
       session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, initiator, type: resourceType, frameId }) => {
         if (initiator.type === 'preflight' || /^data:/i.test(request.url)) return;
         const previous = state.requests.get(requestId);
         if (previous && redirectResponse) {
-          announce(previous);
-          if (!state.serviceWorker) this.response(session, requestId, previous, redirectResponse);
-          previous.finish?.('Response body is unavailable for redirect responses');
+          const listeners = [...this.responses];
+          this.order.run(() => {
+            announce(previous);
+            if (!state.serviceWorker) this.response(session, requestId, previous, redirectResponse, listeners);
+            previous.finish?.('Response body is unavailable for redirect responses');
+          });
         }
         const view = requestView(request);
         const sent: InFlight = {
@@ -615,13 +663,20 @@ export class CdpNetworkManager {
         const fetchState = state.worker && state.intercepting ? ownerOf(requestId, 'fetchIds') : state;
         const paused = fetchState.paused.get(requestId);
         fetchState.paused.delete(requestId);
-        if (paused || !state.intercepting || !/^https?:/.test(view.url)) announce(sent, paused);
+        if (paused || !state.intercepting || !/^https?:/.test(view.url)) {
+          const watched = !state.serviceWorker && !paused && (this.requests.size > 0 || this.responses.size > 0);
+          this.order.run(() => announce(sent, paused), watched ? readPostData(session, requestId, request) : undefined);
+        }
       }),
       session.on('Network.responseReceived', ({ requestId, response }) => {
         const sent = ownerOf(requestId).requests.get(requestId);
         if (sent) {
-          announce(sent);
-          if (!state.serviceWorker) this.response(session, requestId, sent, response);
+          const listeners = [...this.responses];
+          this.order.run(() => {
+            announce(sent);
+            if (!state.serviceWorker) this.response(session, requestId, sent, response, listeners);
+            if (this.sessions.get(session) !== state) sent.finish?.('session detached');
+          });
         }
       }),
       session.on('Network.loadingFinished', ({ requestId }) => finish(requestId)),
@@ -645,8 +700,14 @@ export class CdpNetworkManager {
           ...(sentHeaders === undefined ? {} : { authoritative: true }),
         };
         if (event.networkId && !preflightMatched) {
-          if (sent?.waiting) announce(sent, paused);
-          else state.paused.set(event.networkId, paused);
+          if (sent?.waiting) {
+            const { waiting } = sent;
+            delete sent.waiting;
+            sent.interception = paused;
+            this.order.run(() => announce(sent, paused, waiting));
+          } else {
+            state.paused.set(event.networkId, paused);
+          }
           const earlier = state.fetchIds.get(event.networkId);
           if (earlier !== undefined && earlier !== event.requestId) state.authAttempts.delete(earlier);
           state.fetchIds.set(event.networkId, event.requestId);
@@ -732,8 +793,8 @@ export class CdpNetworkManager {
     return waitFor('waitForResponse', this.responses, pattern, options, call, () => this.settings.resolveUrl(''), this.settings.onDisconnect);
   }
 
-  private response(session: Session, requestId: string, sent: InFlight, response: Protocol.Network.Response): void {
-    if (!this.responses.size) return;
+  private response(session: Session, requestId: string, sent: InFlight, response: Protocol.Network.Response, listeners: readonly Listener<PageResponse>[]): void {
+    if (!listeners.some((listener) => this.responses.has(listener))) return;
     const { continued, fulfilled } = sent.interception ?? {};
     const request = continued ? { ...sent.request, ...continued } : sent.request;
     if (continued?.url) response = { ...response, url: continued.url };
@@ -752,7 +813,8 @@ export class CdpNetworkManager {
     };
     let pending: Promise<Buffer> | undefined;
     const read = () => pending ??= bytes();
-    for (const listener of this.responses) {
+    for (const listener of listeners) {
+      if (!this.responses.has(listener)) continue;
       listener(request, (signal) => responseCandidate(request, response, read, signal, this.readBody));
     }
   }

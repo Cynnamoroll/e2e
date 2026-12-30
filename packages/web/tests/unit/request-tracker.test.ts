@@ -232,6 +232,20 @@ describe('RequestTrackerHub & createRequestTracker', () => {
     await Promise.resolve();
   });
 
+  it('keeps a stopped tracker waiting for a request that started before stop() and is still being admitted', async () => {
+    const hub = new RequestTrackerHub(new BackgroundHandlers());
+    const tracker = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    let admit!: () => void;
+    const ready = new Promise<void>((resolve) => { admit = resolve; });
+    hub.request({}, { request: { url: 'http://localhost/api/blob', method: 'POST', headers: {} }, resourceType: 'fetch', startedAt: new Date().toISOString() }, ready);
+
+    const waiting = tracker.waitFor({ stage: 'request', timeout: 2_000 });
+    await tracker.stop();
+    admit();
+
+    await expect(waiting).resolves.toMatchObject({ url: 'http://localhost/api/blob', state: 'pending' });
+  });
+
   it('does not read the body when a losing predicate resumes after waitFor settled', async () => {
     const handlers = new BackgroundHandlers();
     const hub = new RequestTrackerHub(handlers);

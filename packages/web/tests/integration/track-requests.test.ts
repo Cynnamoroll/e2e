@@ -271,6 +271,19 @@ describe('context.trackRequests and route times', () => {
       seq: '1',
       received: '{"sku":"A-1","qty":2}',
     });
+
+    const [blobRequest] = await Promise.all([
+      browser.waitForRequest('**/api/orders*'),
+      browser.shown.evaluate(async () => {
+        const blob = fetch('/api/orders?seq=blob', { method: 'POST', body: new Blob(['{"sku":"B-2"}']) });
+        await fetch('/api/orders?seq=text', { method: 'POST', body: 'text' });
+        await blob;
+        return null;
+      }),
+    ]);
+    expect([blobRequest.url, blobRequest.postData]).toEqual([`${origin}/api/orders?seq=blob`, '{"sku":"B-2"}']);
+    const [blobEntry, textEntry] = [await orders.waitFor(), await orders.waitFor()];
+    expect([blobEntry.postData, textEntry.postData]).toEqual(['{"sku":"B-2"}', 'text']);
   });
 
   it('advances a cursor across sequential and concurrent waitFor calls and resets on clear()', async () => {
@@ -424,6 +437,15 @@ describe('context.trackRequests and route times', () => {
     await expect(redirect.response!.text()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(cut.response!.text()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(prefetched.response!.json()).resolves.toEqual({ sku: 'B' });
+
+    await browser.shown.navigate('/');
+    await browser.shown.evaluate(() => {
+      void fetch('/api/orders?seq=leave').then((r) => r.text()).then(() => { location.href = '/other'; });
+      return null;
+    });
+    const leftEntry = await orders.waitFor((entry) => entry.url.endsWith('seq=leave'));
+    await expect.poll(() => browser.shown.url()).toBe(`${origin}/other`);
+    await expect(leftEntry.response!.json()).resolves.toMatchObject({ seq: 'leave' });
 
     await browser.shown.navigate('/');
     const unbuffered = await browser.trackRequests('**/api/orders*', { captureBodies: false });

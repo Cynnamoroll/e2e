@@ -1316,7 +1316,7 @@ export interface WebRoute {
 | --- | --- |
 | `method` | As the page sent it. |
 | `headers` | Lower-cased names. The cookie headers the browser adds on its own are there only when a route intercepts the request, so always in `route.request`. |
-| `postData` | The body as text. Absent when the request has none. |
+| `postData` | The body as text. Absent when the request has none. On Chromium, the content of a file read from disk, such as one set with `setInputFiles()`, is left out of a multipart body, and a body that is only such a file is absent unless a route intercepts the request. |
 
 #### `unroute`
 
