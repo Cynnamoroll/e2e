@@ -60,10 +60,12 @@ Drive the engine through the built CLI against its testbed app (`apps/electron-t
 As soon as a candidate reproduces, append one JSON line to `<run>/workers/<area>.jsonl` in a single write that ends with a newline (for example with `appendFileSync` from a short `node -e` script). Never rewrite or reorder earlier lines: the coordinator tracks candidates by line number. Each line has all of these string fields (except `severity`, an integer 1 to 5):
 
 ```json
-{"area":"<area>","repo":"e2e-browser","engine":"web-webkit","title":"<verb phrase, lowercase, no area prefix>","severity":3,"proof":"Test","steps":"...","expected":"...","actual":"...","source":"engines/webkit/<file>:<line>","repro":"node <run>/repro/<area>/<name>.mjs","evidence":"chromium=<...> firefox=<...> webkit=<...>; <raw CDP or log excerpt, trimmed>"}
+{"area":"<area>","repo":"e2e-browser","engine":"web-webkit","title":"<verb phrase, lowercase, no area prefix>","severity":3,"reach":"uncommon","proof":"Test","steps":"...","expected":"...","actual":"...","source":"engines/webkit/<file>:<line>","repro":"node <run>/repro/<area>/<name>.mjs","evidence":"chromium=<...> firefox=<...> webkit=<...>; <raw CDP or log excerpt, trimmed>"}
 ```
 
 - `repo`: `e2e` with `source` relative to this repository, or `e2e-browser` with `source` relative to the e2e-browser checkout.
 - `engine`: the engines that show the bug, comma-separated: `web-chromium`, `web-firefox`, `web-webkit`, `electron`, `mobile-ios`, `mobile-android`, `desktop`, or a remote engine name.
+- `severity`: 5 data loss, a lost or leaked secret, or a broken boundary under "What e2e enforces" in `SECURITY.md`; 4 a false pass (a test passes or an action reports success when it should fail) or an action on the wrong element; 3 a valid test fails; 2 a hang until timeout, a leaked process or file, or a wrong or unclear error on a test that fails anyway; 1 cosmetic or report-only.
+- `reach`: how many users of the named engines hit it (judge an Electron-only bug among Electron users). `common`: default options in an ordinary app or test (forms, clicks, navigation, popups, normal CLI use). `uncommon`: a realistic but minority feature or setup (webview, cross-origin iframes, a zoomed or HiDPI window, RTL, a particular API option, Ctrl-C mid-run). `rare`: contrived state or timing, or an unusual setup (no document element, a very long temp path, `-0` or `__proto__` values, a race of a few ms).
 
 Use repository-relative paths only, never absolute paths. When you stop, reply with a list of the titles you appended and a short note on what parts of your area and which engines you did not reach.

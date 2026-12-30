@@ -5,7 +5,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const fields = ['area', 'repo', 'engine', 'title', 'severity', 'proof', 'steps', 'expected', 'actual', 'source', 'repro', 'evidence'];
+const fields = ['area', 'repo', 'engine', 'title', 'severity', 'reach', 'proof', 'steps', 'expected', 'actual', 'source', 'repro', 'evidence'];
+const reaches = ['common', 'uncommon', 'rare'];
 const host = `${process.platform}-${process.arch}`;
 const scriptLimit = 40_000;
 const privateText = /\/Users\/|\/home\/[^/\s]+\/|bearer\s+[\w.-]{12,}|-----BEGIN .*PRIVATE KEY|\beyJ[\w-]{15,}\.|\bsk-[\w-]{20,}/imu;
@@ -214,6 +215,7 @@ function review(row, run, state) {
   }
   check(Number.isInteger(row.severity) && row.severity >= 1 && row.severity <= 5, 'Use severity 1 to 5');
   item.severity = row.severity;
+  check(reaches.includes(item.reach), `Use reach ${reaches.join(', ')}`);
   check(/^(test|cli)$/iu.test(item.proof), 'Require a reproduced Test or CLI observation');
   item.proof = item.proof.toLowerCase() === 'cli' ? 'CLI' : 'Test';
   check(/^[^\r\n]{1,200}$/u.test(item.title), 'Use a concise single-line title');
@@ -288,14 +290,15 @@ function exportResults(run, state) {
   const all = candidates(run);
   const rejected = all.filter((row) => state.reviewed[row.ref]?.outcome === 'rejected');
   const unreviewed = all.filter((row) => !Object.hasOwn(state.reviewed, row.ref));
+  const skip = (row) => row.severity <= 2 && row.reach === 'rare';
   const summary = [
     `# Bug bash: ${state.scope}`,
     '',
-    `${rows.length} findings (${rows.filter((row) => row.repo === 'e2e').length} e2e, ${rows.filter((row) => row.repo === 'e2e-browser').length} e2e-browser) · ${rejected.length} rejected · ${unreviewed.length} unreviewed · stopped by ${state.stopped} · ${minutes} min · e2e \`${state.revision}\` · e2e-browser firefox ${state.browsers.firefox ?? 'unpinned'}, webkit ${state.browsers.webkit ?? 'unpinned'}`,
+    `${rows.length} findings (${rows.filter((row) => row.repo === 'e2e').length} e2e, ${rows.filter((row) => row.repo === 'e2e-browser').length} e2e-browser) · ${rows.filter(skip).length} not worth filing · ${rejected.length} rejected · ${unreviewed.length} unreviewed · stopped by ${state.stopped} · ${minutes} min · e2e \`${state.revision}\` · e2e-browser firefox ${state.browsers.firefox ?? 'unpinned'}, webkit ${state.browsers.webkit ?? 'unpinned'}`,
     '',
   ];
-  for (const row of rows.toSorted((a, b) => b.severity - a.severity || a.id.localeCompare(b.id))) {
-    summary.push(`## ${row.id} · ${row.repo} · ${row.area} · ${row.title}`, '', `${row.severity}/5 · ${row.proof} · ${row.engine} · \`${row.source}\``, '');
+  const finding = (row, level) => {
+    summary.push(`${level} ${row.id} · ${row.repo} · ${row.area} · ${row.title}`, '', `${row.severity}/5 · ${row.reach} reach · ${row.proof} · ${row.engine} · \`${row.source}\``, '');
     for (const label of ['Steps', 'Expected', 'Actual', 'Evidence']) {
       summary.push(`**${label}:** ${row[label.toLowerCase()]}`, '');
     }
@@ -308,7 +311,9 @@ function exportResults(run, state) {
       fence,
       '',
     );
-  }
+  };
+  const sorted = rows.toSorted((a, b) => b.severity - a.severity || reaches.indexOf(a.reach) - reaches.indexOf(b.reach) || a.id.localeCompare(b.id));
+  for (const row of sorted) if (!skip(row)) finding(row, '##');
   const list = (heading, items, note) => {
     if (items.length === 0) return;
     summary.push(`## ${heading}`, '');
@@ -318,6 +323,11 @@ function exportResults(run, state) {
   };
   list('Rejected candidates', rejected, (row) => state.reviewed[row.ref].reason);
   list('Unreviewed candidates', unreviewed, () => 'unreviewed');
+  const minor = sorted.filter(skip);
+  if (minor.length > 0) {
+    summary.push('## Not worth filing', '', 'Severity 2 or lower and rare reach. Skip these when you file issues.', '');
+    for (const row of minor) finding(row, '###');
+  }
   write(join(run, 'findings.md'), summary.join('\n'));
 }
 
