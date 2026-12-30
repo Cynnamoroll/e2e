@@ -1,18 +1,15 @@
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
 
 export interface OwnNodeOps {
-  checkConnected(): Readiness;
   checkEnabled(enabled: boolean): Readiness;
   hitTest(x: number, y: number): Readiness;
   checkStable(): Promise<Readiness>;
   scrollIntoView(): void;
-  blur(): void;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
   followLabel(): Element | null;
   checkControlEnabled(): Readiness;
-  readCheckedAsLeft(): boolean | null;
   checkFileInput(): Readiness;
 }
 
@@ -99,10 +96,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   };
 
   const ops: OwnNodeOps = {
-    checkConnected() {
-      live();
-      return { ok: true };
-    },
     checkEnabled(enabled) {
       const element = live();
       if (enabled && isDisabled(element)) return { ok: false, reason: 'it is disabled' };
@@ -150,11 +143,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     },
     scrollIntoView() {
       Element.prototype.scrollIntoView.call(live(), { block: 'center', inline: 'center', behavior: 'instant' });
-    },
-    blur() {
-      const target = live();
-      if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
-      else if (target instanceof SVGElement) target.blur();
     },
     checkEditable() {
       const element = live();
@@ -215,9 +203,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     },
     checkControlEnabled() {
       return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
-    },
-    readCheckedAsLeft() {
-      return owner instanceof HTMLInputElement && (owner.type === 'checkbox' || owner.type === 'radio') ? owner.checked : null;
     },
     checkFileInput() {
       const element = live();
