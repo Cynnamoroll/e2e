@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { isolatedReaderScripts, mayAffectGeometry, nodeOp, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
+import { isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
@@ -87,6 +87,14 @@ const CALL_SELF = 'function (...args) { return this(...args); }';
 const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
 
 const READ_SEMANTICS_SOURCE = readSemanticsFunction.toString();
+
+const QUERY_ALL_SOURCE = `(() => {
+  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+  const queryXPath = ${queryXPath.toString()};
+  return (roots, selector) => querySelectorAllDeep(roots, selector, queryXPath);
+})()`;
+
+const HELPER_SOURCES = { readSemantics: READ_SEMANTICS_SOURCE, queryAll: QUERY_ALL_SOURCE };
 
 const NODE_OP_BIND = withOwnBuiltins(`function () {
   const readSemanticsFunction = this;
@@ -1310,17 +1318,18 @@ export class CdpPage {
     frameId: string,
     source: string,
     args: readonly Protocol.Runtime.CallArgument[],
-    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly readSemantics?: boolean } = {},
+    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
   ): Promise<Protocol.Runtime.RemoteObject> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
-    const [objectId, readSemanticsId] = options.readSemantics === true
-      ? await Promise.all([this.installed(frame, contextId, source), this.installedReadSemantics(frame, contextId)])
-      : [await this.installed(frame, contextId, source), undefined];
+    const [objectId, ...helpers] = await Promise.all([
+      this.installed(frame, contextId, source),
+      ...(options.helpers ?? []).map(async (helper) => (helper === null ? { value: null } : { objectId: await this.installed(frame, contextId, HELPER_SOURCES[helper]) })),
+    ]);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId,
       functionDeclaration: CALL_SELF,
-      arguments: readSemanticsId === undefined ? [...args] : [{ objectId: readSemanticsId }, ...args],
+      arguments: [...helpers, ...args],
       returnByValue: options.returnByValue ?? true,
       awaitPromise: true,
       ...(options.objectGroup === undefined ? {} : { objectGroup: options.objectGroup }),

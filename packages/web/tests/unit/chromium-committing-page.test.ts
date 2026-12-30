@@ -323,7 +323,7 @@ describe('readDocument CDP transfer', () => {
       }
       if (command.method === 'Runtime.evaluate' && typeof command.params['expression'] === 'string') {
         const expression = command.params['expression'];
-        if (expression.includes('=> (function (')) {
+        if (expression.includes('function pageRead(')) {
           readSource = expression;
           return { result: { result: { type: 'function', objectId: 'fn-read' } } };
         }
@@ -387,7 +387,7 @@ describe('readDocument CDP transfer', () => {
         scrollX: 0,
         scrollY: 0,
       }) as (...args: unknown[]) => unknown;
-      const emptyAnswer = pageRead(() => undefined, { testIdAttribute: 'data-testid', secureFieldSelector: '', mode: request.mode }, [], false, true, [], false, [], []);
+      const emptyAnswer = pageRead(() => undefined, null, { testIdAttribute: 'data-testid', secureFieldSelector: '', mode: request.mode }, [], false, true, [], false, [], [], [], null, [], []);
       expect(typeof emptyAnswer).toBe('string');
       expect(JSON.parse(emptyAnswer as string)).toMatchObject({ nodes: [], ids: [], href: 'about:blank' });
 

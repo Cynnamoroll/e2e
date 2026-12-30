@@ -10,9 +10,10 @@ import {
   type TextPattern,
 } from '@e2e-dev/core/engine';
 import type { AllCandidateFilter } from '@e2e-dev/dom';
-import { querySelectorAllDeep, queryXPath, REGISTRY_KEY } from '@e2e-dev/dom';
+import { REGISTRY_KEY } from '@e2e-dev/dom';
 import { frameProbe } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
+import { candidateScopedQuery, scopedQuery } from './in-page/page-read.ts';
 import type { CdpPage } from './page.ts';
 import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
 
@@ -190,37 +191,15 @@ function relativeTo(branch: LocatorExpression, path: readonly string[]): Locator
   return hasFrame(branch) ? insideFrames(branch, path) : branch;
 }
 
-const SCOPED_QUERY = `function (ids, selector) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const scopes = [];
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element === undefined || !element.isConnected) return null;
-    scopes.push(element);
-  }
-  return querySelectorAllDeep(scopes, selector, queryXPath).map((element) => (typeof element[REF_KEY] === 'string' ? element[REF_KEY] : null));
-}`;
+const SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${scopedQuery.toString()};
+})()`;
 
-const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const out = Object.create(null);
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element === undefined || !element.isConnected) return null;
-    const per = Object.create(null);
-    for (const selector of selectors) {
-      per[selector] = querySelectorAllDeep(element, selector, queryXPath).map((matched) => (typeof matched[REF_KEY] === 'string' ? matched[REF_KEY] : null));
-    }
-    out[id] = per;
-  }
-  return out;
-}`;
+const CANDIDATE_SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${candidateScopedQuery.toString()};
+})()`;
 
 function detachedScope(): EngineError {
   return stale('the page changed while it was read: an element the locator searches within left the document');
@@ -692,7 +671,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       if (ids.length === 0) return [];
       const rootRegistryId = registry.lookup(read.tree.ref).registryId;
-      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }]);
+      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }], { helpers: ['queryAll'] });
       if (answer.value === null) throw detachedScope();
       const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
       const nodes = found.map((id) => (typeof id === 'string' ? byId.get(id === rootRegistryId ? ROOT_NODE_ID : id) : undefined));
@@ -911,7 +890,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       const answer: unknown = registryIds.length === 0
         ? {}
-        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }])).value;
+        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }], { helpers: ['queryAll'] })).value;
       if (answer === null) throw detachedScope();
       const table = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, Record<string, unknown>>;
       if (!framed && inside === main) {

@@ -1,12 +1,14 @@
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { querySelectorAllDeep } from '@e2e-dev/dom';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { locate } from '../../src/chromium/locate.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
-import { CdpRefRegistry, type ReadSettings } from '../../src/chromium/read.ts';
-import { selectorNode } from '../helpers/locators.ts';
+import { CdpRefRegistry, observePage, type ReadSettings } from '../../src/chromium/read.ts';
+import { call } from '../helpers/harness.ts';
+import { roleNode, selectorNode } from '../helpers/locators.ts';
 
 describe('DOM semantics in-page reader under direct Chromium', () => {
   let server: Server;
@@ -249,6 +251,41 @@ describe('DOM semantics in-page reader under direct Chromium', () => {
       expect((await read('phone'))?.value).toBe('(555) 123-4567');
       expect((await read('plan'))?.value).toBe('pro');
       expect((await read('all'))?.states?.['checked']).toBe(false);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('sends the selector engine only once a locator needs it, and once per document', async () => {
+    const own = await tab();
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<ul><li id="a"><button>Save</button></li><li id="b"><button>Cancel</button></li></ul>'`,
+      );
+      const { session } = own.frame(own.mainFrame)!;
+      const send = vi.spyOn(session, 'send');
+      const engine = querySelectorAllDeep.toString();
+      const sent = () => send.mock.calls.filter(([, params]) => JSON.stringify(params ?? {}).includes(JSON.stringify(engine).slice(1, -1))).length;
+      const registry = new CdpRefRegistry();
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const signal = new AbortController().signal;
+      const names = async (expression: Parameters<typeof locate>[1]) =>
+        (await locate(own, expression, { registry, settings, deadline: Date.now() + 20_000, signal })).nodes.map((node) => node.name);
+
+      expect(await names(roleNode('button', 'Save'))).toEqual(['Save']);
+      expect(JSON.stringify(await observePage(own, registry, settings, undefined, call({ timeoutMs: 20_000 })))).toContain('Cancel');
+      expect(sent()).toBe(0);
+
+      expect(await names(selectorNode('#a button'))).toEqual(['Save']);
+      expect(await names(selectorNode('button', selectorNode('#b')))).toEqual(['Cancel']);
+      expect(await names(selectorNode('button', roleNode('list')))).toEqual(['Save', 'Cancel']);
+      expect(await names({ kind: 'filter', source: roleNode('listitem'), has: selectorNode(':scope > button:text("Cancel")') })).toHaveLength(1);
+      expect(sent()).toBe(1);
+
+      await own.navigate(origin, { waitUntil: 'load', timeoutMs: 10_000 });
+      expect(await names(selectorNode('p'))).toHaveLength(1);
+      expect(sent()).toBe(2);
     } finally {
       await own.close();
     }
