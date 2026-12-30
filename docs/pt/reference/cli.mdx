@@ -1033,9 +1033,9 @@ conjunto. Em seguida, o e2e aplica `--tag`, `--exclude-tag`, `--grep`,
 `--grep-invert`, `--last-failed`, as regras de plataforma e de capacidade,
 depois `--shard`. Quando eles não deixam nada para rodar,
 `NO_TESTS` conta os testes que cada filtro removeu e nomeia as tags e os
-padrões. Ele marca cada tag que nenhum teste declara e nomeia a tag declarada
-mais próxima. Com `--changed-since`, os [filtros de testes](/filters)
-configurados rodam por último.
+padrões. Ele marca cada tag que nenhum teste declara e sugere uma tag declarada
+parecida quando nenhuma das duas está mascarada. Com `--changed-since`, os
+[filtros de testes](/filters) configurados rodam por último.
 
 <a id="debug-output" />
 
@@ -1600,8 +1600,12 @@ bunx e2e list --since-last-run
 
 | Reporter | Escreve |
 | --- | --- |
-| `list` | Uma linha por par, na ordem de seleção: `file › title [target]`, com o caminho de describe unido por ` › ` (`tests/billing.e2e.ts › checkout › pays [web]`), e depois cada tag declarada como `#tag` (`tests/billing.e2e.ts › checkout › pays [web] #smoke #billing`). Um teste pulado mantém a linha, com `(skipped: <reason>)` no final, e um teste que um filtro de testes deixou de fora termina com `(left out by <filter>: <reason>)`. Os testes de preparação são listados como qualquer outro. |
-| `json` | `{ "pairs": [...] }` no stdout. Cada par traz `id`, `file`, `title`, `titlePath`, `kind` (`test` ou `setup`), `tags` (as tags que o teste declara, `[]` quando não há nenhuma), `source` quando a declaração é conhecida, `session` quando o teste consome uma, `sessions`, `serialId` quando o teste está em um grupo serial, `target`, `agent`, `disposition` (`run`, `skip` ou `filtered` quando um filtro de testes o deixou de fora), `reason` quando pulado ou deixado de fora, e `filter`, o nome do filtro de testes, quando um filtro o deixou de fora. |
+| `list` | Uma linha por par, na ordem de seleção: `file › title [target]`, com o caminho de describe unido por ` › ` (`tests/billing.e2e.ts › checkout › pays [web]`), e depois cada tag como `#tag` (`tests/billing.e2e.ts › checkout › pays [web] #smoke #billing`). Um teste pulado mantém a linha, com `(skipped: <reason>)` no final, e um teste que um filtro de testes deixou de fora termina com `(left out by <filter>: <reason>)`. Os testes de preparação são listados como qualquer outro. |
+| `json` | `{ "pairs": [...] }` no stdout. Cada par traz `id`, `file`, `title`, `titlePath`, `kind` (`test` ou `setup`), `tags` (as tags de exibição, `[]` quando não há nenhuma), `source` quando a declaração é conhecida, `session` quando o teste consome uma, `sessions`, `serialId` quando o teste está em um grupo serial, `target`, `agent`, `disposition` (`run`, `skip` ou `filtered` quando um filtro de testes o deixou de fora), `reason` quando pulado ou deixado de fora, e `filter`, o nome do filtro de testes, quando um filtro o deixou de fora. |
+
+Nas tags, os dois formatos mascaram os segredos estáticos registrados. Para
+selecionar testes, passe as tags originais a `--tag` e `--exclude-tag`. Um
+valor mascarado pode corresponder a outro teste que o declara literalmente.
 
 Os pares que uma flag de seleção removeu não são listados. [`list` de `e2e/runner`](/reference/runner)
 roda a mesma seleção no processo e também retorna os pares removidos.
@@ -1707,12 +1711,10 @@ bunx e2e cache ls --config packages/web/e2e.config.ts
 | --- | --- |
 | `e2e cache ls` | O teste, o alvo, a idade, os passos e o nome do arquivo de cada gravação. Os arquivos editados à mão são marcados com `(edited)`. |
 | `e2e cache stats` | O diretório, o número e o tamanho das gravações, e as contagens de arquivos editados, ilegíveis e legados. |
-| `e2e cache clear` | Remove as gravações, incluindo os arquivos editados à mão, as cópias ocultas `.previous` e `.replacing` e as entradas JSON legadas. Mantém os arquivos `.lock` dos processos que escrevem no cache e os backups de recuperação `.bak`. Remove o diretório se ele estiver vazio. |
+| `e2e cache clear` | Remove as gravações, incluindo os arquivos editados à mão, e as entradas JSON legadas. Remove o diretório se ele estiver vazio. |
 
 Encerre os processos que escrevem no cache antes de limpá-lo. Escritas
 simultâneas podem deixar para trás gravações que podem ser reproduzidas.
-Arquivos `.lock` e `.bak` que sobraram podem conter gravações inteiras. Recupere
-qualquer edição antes de remover esses arquivos manualmente.
 
 | Opção | Descrição |
 | --- | --- |

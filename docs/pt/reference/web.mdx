@@ -1991,13 +1991,17 @@ e2e-web install [chromium|firefox|webkit ...] [--with-deps] [--only-shell]
 | `--only-shell` | Limita o Chromium ao headless shell. Por padrão, instalar o Chromium traz tanto o headless shell quanto o build completo. |
 
 O comando sai com código `0` quando o navegador está instalado, `1` quando a
-instalação falha e `2` para um argumento desconhecido.
+instalação falha ou a glibc do sistema é antiga demais para o navegador, e `2`
+para um argumento desconhecido.
 
 No Linux, `--with-deps` exige `apt-get` quando instala pacotes de sistema. Para
 o Chromium, a flag também instala `xvfb` e fontes extras para capturas de tela.
 Se o Chromium é instalado sem as bibliotecas de sistema dele,
 [`e2e doctor`](/reference/cli#e2e-doctor) falha na verificação `browser`, e a
 inicialização do navegador falha. Os dois erros citam as bibliotecas ausentes.
+Se a glibc é antiga demais para o navegador, `e2e doctor` informa a versão
+necessária e a que você tem, e uma execução falha com `UNSUPPORTED_CAPABILITY`.
+Use uma versão mais recente do Linux ou uma imagem de contêiner mais recente.
 Para um build do WebKit instalado, `e2e doctor` verifica se o `bwrap` consegue
 criar um user namespace sem privilégios e montar `/proc`.
 

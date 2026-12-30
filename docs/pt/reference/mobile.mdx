@@ -696,6 +696,9 @@ await app.open(); // return to the pinned app
 - A primeira chamada para um app o inicia do zero, mesmo que um teste anterior
   o tenha deixado em execução. As chamadas seguintes o trazem para a frente
   enquanto ele está em execução, como depois de `context.home()`.
+- No Android, uma chamada para um app que está atrás do próprio diálogo de crash
+  reinicia o app como `restart: true` faz, com os argumentos de inicialização e
+  as permissões do alvo. Um app que cai de novo ao iniciar faz a chamada falhar.
 - `restart: true` encerra um app em execução e o inicia de novo, com os dados
   mantidos.
 - `launchArguments` e `permissions` substituem `app.launchArguments` e
