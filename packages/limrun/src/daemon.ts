@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { createAgentDeviceClient, stopDaemon, type ensureDaemon, type StopDaemonOptions } from 'agent-device';
+import type { ensureDaemon, StopDaemonOptions } from 'agent-device';
 import type { DeviceClientConfig } from '@e2e-dev/mobile';
 import { raceAbort } from 'e2e/engine';
 import { leaseSession } from './session.ts';
@@ -73,6 +73,7 @@ interface AttachRequest {
 }
 
 export async function attach({ stateDir }: LimrunDaemon, host: AgentDeviceHost, request: AttachRequest, signal: AbortSignal): Promise<LeaseBinding> {
+  const { createAgentDeviceClient } = await import('agent-device');
   const { runId, slot, platform, app, appPath } = request;
   const session = leaseSession(stateDir);
   const lease = await createAgentDeviceClient({ stateDir, session }, { host }).leases.allocate({
@@ -105,7 +106,7 @@ export async function stopStartedDaemon(stateDir: string, started: StartedDaemon
     } catch (cause) {
       if (signal.aborted) {
         void startup.then(
-          (late) => stopDaemon(late, { clean: true, host, signal: AbortSignal.timeout(10_000) }).catch(() => {}),
+          (late) => import('agent-device').then(({ stopDaemon }) => stopDaemon(late, { clean: true, host, signal: AbortSignal.timeout(10_000) })).catch(() => {}),
           () => stopAfterFailedStart(stateDir, host, AbortSignal.timeout(10_000)).catch(() => {}),
         );
         throw new Error(`Could not stop the Limrun daemon: ${messageOf(cause)}. Retained state at ${stateDir}`, { cause });
@@ -115,6 +116,7 @@ export async function stopStartedDaemon(stateDir: string, started: StartedDaemon
     }
   }
   try {
+    const { stopDaemon } = await import('agent-device');
     await stopDaemon(daemon, { clean: true, host, signal });
   } catch (cause) {
     throw new Error(`Could not stop the Limrun daemon: ${messageOf(cause)}. Retained state at ${stateDir}`, { cause });
@@ -128,6 +130,7 @@ async function stopAfterFailedStart(stateDir: string, host: AgentDeviceHost, sig
     if (contents === undefined) return;
     const daemon = daemonIdentity(JSON.parse(contents));
     if (daemon === undefined) throw new Error('Missing daemon identity');
+    const { stopDaemon } = await import('agent-device');
     const report = await stopDaemon({ stateDir, daemon, started: true }, { clean: true, host, signal });
     if (!report.stopped && await readRegistration(file) !== undefined) throw new Error('A daemon is still registered');
   } catch (cause) {

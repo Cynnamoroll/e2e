@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { releaseEach, type BrowserDownloadContext, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest } from '@e2e-dev/web';
+import type { BrowserDownloadContext, BrowserLease, BrowserProvider, BrowserReleaseContext, BrowserRequest } from '@e2e-dev/web';
 import { envValue } from './env.ts';
 import { forget, prune, remember, remembered } from './ledger.ts';
 import { notteSessions, type NotteSessionParams, type NotteSessions } from './client.ts';
@@ -112,6 +112,7 @@ export function notte(options: NotteOptions = {}): BrowserProvider {
         return [];
       }
       const client = clientFor(context.env);
+      const { releaseEach } = await import('@e2e-dev/web');
       const { released, failed } = await releaseEach(open, (id) => client.stop(id, context.signal));
       const unstopped = new Set(failed.map(({ id }) => id));
       await Promise.all(open.filter((id) => !unstopped.has(id)).map((id) => forget(context.runId, context.targetName, id)));

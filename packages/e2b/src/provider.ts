@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { createAgentDeviceClient } from 'agent-device';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { sandboxClients, type E2BSandbox } from './client.ts';
@@ -55,6 +54,7 @@ async function installBuild(sandbox: E2BSandbox, request: DeviceRequest, appPath
   if (!appPath.toLowerCase().endsWith('.apk')) {
     throw new ConfigurationError('INVALID_CONFIG', `e2b() installs an .apk; app.appPath of target "${request.targetName}" is ${appPath}`);
   }
+  const { createAgentDeviceClient } = await import('agent-device');
   const client = createAgentDeviceClient({ session: `e2e-install-${sandbox.sandboxId}`, daemonBaseUrl: daemon.baseUrl, daemonAuthToken: daemon.authToken });
   try {
     const installed = await client.apps.install({ appPath, platform: 'android', serial: SERIAL, signal, ...(request.app === undefined ? {} : { app: request.app }) });
