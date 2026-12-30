@@ -127,7 +127,6 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should not override cookie header', async ({ context, screen }) => {
-    test.skip(process.platform === 'linux' && context.metadata.browser === 'webkit', 'Linux WPE omits Cookie from Fetch.requestPaused headers');
     await screen.navigate(EMPTY_PAGE);
     await screen.evaluate("() => { document.cookie = 'original=value'; }");
     let cookieValueInRoute: string | undefined;

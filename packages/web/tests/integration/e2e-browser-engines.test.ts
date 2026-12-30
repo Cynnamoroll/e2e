@@ -523,7 +523,7 @@ describe.each(['firefox', 'webkit'] as const)('web({ browser: %j })', (browser) 
 
 describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that navigates itself during a navigation', (browser) => {
   const ready = browser === 'chromium' || INSTALLED[browser];
-  const followsChromiumRules = browser === 'chromium';
+  const followsChromiumRules = ready && browser !== 'webkit';
   let server: Server;
   let url = '';
   let own = '';
@@ -577,7 +577,7 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
   };
   const shown = ({ screen }: Awaited<ReturnType<typeof open>>) => screen.evaluate(() => `${location.pathname} ${document.body.textContent}`);
 
-  it.skipIf(!followsChromiumRules)('finishes reload() when the clicked page loads the same URL itself', async () => {
+  it.skipIf(browser !== 'chromium')('finishes reload() when the clicked page loads the same URL itself', async () => {
     await using client = await open('/page', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     await client.screen.reload();
@@ -597,7 +597,7 @@ describe.each(['chromium', 'firefox', 'webkit'] as const)('a %s page that naviga
     });
   }, 60_000);
 
-  it.skipIf(!ready || browser !== 'firefox')('says where the clicked page went when it replaces reload()', async () => {
+  it.skipIf(!ready || browser !== 'webkit')('says where the clicked page went when it replaces reload()', async () => {
     await using client = await open('/own?token=secret', { answersAsked: false });
     await client.screen.getByRole('button', { name: 'Go' }).click();
     await expect(client.screen.reload()).rejects.toMatchObject({
