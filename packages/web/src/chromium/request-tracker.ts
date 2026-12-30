@@ -58,9 +58,11 @@ export class CdpRequestFeed {
 
   private listen(session: Session, isLeftOut: () => boolean, fulfilledBody: (requestId: string) => Buffer | undefined): void {
     const { hops, hub, order } = this;
+    const early = new Map<string, Protocol.Network.ResponseReceivedExtraInfoEvent>();
     const forget = (requestId: string): Hop | undefined => {
       const hop = hops.get(requestId);
       hops.delete(requestId);
+      early.delete(requestId);
       return hop;
     };
     const abandon = (gone: (hop: Hop) => boolean, bodyFailure: string, failure: string): void => {
@@ -73,6 +75,8 @@ export class CdpRequestFeed {
       }
     };
     session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, type, timestamp, wallTime, initiator, frameId, loaderId }) => {
+      const earlyResponse = redirectResponse === undefined ? early.get(requestId) : undefined;
+      early.delete(requestId);
       const previous = hops.get(requestId);
       if (previous !== undefined) {
         if (redirectResponse === undefined) return;
@@ -85,7 +89,7 @@ export class CdpRequestFeed {
       let end!: Hop['end'];
       const ended = new Promise<Session | string>((resolve) => { end = resolve; });
       const view = requestView(request);
-      const hop: Hop = { requestId, session, request: view, announcedUrl: request.url, resourceType: type, frameId, loaderId, startTimestamp: timestamp, announcedMs: Date.now(), bodyBytes: 0, outlived: false, lateResponse: undefined, ended, end };
+      const hop: Hop = { requestId, session, request: view, announcedUrl: request.url, resourceType: type, frameId, loaderId, startTimestamp: timestamp, announcedMs: Date.now(), bodyBytes: 0, outlived: false, lateResponse: earlyResponse, ended, end };
       hops.set(requestId, hop);
       const facts = { request: view, resourceType: (type ?? 'Other').toLowerCase(), startedAt: new Date(wallTime * 1000).toISOString() };
       hub.request(hop, facts, order.turn(readPostData(session, requestId, request)));
@@ -127,6 +131,7 @@ export class CdpRequestFeed {
     };
     session.on('Network.responseReceivedExtraInfo', (event) => {
       const hop = hops.get(event.requestId);
+      if (hop === undefined) early.set(event.requestId, event);
       if (hop?.resourceType !== 'Ping') return;
       if (hop.outlived) settleOutlived(hop, event);
       else hop.lateResponse ??= event;
