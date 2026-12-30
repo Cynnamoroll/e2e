@@ -68,6 +68,8 @@ export interface RawObservedNode extends RawNodeData {
   frameInset?: FrameInset;
   /** Out of the accessibility tree a role query reads: under `aria-hidden`, which may still paint, or hidden for ARIA as Playwright's role selector reads it; set only in an `all` read. */
   ariaHidden?: true;
+  /** This iframe renders nothing (not displayed, or `visibility` hides it), so its whole document is out of the accessibility tree; set only for iframes of an `all` read. */
+  frameHidden?: true;
   /** Overrides for role queries only. Locator reads can follow a label or button to another control. */
   ariaRead?: {
     role: string | null;

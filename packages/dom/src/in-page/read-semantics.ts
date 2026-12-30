@@ -2831,6 +2831,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const markFrame = (node: RawObservedNode, el: Element, style: CSSStyleDeclaration | undefined): void => {
     node.frameSelector = frameSelectorOf(el);
     node.frameInset = frameInsetOf(el, style);
+    if (options.mode.kind === 'all' && (style?.visibility !== 'visible' || (rawCheckVisibility === undefined ? isHidden(el) : !rawCheckVisibility.call(el)))) node.frameHidden = true;
     if (registry === undefined) return;
     node.frame = frames.length;
     frames.push((el as HTMLIFrameElement).contentWindow);

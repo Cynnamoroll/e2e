@@ -32,6 +32,7 @@ const DOCUMENT = `
   <iframe id="outer" style="visibility: hidden" srcdoc="<iframe id='inner' srcdoc='<button>Nested</button>'></iframe>"></iframe>
   <iframe id="aria-hidden" aria-hidden="true" srcdoc="<button>Zoom in</button>"></iframe>
   <div aria-hidden="true"><iframe id="aria-hidden-parent" srcdoc="<button>Send</button>"></iframe></div>
+  <iframe id="zero-size" style="width: 0; height: 0; border: 0" srcdoc="<button>Pay</button>"></iframe>
 `;
 
 describe('a node inside a hidden frame', () => {
@@ -83,6 +84,10 @@ describe('a node inside a hidden frame', () => {
     for (const frames of [['#aria-hidden'], ['#aria-hidden-parent']]) {
       expect(await handle.locate(withinFrames(frames, ROLE_BUTTON), operation)).toHaveLength(1);
     }
+  });
+
+  it('is a match of a role query in a frame with no size', async () => {
+    expect(await handle.locate(withinFrames(['#zero-size'], ROLE_BUTTON), operation)).toHaveLength(1);
   });
 
   it('reads as shown once the frame shows again', async () => {

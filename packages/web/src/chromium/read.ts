@@ -514,7 +514,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     truncated ||= inner.truncated;
     truncatedByLimit ||= inner.truncatedByLimit;
     truncatedByDeadline ||= inner.truncatedByDeadline;
-    for (const id of raw.states.hidden ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
+    for (const id of raw.frameHidden === true ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
     addAll(mixed, inner.mixed);
     addAll(frameElements, inner.frameElements);
     for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);
