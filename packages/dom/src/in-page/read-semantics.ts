@@ -661,7 +661,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const casedText = (data: string, transform: string, parent: Element, before: string): string => {
     if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
     let lang: string | undefined;
-    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = at.getAttribute('lang') ?? undefined;
+    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = getAttr(at, 'lang') ?? undefined;
     const upper = (text: string): string => {
       try {
         return text.toLocaleUpperCase(lang);

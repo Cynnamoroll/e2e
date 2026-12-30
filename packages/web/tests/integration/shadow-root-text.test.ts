@@ -56,7 +56,10 @@ data <x-icon></x-icon></p>
   <div data-testid="skipped" style="content-visibility: hidden">Skipped <x-icon></x-icon></div>
   <article data-testid="gallery">Trail pack<x-icon></x-icon><noscript><img src="pack.jpg" alt="Trail pack"></noscript></article>
   <fwd-outer data-testid="forwarded">Forwarded</fwd-outer>
-  <up-case data-testid="cased">shout</up-case>
+  <form lang="tr">
+    <input type="hidden" name="getAttribute">
+    <up-case data-testid="cased">istanbul</up-case>
+  </form>
   <veil-box data-testid="veiled">Veiled</veil-box>
   <div data-testid="fare">$<div hidden="until-found">Coupon</div>120 <x-icon></x-icon></div>
   <h2 data-testid="replies">Replies<div style="visibility: hidden; position: absolute">Mark all read</div>: 3 <x-icon></x-icon></h2>
@@ -158,7 +161,7 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('skipped'))).toEqual(['']);
     expect(await texts(byTestId('gallery'))).toEqual(['Trail pack*']);
     expect(await texts(byTestId('forwarded'))).toEqual(['']);
-    expect(await texts(byTestId('cased'))).toEqual(['SHOUT']);
+    expect(await texts(byTestId('cased'))).toEqual(['İSTANBUL']);
     expect(await texts(byTestId('veiled'))).toEqual(['']);
     expect(await texts(byTestId('fare'))).toEqual(['$120 *']);
     expect(await texts(byTestId('replies'))).toEqual(['Replies: 3 *']);
