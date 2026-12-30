@@ -1,3 +1,6 @@
+import type { Protocol } from 'devtools-protocol';
+import { TestError, type KeyModifier } from '@e2e-dev/core/engine';
+
 export interface KeyDescription {
   readonly key: string;
   readonly keyCode: number;
@@ -48,7 +51,7 @@ const KEY_ALIASES: Readonly<Record<string, readonly string[]>> = {
   ShiftLeft: ['Shift'], ControlLeft: ['Control'], AltLeft: ['Alt'], MetaLeft: ['Meta'], Enter: ['\n', '\r'],
 };
 
-export const MAC_EDITING_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+const MAC_EDITING_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   Backspace: ['deleteBackward'], Enter: ['insertNewline'], NumpadEnter: ['insertNewline'], Escape: ['cancelOperation'],
   ArrowUp: ['moveUp'], ArrowDown: ['moveDown'], ArrowLeft: ['moveLeft'], ArrowRight: ['moveRight'], F5: ['complete'],
   Delete: ['deleteForward'], Home: ['scrollToBeginningOfDocument'], End: ['scrollToEndOfDocument'],
@@ -116,3 +119,57 @@ function buildLayout(): ReadonlyMap<string, KeyDescription> {
 }
 
 export const KEY_LAYOUT = buildLayout();
+
+export type Modifier = Exclude<KeyModifier, 'ControlOrMeta'>;
+
+const MODIFIER_BITS: Readonly<Record<Modifier, number>> = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
+const KEYPAD_LOCATION = 3;
+const IS_MAC = process.platform === 'darwin';
+
+export function platformKey(key: string): string {
+  if (key !== 'ControlOrMeta') return key;
+  return IS_MAC ? 'Meta' : 'Control';
+}
+
+export function isModifier(key: string): key is Modifier {
+  return Object.hasOwn(MODIFIER_BITS, key);
+}
+
+export function modifiersMask(modifiers: Iterable<Modifier>): number {
+  let bits = 0;
+  for (const modifier of modifiers) bits |= MODIFIER_BITS[modifier];
+  return bits;
+}
+
+export function describeKey(name: string, modifiers: ReadonlySet<Modifier>, anyCharacter: boolean): KeyDescription {
+  const key = platformKey(name);
+  let description = KEY_LAYOUT.get(key);
+  if (description === undefined) {
+    const chars = [...key];
+    const codePoint = anyCharacter && chars.length === 1 ? chars[0]!.codePointAt(0) : undefined;
+    if (codePoint === undefined || codePoint < 0x20 || (codePoint >= 0x7f && codePoint <= 0x9f)) {
+      throw new TestError('INVALID_ARGUMENT', 'Unknown key name');
+    }
+    description = { key, code: '', keyCode: 0, keyCodeWithoutLocation: 0, text: key, location: 0 };
+  }
+  if (modifiers.has('Shift') && description.shifted !== undefined) description = description.shifted;
+  return (modifiersMask(modifiers) & 7) === 0 ? description : { ...description, text: '' };
+}
+
+export function keyDownParams(key: KeyDescription, modifiers: ReadonlySet<Modifier>, autoRepeat: boolean, macEditingCommands = IS_MAC): Protocol.Input.DispatchKeyEventRequest {
+  const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((modifier) => modifiers.has(modifier)), key.code].join('+');
+  const commands = macEditingCommands ? (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert')) : [];
+  return {
+    type: key.text === '' && key.code !== '' ? 'rawKeyDown' : 'keyDown',
+    modifiers: modifiersMask(modifiers), windowsVirtualKeyCode: key.keyCodeWithoutLocation,
+    code: key.code, key: key.key, text: key.text, unmodifiedText: key.text, commands,
+    autoRepeat, location: key.location, isKeypad: key.location === KEYPAD_LOCATION,
+  };
+}
+
+export function keyUpParams(key: KeyDescription, modifiers: ReadonlySet<Modifier>): Protocol.Input.DispatchKeyEventRequest {
+  return {
+    type: 'keyUp', modifiers: modifiersMask(modifiers), key: key.key, windowsVirtualKeyCode: key.keyCodeWithoutLocation,
+    code: key.code, location: key.location, isKeypad: key.location === KEYPAD_LOCATION,
+  };
+}

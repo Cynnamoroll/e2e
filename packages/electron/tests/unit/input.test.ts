@@ -63,7 +63,7 @@ describe('Keyboard', () => {
 
   it('refuses a key the layout does not have', async () => {
     const { target, events } = recorder();
-    await expect(new Keyboard(target, new HeldInput()).press('é')).rejects.toThrow(/no key "é"/);
+    await expect(new Keyboard(target, new HeldInput()).press('é')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(events).toEqual([]);
   });
 

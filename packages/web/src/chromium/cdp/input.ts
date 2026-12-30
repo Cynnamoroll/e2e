@@ -1,10 +1,8 @@
 import type { Protocol } from 'devtools-protocol';
 import { sleep, TestError, type KeyModifier } from '@e2e-dev/core/engine';
-import { KEY_LAYOUT, type KeyDescription, MAC_EDITING_COMMANDS, type Session } from '@e2e-dev/dom/cdp';
+import { describeKey, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, type KeyDescription, type Modifier, modifiersMask, platformKey, type Session } from '@e2e-dev/dom/cdp';
 
-type Modifier = Exclude<KeyModifier, 'ControlOrMeta'>;
 export type MouseButton = 'left' | 'right' | 'middle';
-const MODIFIERS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
 const MODIFIER_ORDER: readonly Modifier[] = ['Alt', 'Control', 'Meta', 'Shift'];
 const BUTTONS = { left: 1, right: 2, middle: 4 };
 const IS_MAC = process.platform === 'darwin';
@@ -29,11 +27,6 @@ interface ClickOptions extends Gesture, ButtonOptions {
   readonly modifiers?: readonly KeyModifier[];
 }
 
-function platformKey(key: string): string {
-  if (key !== 'ControlOrMeta') return key;
-  return IS_MAC ? 'Meta' : 'Control';
-}
-
 function splitChord(key: string): string[] {
   const parts: string[] = [];
   let part = '';
@@ -51,7 +44,7 @@ function splitChord(key: string): string[] {
 
 function modifierOf(key: string): Modifier | undefined {
   const name = KEY_LAYOUT.get(platformKey(key))?.key;
-  return name !== undefined && Object.hasOwn(MODIFIERS, name) ? name as Modifier : undefined;
+  return name !== undefined && isModifier(name) ? name : undefined;
 }
 
 function requireModifier(name: string): Modifier {
@@ -95,9 +88,7 @@ export class Keyboard {
   }
 
   mask(): number {
-    let bits = 0;
-    for (const modifier of this.modifiers()) bits |= MODIFIERS[modifier];
-    return bits;
+    return modifiersMask(this.modifiers());
   }
 
   reset(): void {
@@ -122,16 +113,8 @@ export class Keyboard {
     const hold = { name, order };
     this.heldKeys.set(id, hold);
     this.held.keyboards.add(this);
-    const modifiers = this.modifiers();
-    const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((mod) => modifiers.has(mod)), key.code].join('+');
-    const commands = this.macEditingCommands ? (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert')) : [];
     try {
-      await this.session.send('Input.dispatchKeyEvent', {
-        type: key.text === '' && key.code !== '' ? 'rawKeyDown' : 'keyDown',
-        modifiers: this.mask(), windowsVirtualKeyCode: key.keyCodeWithoutLocation,
-        code: key.code, key: key.key, text: key.text, unmodifiedText: key.text, commands,
-        autoRepeat: previous !== undefined, location: key.location, isKeypad: key.location === 3,
-      });
+      await this.session.send('Input.dispatchKeyEvent', keyDownParams(key, this.modifiers(), previous !== undefined, this.macEditingCommands));
     } catch (cause) {
       if (this.heldKeys.get(id) === hold) {
         if (previous === undefined) this.heldKeys.delete(id);
@@ -153,10 +136,7 @@ export class Keyboard {
       }
     }
     if (this.heldKeys.size === 0) this.held.keyboards.delete(this);
-    await this.session.send('Input.dispatchKeyEvent', {
-      type: 'keyUp', modifiers: this.mask(), key: key.key, windowsVirtualKeyCode: key.keyCodeWithoutLocation,
-      code: key.code, location: key.location, isKeypad: key.location === 3,
-    });
+    await this.session.send('Input.dispatchKeyEvent', keyUpParams(key, this.modifiers()));
   }
 
   async withModifiers(modifiers: readonly string[], gesture: Gesture, action: () => Promise<void>, replace = false): Promise<void> {
@@ -237,19 +217,7 @@ export class Keyboard {
   }
 
   private describe(name: string): KeyDescription {
-    const key = platformKey(name);
-    let description = KEY_LAYOUT.get(key);
-    if (description === undefined) {
-      const chars = [...key];
-      const codePoint = chars.length === 1 ? chars[0]!.codePointAt(0) : undefined;
-      if (codePoint === undefined || codePoint < 0x20 || (codePoint >= 0x7f && codePoint <= 0x9f)) {
-        throw new TestError('INVALID_ARGUMENT', 'Unknown key name');
-      }
-      description = { key, code: '', keyCode: 0, keyCodeWithoutLocation: 0, text: key, location: 0 };
-    }
-    const modifiers = this.modifiers();
-    if (modifiers.has('Shift') && description.shifted !== undefined) description = description.shifted;
-    return (this.mask() & 7) === 0 ? description : { ...description, text: '' };
+    return describeKey(name, this.modifiers(), true);
   }
 }
 
