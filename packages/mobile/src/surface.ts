@@ -72,7 +72,7 @@ import { ambientDaemonIsLocal, type DevicePool } from './pool.ts';
 import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
 import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory } from './state/lifecycle.ts';
-import { clearIosAppGroups } from './state/ios.ts';
+import { clearIosPreferencesAndAppGroups } from './state/ios.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import {
   cancelled,
@@ -2732,7 +2732,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const unsupportedReset = cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY';
         if (!unsupportedReset && !isProviderRefusal(cause)) throw cause;
       }
-      await this.track(clearIosAppGroups(cleared, { env: process.env, signal: operation.signal }, this.stateRunner));
+      await this.track(clearIosPreferencesAndAppGroups(cleared, { env: process.env, signal: operation.signal }, this.stateRunner));
     });
   }
 

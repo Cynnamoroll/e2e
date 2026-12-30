@@ -682,8 +682,8 @@ await app.open(); // return to the pinned app
 - To start with cleared data, call `await context.storage.clear()`, then
   `await app.open()`. On a local iOS simulator this also empties the app's
   App Groups, so other apps that share a group lose that data too. Leased and
-  remote iOS simulators can keep App Group data. On any iOS simulator, a
-  `UserDefaults` value the app wrote just before the call can remain.
+  remote iOS simulators can keep App Group data and a `UserDefaults` value
+  the app wrote just before the call.
 - Pass `app` as a bundle id, package, or display name to open another
   installed app for this call. The same restart rule applies to that app.
   It gets only the arguments and permissions you pass. `app.close()`,

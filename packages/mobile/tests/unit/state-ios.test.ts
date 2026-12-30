@@ -237,7 +237,7 @@ describe('iOS simulator state capture and restore', () => {
       writeFileSync(token, 'secret');
       mkdirSync(path.join(sim.groupDir!, 'Library', 'Preferences'));
       writeFileSync(path.join(sim.groupDir!, 'Library', 'Preferences', `${groupId}.plist`), 'user');
-      const defaults = new Map([[`${groupId}.plist`, 'user']]);
+      const defaults = new Map([[`${groupId}.plist`, 'user'], ['com.example.app.plist', 'user']]);
       const { runner, calls } = createIosRunner(
         new Map([['UDID-A', { dataDir: sim.dataDir, keychainPath: sim.keychainPath, groups: new Map([[groupId, sim.groupDir!]]), defaults }]]),
         options,
@@ -250,7 +250,7 @@ describe('iOS simulator state capture and restore', () => {
       return { h, reset, calls, defaults, token, metadata: path.join(sim.groupDir!, '.com.apple.mobile_container_manager.metadata.plist'), set: path.join(sim.simDataRoot, '..', '..') };
     }
 
-    it.skipIf(process.platform === 'win32')("empties the app's App Groups in the simulator set agent-device cleared", async () => {
+    it.skipIf(process.platform === 'win32')("empties the app's preferences and App Groups in the simulator set agent-device cleared", async () => {
       const { h, reset, calls, defaults, token, metadata, set } = await clearOn((dataDir) => dataDir);
       await reset;
       expect(existsSync(token)).toBe(false);

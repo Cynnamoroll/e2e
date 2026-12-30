@@ -317,7 +317,7 @@ async function emptyAppGroups(
 
 const SIMULATOR_APP_CONTAINER = /^(.+)\/([^/]+)\/data\/Containers\/Data\/Application\/[^/]+$/;
 
-export async function clearIosAppGroups(
+export async function clearIosPreferencesAndAppGroups(
   cleared: Readonly<Record<string, unknown>>,
   options: CommandExecOptions,
   runner: StateCommandRunner = defaultStateCommandRunner,
@@ -330,6 +330,7 @@ export async function clearIosAppGroups(
     ...runner,
     execText: (file, args, opts) => runner.execText(file, args[0] === 'simctl' ? ['simctl', '--set', set, ...args.slice(1)] : args, opts),
   };
+  await clearIosContainerPreferences(udid, containerPath, `${bundleId}.plist`, inSet, options);
   await emptyAppGroups(udid, await resolveIosAppGroups(udid, bundleId, inSet, options), inSet, options);
 }
 
