@@ -84,6 +84,24 @@ describe('the app log', () => {
     await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(['from the window', '[main] after the window']);
   });
 
+  it('logs each main-process console call once, at the level of the call, not again as Node\'s console prints it', async () => {
+    await using context = await launchApp(LOADED);
+    await context.app.open();
+
+    await context.app.evaluate(() => {
+      console.trace('traced');
+      console.count('counted');
+      console.log('logged');
+    });
+
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('[main] logged');
+    expect((await context.app.logs.snapshot()).map(({ level, text }) => ({ level, text }))).toEqual([
+      { level: 'debug', text: '[main] traced' },
+      { level: 'info', text: '[main] counted: 1' },
+      { level: 'info', text: '[main] logged' },
+    ]);
+  });
+
   it('keeps an error that a window logged while the app opened, even when 600 lines follow it', async () => {
     await using context = await launchSlowPage("console.error('broke'); for (let i = 1; i <= 600; i++) console.log('line ' + i)");
     await context.app.open();

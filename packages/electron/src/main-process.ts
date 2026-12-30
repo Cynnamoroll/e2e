@@ -6,6 +6,8 @@ import { releaseArguments } from './console-text.ts';
 import { callForPlainData, checkJsonArgument, describeException, functionSource } from './evaluate.ts';
 import type { ElectronMainModule } from './fixtures.ts';
 
+const NODE_CONSOLE = 'node:internal/console/';
+
 export type MainConsole = (type: string, text: string, location: LogLocation | undefined) => void;
 
 export class MainProcess {
@@ -18,7 +20,7 @@ export class MainProcess {
     const { root } = connection;
     root.on('Runtime.consoleAPICalled', (event) => {
       releaseArguments(root, event.args);
-      if (event.executionContextId !== 0) onConsole(event.type, consoleText(event.args), locationOf(event.stackTrace));
+      if (event.executionContextId !== 0 && !event.stackTrace?.callFrames[0]?.url.startsWith(NODE_CONSOLE)) onConsole(event.type, consoleText(event.args), locationOf(event.stackTrace));
     });
     await root.send('Runtime.enable');
     return new MainProcess(connection);
