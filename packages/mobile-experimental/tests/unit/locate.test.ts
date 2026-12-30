@@ -241,6 +241,36 @@ describe('locator expressions over a device snapshot', () => {
   });
 });
 
+it('finds a node of the app behind the one in front only where the one in front has no match, and never by its role', () => {
+  const shop = (node: NodeFixture): NodeFixture => ({ ...node, bundleId: 'com.example.shop', behind: true, invisible: true });
+  const { index } = project([
+    ...SETTINGS_NODES,
+    shop({ depth: 0, role: 'Application', label: 'Shop' }),
+    shop({ depth: 1, role: 'Other', identifier: 'feed' }),
+    shop({ depth: 2, role: 'StaticText', label: 'About', identifier: 'ABOUT' }),
+    shop({ depth: 2, role: 'StaticText', label: 'backgrounds: 1', identifier: 'backgrounds' }),
+    shop({ depth: 2, role: 'Cell', label: 'Orders', identifier: 'ABOUT' }),
+    shop({ depth: 2, role: 'Button', label: 'Buy', identifier: 'buy' }),
+  ]);
+  const owners = (expression: LocatorExpression): string[] =>
+    resolveExpression(expression, index, 'ios').map((entry) => entry.app ?? 'in front');
+  expect(owners(query('text', 'About'))).toEqual(['in front']);
+  expect(owners(query('label', 'About'))).toEqual(['in front']);
+  expect(owners(query('testId', 'ABOUT'))).toEqual(['in front']);
+  expect(owners({ kind: 'custom', type: 'selector', value: 'id=ABOUT' })).toEqual(['in front']);
+  expect(owners(query('testId', 'backgrounds'))).toEqual(['com.example.shop']);
+  expect(owners({ kind: 'query', scope: query('testId', 'feed'), query: { kind: 'text', value: exact('About') } })).toEqual(['com.example.shop']);
+  const orders: LocatorExpression = { kind: 'filter', source: query('testId', 'ABOUT'), hasText: exact('Orders') };
+  expect(owners(orders)).toEqual(['com.example.shop']);
+  expect(owners({ kind: 'index', source: orders, index: 'first' })).toEqual(['com.example.shop']);
+  const either: LocatorExpression = { kind: 'union', left: query('testId', 'ABOUT'), right: query('testId', 'backgrounds') };
+  expect(owners(either)).toEqual(['in front']);
+  expect(owners({ kind: 'index', source: either, index: 'last' })).toEqual(['in front']);
+  expect(owners({ kind: 'index', source: either, index: 1 })).toEqual([]);
+  expect(owners(query('label', 'Buy'))).toEqual(['com.example.shop']);
+  expect(owners(query('role', 'button', { name: exact('Buy') }))).toEqual([]);
+});
+
 it('keeps the role a selector gives a node when a scope leaves out the ancestors that decide it, and matches none of them', () => {
   const rect = { x: 0, y: 100, width: 100, height: 44 };
   const { index } = project([

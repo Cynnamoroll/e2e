@@ -46,6 +46,8 @@ const NSInteger E2EFailureMissing = 3;
 - (void)notifyOnNextOccurrenceOfUserTestingEvent:(NSString *)event handler:(dispatch_block_t)handler;
 - (NSDictionary *)defaultParameters;
 - (id)requestSnapshotForElement:(id)element attributes:(NSArray *)attributes parameters:(NSDictionary *)parameters error:(NSError **)error;
+- (double)AXTimeout;
+- (BOOL)_setAXTimeout:(double)timeout error:(NSError **)error;
 - (id)accessibilityElement;
 - (NSArray *)activeForegroundApplications;
 - (BOOL)hasKeyboardFocus;
@@ -226,7 +228,7 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   return NO;
 }
 
-+ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals error:(NSError **)error {
++ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals timeout:(NSTimeInterval)timeout error:(NSError **)error {
   // Never ask for `children`: XPC cannot decode that reply and drops it, and the call then hangs for a minute. The tree
   // comes without asking.
   static NSArray *attributes;
@@ -243,7 +245,15 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
     parameters[@"maxDepth"] = @(maxDepth);
     if (behindModals) parameters[@"snapshotKeyHonorModalViews"] = @NO;
     NSError *inner = nil;
-    id result = [client requestSnapshotForElement:[NSClassFromString(@"XCAccessibilityElement") elementWithProcessIdentifier:pid] attributes:attributes parameters:parameters error:&inner];
+    BOOL bounded = timeout > 0 && [client respondsToSelector:@selector(AXTimeout)] && [client respondsToSelector:@selector(_setAXTimeout:error:)];
+    double usual = bounded ? [client AXTimeout] : 0;
+    if (bounded) [client _setAXTimeout:timeout error:nil];
+    id result = nil;
+    @try {
+      result = [client requestSnapshotForElement:[NSClassFromString(@"XCAccessibilityElement") elementWithProcessIdentifier:pid] attributes:attributes parameters:parameters error:&inner];
+    } @finally {
+      if (bounded) [client _setAXTimeout:usual error:nil];
+    }
     failure = inner;
     root = [result valueForKey:@"_rootElementSnapshot"];
   }, error)) return nil;

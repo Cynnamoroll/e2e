@@ -171,6 +171,10 @@ viewId?: number, windowId?: string, windowTitle?: string,
  */
 bundleId?: string,
 /**
+ * Of an app that another one is in front of, as that app last listed it. Nobody can see or touch the node.
+ */
+behind?: boolean,
+/**
  * Part of the software keyboard, its suggestion bar included.
  */
 onKeyboard: boolean, };

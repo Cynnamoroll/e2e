@@ -1,6 +1,6 @@
 //! What the elements of an iOS app mean, however they were read: through a simulator's own bridge or an XCTest runner.
 
-use crate::types::{AlertAction, Checked, Mixed, RawNode};
+use crate::types::{AlertAction, Checked, Mixed, RawNode, Rect};
 
 macro_rules! element_types {
     ($($name:ident,)*) => {
@@ -142,13 +142,28 @@ pub fn toggled(value: &str) -> Option<Checked> {
     }
 }
 
+/// Lists the nodes of an app that another one covers after the nodes of that one. Nobody can see or touch them.
+pub fn put_behind(nodes: &mut Vec<RawNode>, behind: Vec<RawNode>, bundle_id: &str) {
+    let first = nodes.len() as u32;
+    let hidden = |node: RawNode| RawNode {
+        index: first + node.index,
+        invisible: true,
+        hittable: false,
+        focused: false,
+        behind: true,
+        bundle_id: Some(bundle_id.into()),
+        ..node
+    };
+    nodes.extend(behind.into_iter().map(hidden));
+}
+
 /// The button of an alert whose label says that it accepts or dismisses it. `None` in a language not listed here, where the
 /// place of a button has to tell.
 pub fn alert_button(labels: &[&str], action: AlertAction) -> Option<usize> {
     // What people tap, the likeliest first.
     const ACCEPTS: [&str; 9] = ["allow while using app", "allow full access", "allow", "ok", "open", "continue", "yes", "install", "allow once"];
     const REFUSES: [&str; 11] = ["don't allow", "cancel", "not now", "no", "close", "ask app not to track", "deny", "later", "dismiss", "decline", "skip"];
-    let labels: Vec<String> = labels.iter().map(|label| label.trim().replace('\u{2019}', "'").to_lowercase()).collect();
+    let labels: Vec<String> = labels.iter().map(|label| plain(label)).collect();
     let named = |known: &[&str]| known.iter().find_map(|known| labels.iter().position(|label| label == known));
     let refuses = |label: &String| REFUSES.contains(&label.as_str()) || label.starts_with("don't ") || label.starts_with("ask app not to");
     match action {
@@ -156,6 +171,54 @@ pub fn alert_button(labels: &[&str], action: AlertAction) -> Option<usize> {
         AlertAction::Accept => named(&ACCEPTS).or_else(|| labels.iter().any(refuses).then(|| labels.iter().position(|label| !refuses(label))).flatten()),
         AlertAction::Dismiss => named(&REFUSES).or_else(|| labels.iter().position(refuses)),
     }
+}
+
+/// The button that cancels a sheet which a tap beside it dismisses too. Every other button of such a sheet is one of its
+/// actions, whatever it is called: "Don't Save" throws the changes away.
+pub fn cancel_button(labels: &[&str]) -> Option<usize> {
+    labels.iter().position(|label| plain(label) == "cancel")
+}
+
+/// Why a sheet of actions is not dismissed: every button of it is one of its actions unless it says that it cancels,
+/// wherever it is and whatever it refuses, and a tap on one would choose it.
+pub const NO_WAY_OUT: &str = "the sheet shows no button that cancels it and has no room beside it for a tap, so only one of its actions would close it";
+pub const NO_WAY_OUT_HINT: &str = "tap the button that closes the sheet, found by its label";
+
+/// The largest part of `rect` that is beside everything `taken`, found by cutting off what is in its middle. A part that
+/// is less than `least` wide or high is no place for a tap.
+pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
+    while let Some(other) = taken.iter().find(|other| other.contains(rect.center())) {
+        let Rect { x, y, width, height } = rect;
+        let (right, bottom) = (other.x + other.width, other.y + other.height);
+        let parts = [
+            Rect { height: other.y - y, ..rect },
+            Rect { y: bottom, height: y + height - bottom, ..rect },
+            Rect { width: other.x - x, ..rect },
+            Rect { x: right, width: x + width - right, ..rect },
+        ];
+        rect = parts.into_iter().filter(|part| part.width >= least && part.height >= least).max_by(|a, b| a.area().total_cmp(&b.area()))?;
+    }
+    Some(rect)
+}
+
+/// A label as it is compared. iOS writes the apostrophe of "Don't" as a typographic one.
+fn plain(label: &str) -> String {
+    label.trim().replace('\u{2019}', "'").to_lowercase()
+}
+
+/// The button that accepts or dismisses an alert by where it is, for labels that `alert_button` does not know. UIKit puts
+/// the button that goes on last in a row, on the right, and a stack of them with the one that cancels at the end.
+pub fn alert_button_by_place(frames: &[Rect], action: AlertAction) -> Option<usize> {
+    let first = frames.first()?;
+    let row = frames.iter().all(|frame| (frame.y - first.y).abs() < 1.0);
+    let buttons = frames.iter().enumerate();
+    let chosen = match (action, row) {
+        (AlertAction::Accept, true) => buttons.max_by(|(_, a), (_, b)| a.x.total_cmp(&b.x)),
+        (AlertAction::Dismiss, true) => buttons.min_by(|(_, a), (_, b)| a.x.total_cmp(&b.x)),
+        (AlertAction::Accept, false) => buttons.min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y)),
+        (AlertAction::Dismiss, false) => buttons.max_by(|(_, a), (_, b)| a.y.total_cmp(&b.y)),
+    };
+    chosen.map(|(at, _)| at)
 }
 
 #[cfg(test)]
@@ -216,5 +279,16 @@ mod tests {
         ] {
             assert_eq!(both(labels), (accepts, dismisses), "{labels:?}");
         }
+    }
+
+    #[test]
+    fn an_alert_in_a_language_not_listed_is_answered_by_where_its_buttons_are() {
+        let frame = |x: f64, y: f64| Rect { x, y, width: 135.0, height: 44.0 };
+        let both = |frames: &[Rect]| (alert_button_by_place(frames, AlertAction::Accept), alert_button_by_place(frames, AlertAction::Dismiss));
+        assert_eq!(both(&[frame(66.0, 499.0), frame(201.0, 499.0)]), (Some(1), Some(0)), "side by side, the one that agrees last");
+        assert_eq!(both(&[frame(66.0, 400.0), frame(66.0, 444.0), frame(66.0, 488.0)]), (Some(0), Some(2)), "a column, the one that cancels last");
+        assert_eq!(both(&[frame(8.0, 700.0), frame(8.0, 766.0)]), (Some(0), Some(1)), "a sheet with one action, over the one that cancels");
+        assert_eq!(both(&[frame(66.0, 499.0)]), (Some(0), Some(0)));
+        assert_eq!(both(&[]), (None, None));
     }
 }

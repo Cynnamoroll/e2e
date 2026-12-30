@@ -170,6 +170,16 @@ export function underKeyboard(what: string): string {
   return `${what} is under the soft keyboard; dismiss it first with screen.keyboard.dismiss(). Nothing was sent.`;
 }
 
+export function underSystemAlert(what: string, title: string | undefined): string {
+  const alert = title === undefined ? 'a system alert' : `the system alert ${JSON.stringify(title)}`;
+  return `${what} is under ${alert}; answer it first with context.alert('dismiss') or context.alert('accept'). Nothing was sent.`;
+}
+
+export function behindAnotherApp(what: string, app: string | undefined): string {
+  const owner = app === undefined ? 'the app that was opened' : app;
+  return `${what} is in ${owner}, which another app is in front of; bring it back first with context.app.open(). Nothing was sent.`;
+}
+
 export function unsupported(text: string): EngineError {
   return new EngineError('UNSUPPORTED_CAPABILITY', text, { retryable: false });
 }

@@ -21,6 +21,9 @@ pub const PROMPTS: [&str; 6] = [
     "com.android.systemui",
 ];
 
+/// The id System UI gives the row of a notification, in the shade and where one comes in over an app.
+const NOTIFICATION: &str = "com.android.systemui:id/expandableNotificationRow";
+
 /// The class of a view that is nothing in particular.
 const PLAIN_VIEW: &str = "android.view.View";
 
@@ -496,6 +499,12 @@ fn hittable(tree: &Tree) -> Vec<bool> {
         }
     }
     answers
+}
+
+/// The notifications that show: the view of each, and its box.
+pub fn notifications(tree: &Tree) -> impl Iterator<Item = (u32, Bounds)> + '_ {
+    let rows = tree.windows.iter().flat_map(|window| &window.nodes).filter(|node| node.resource_id.as_deref() == Some(NOTIFICATION));
+    rows.filter(|row| row.has(bits::VISIBLE)).map(|row| (row.view, row.bounds))
 }
 
 /// Whether the app has something over the center of a view, also where the keyboard is over both.

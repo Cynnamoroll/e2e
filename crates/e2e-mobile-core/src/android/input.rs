@@ -1,7 +1,7 @@
 //! Touches, keys, and text.
 
-use super::protocol::{Arguments, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, app_of, is_covered_by_app, shown_nodes};
+use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
+use super::tree::{Geometry, alert_button, app_of, is_covered_by_app, notifications, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BoundsTracker, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
@@ -53,6 +53,10 @@ const KEYBOARD_CLOSES: Duration = Duration::from_secs(2);
 /// Android starts the app that asks for a permission first, which a busy device takes seconds for.
 const ALERT_APPEARS: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(32);
+
+/// How long System UI drops the touches on a notification that came in over an app, so that one which slides in under a finger
+/// is not opened by accident: `touch_acceptance_delay` of its `config.xml`.
+const TAKES_TOUCHES: Duration = Duration::from_millis(700);
 
 /// `KeyEvent.KEYCODE_*`.
 pub mod keycode {
@@ -234,6 +238,27 @@ pub(super) trait Screen {
     }
 }
 
+/// The notifications on the screen, and when the session first saw each. Android does not say when one came in, and it came
+/// in no later than that.
+#[derive(Default)]
+pub(super) struct Notifications(Vec<(u32, Bounds, Instant)>);
+
+impl Notifications {
+    /// Takes what a tree shows. A notification that was there before keeps its time.
+    pub(super) fn see(&mut self, tree: &Tree, now: Instant) {
+        let before = std::mem::take(&mut self.0);
+        let since = |view: u32| before.iter().find(|(seen, ..)| *seen == view).map_or(now, |(.., since)| *since);
+        self.0 = notifications(tree).map(|(view, bounds)| (view, bounds, since(view))).collect();
+    }
+
+    /// How much longer a touch at a point, in pixels, may be dropped.
+    fn drops_for(&self, at: Point, now: Instant) -> Option<Duration> {
+        let holds = |bounds: &Bounds| (bounds.left..bounds.right).contains(&(at.x as i32)) && (bounds.top..bounds.bottom).contains(&(at.y as i32));
+        let (.., since) = self.0.iter().find(|(_, bounds, _)| holds(bounds))?;
+        Some(TAKES_TOUCHES.saturating_sub(now.saturating_duration_since(*since))).filter(|left| !left.is_zero())
+    }
+}
+
 /// The view and the center of the target, if it is a field that has the focus and nothing else looks the same.
 fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> Option<(u32, Point)> {
     let is_only = nodes.iter().filter(|node| target.is_like(node, app)).count() == 1;
@@ -278,6 +303,7 @@ impl Screen for AndroidSession {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree> {
         let tree = self.agent.tree(false, call)?;
         self.measure(tree.display);
+        self.notifications.see(&tree, Instant::now());
         Ok(tree)
     }
 
@@ -333,8 +359,13 @@ impl AndroidSession {
         self.agent.request(Operation::Touch, &arguments, call).map(drop)
     }
 
+    /// A tap on a notification waits until System UI takes it, and aims again, since the notification leaves by itself.
     pub(super) fn tap_at(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let mut at = self.aim(params.point, params.target.as_ref(), call)?;
+        if let Some(left) = self.notifications.drops_for(at, Instant::now()) {
+            call.wait(left)?;
+            at = self.aim(params.point, params.target.as_ref(), call)?;
+        }
         self.touch(at, 1, 0, 0, call)
     }
 
@@ -590,6 +621,37 @@ mod tests {
         assert_eq!(remote.map(remote_code), [23, 4, 82, 3, 126, 127, 85]);
         let media = [RemoteKey::Stop, RemoteKey::Rewind, RemoteKey::FastForward, RemoteKey::Next, RemoteKey::Previous];
         assert_eq!(media.map(remote_code), [86, 89, 90, 87, 88]);
+    }
+
+    #[test]
+    fn a_touch_on_a_notification_is_held_off_for_as_long_as_android_drops_it() {
+        use super::super::protocol::{Display, Window};
+        let row = |view: u32| Node {
+            view,
+            bits: bits::VISIBLE | bits::ENABLED | bits::CLICKABLE,
+            bounds: Bounds { left: 40, top: 120, right: 1040, bottom: 420 },
+            resource_id: Some("com.android.systemui:id/expandableNotificationRow".into()),
+            ..Node::default()
+        };
+        let whole = Bounds { left: 0, top: 0, right: 1080, bottom: 2400 };
+        let shows = |row: Node| Tree {
+            display: Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0 },
+            quiet_ms: None,
+            unseen_ms: None,
+            content_hidden: false,
+            windows: vec![Window { id: 2, kind: 3, active: false, layer: 2, bounds: whole, touchable: row.bounds, title: None, nodes: vec![row] }],
+        };
+        let (on_it, under_it) = (Point { x: 540.0, y: 270.0 }, Point { x: 540.0, y: 900.0 });
+        let came_in = Instant::now();
+        let after = |ms: u64| came_in + Duration::from_millis(ms);
+        let mut seen = Notifications::default();
+        seen.see(&shows(row(7)), came_in);
+        assert_eq!(seen.drops_for(on_it, after(100)), Some(Duration::from_millis(600)));
+        assert_eq!(seen.drops_for(under_it, after(100)), None, "the app takes its touches all along");
+        seen.see(&shows(row(7)), after(400));
+        assert_eq!(seen.drops_for(on_it, after(700)), None, "it keeps the time it was first seen at");
+        seen.see(&shows(row(8)), after(5000));
+        assert_eq!(seen.drops_for(on_it, after(5100)), Some(Duration::from_millis(600)), "the next one starts anew");
     }
 
     #[test]

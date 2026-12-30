@@ -3,8 +3,8 @@ import { MAX_TAP_COUNT, pointerInteraction } from './actions.ts';
 import type { OpenMobileDriver } from './driver.ts';
 import { staleOr } from './errors.ts';
 import { sendSoftKey, softKey } from './keyboard.ts';
-import type { NodeBinding, Screen } from './screen.ts';
-import { contains, notActionable, shownViewport, underKeyboard, unsupported, type InputBudget } from './support.ts';
+import { systemAlert, type NodeBinding, type Screen } from './screen.ts';
+import { contains, notActionable, shownViewport, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { NodeAction, refuseFill } from './surface-node-action.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import { SurfaceScroll, type SwipeAction } from './surface-scroll.ts';
@@ -82,6 +82,8 @@ export class SurfaceActions {
   private async swipeScreen(action: SwipeAction, operation: EngineCall, input: InputBudget): Promise<void> {
     const { link, rest } = this.host;
     const screen = await this.scroll.fullScreen(operation, input);
+    const alert = systemAlert(screen.index);
+    if (alert !== undefined) throw notActionable(`swipe failed: ${underSystemAlert('the screen', alert.title)}`);
     const drags = this.scroll.screenDrags(screen, action);
     try {
       await link.input('swipe', operation, async () => {

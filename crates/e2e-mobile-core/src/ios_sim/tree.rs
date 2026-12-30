@@ -1,7 +1,7 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
 use super::device::{LinkPrompt, is_running};
-use crate::ios_tree::{self, ElementType, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled};
+use crate::ios_tree::{self, ElementType, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled};
 use crate::types::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -120,6 +120,13 @@ const FLOATING_TAB_BAR: &str = "_UIFloatingTabBar";
 /// A column of a split view on iOS 26 and later. The last one fills the screen, and the columns before it float over it.
 const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
 
+/// The identifier of the banner of a notification, in every language.
+const BANNER: &str = "NotificationShortLookView";
+/// How the identifier starts of the card that the home screen shows an app in. The app's bundle identifier follows.
+const CARD: &str = "card:";
+/// The app that draws the home screen, and what the system shows over an app.
+const HOME_SCREEN: &str = "com.apple.springboard";
+
 /// The least width and height of a clear part of an element that a tap aims for.
 const CLEAR_PART: f64 = 8.0;
 
@@ -147,6 +154,8 @@ pub struct Element {
     pub expanded: Option<bool>,
     /// A descendant outside this scroller's frame passed UIKit's hit test with a visible point on screen.
     pub overflows: bool,
+    /// The home screen draws it over the app in front, as it does the banner of a notification.
+    pub system: bool,
 }
 
 impl Element {
@@ -509,6 +518,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             hidden_below: below,
             hittable: enabled && tap.is_some(),
             on_keyboard: on_keyboard[at],
+            bundle_id: element.system.then(|| HOME_SCREEN.to_owned()),
             window_id: text(&element.address).filter(|_| is_controller),
             ..RawNode::new(nodes.len() as u32, depth, name(kind))
         });
@@ -812,6 +822,8 @@ fn covers(elements: &[Element], ends: &[usize], presentation_ends: &[usize], vie
                 let window = parent.filter(|parent| elements[*parent].kind == WINDOW);
                 (window.map(|_| CoverKind::Presented), window.unwrap_or(at)..at)
             }
+            // What the home screen draws over the app takes the touches there.
+            _ if element.system && parent.is_none_or(|parent| !elements[parent].system) => (Some(CoverKind::Panel), 0..at),
             _ => (None, 0..0),
         };
         if let Some(kind) = kind.filter(|_| !rect.is_empty()) {
@@ -875,7 +887,7 @@ impl Front<'_> {
         // A tap beside the center must not land on a control of the element's own either.
         let own = self.controls.iter().filter(|(control, rect)| (at + 1..self.ends[at]).contains(control) && !rect.contains(center));
         taken.extend(own.map(|(_, rect)| *rect));
-        clear_part(clip.clip(&frame), &taken).map(|part| part.center()).filter(|point| !self.is_covered(at, on_keyboard, *point))
+        ios_tree::clear_part(clip.clip(&frame), &taken, CLEAR_PART).map(|part| part.center()).filter(|point| !self.is_covered(at, on_keyboard, *point))
     }
 
     fn is_covered(&self, at: usize, on_keyboard: bool, point: Point) -> bool {
@@ -890,6 +902,10 @@ impl Front<'_> {
 
     fn is_in_front(&self, cover: &Cover, at: usize, on_keyboard: bool) -> bool {
         let Self { elements, ends, covers, .. } = self;
+        // Nothing of the app is in front of what the home screen draws over it.
+        if elements[at].system {
+            return false;
+        }
         let bar_of = covers.iter().find(|cover| matches!(cover.kind, CoverKind::Bar { .. }) && (cover.at..cover.end).contains(&at));
         let inside = (cover.at..cover.end).contains(&at);
         let is_ancestor = at < cover.at && ends[at] > cover.at;
@@ -909,22 +925,6 @@ impl Front<'_> {
         };
         !twin()
     }
-}
-
-/// The largest part of `rect` that is beside everything `taken`, found by cutting off what is in its middle.
-fn clear_part(mut rect: Rect, taken: &[Rect]) -> Option<Rect> {
-    while let Some(other) = taken.iter().find(|other| other.contains(rect.center())) {
-        let Rect { x, y, width, height } = rect;
-        let (right, bottom) = (other.x + other.width, other.y + other.height);
-        let parts = [
-            Rect { height: other.y - y, ..rect },
-            Rect { y: bottom, height: y + height - bottom, ..rect },
-            Rect { width: other.x - x, ..rect },
-            Rect { x: right, width: x + width - right, ..rect },
-        ];
-        rect = parts.into_iter().filter(|part| part.width >= CLEAR_PART && part.height >= CLEAR_PART).max_by(|a, b| a.area().total_cmp(&b.area()))?;
-    }
-    Some(rect)
 }
 
 /// Whether a vertical scroller has content above and below what it shows. Its indicator says how far it is scrolled and
@@ -978,10 +978,128 @@ pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: Vi
     crate::facing::face_user(elements.iter_mut().map(|element| (element.depth, &mut element.frame)), orientation, upright);
 }
 
+/// The banner of a notification among the elements of the home screen, to be listed in the window of the app that it is
+/// drawn over. The home screen lists a banner, and the platter in it, more than once.
+pub fn banner(home: &[Element]) -> Option<Vec<Element>> {
+    let at = home.iter().rposition(|element| element.identifier == BANNER && !element.frame.is_empty())?;
+    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
+    let mut banner: Vec<Element> = Vec::new();
+    let mut repeated: Option<u32> = None;
+    for element in &home[at..end] {
+        let depth = element.depth - shift;
+        if repeated.is_some_and(|holder| depth > holder) {
+            continue;
+        }
+        let is_same = |kept: &Element| {
+            (kept.depth, kept.kind, &kept.identifier, &kept.label, kept.frame) == (depth, element.kind, &element.identifier, &element.label, element.frame)
+        };
+        repeated = (!element.identifier.is_empty() && banner.iter().any(is_same)).then_some(depth);
+        if repeated.is_none() {
+            banner.push(Element { depth, system: true, in_transition: false, ..element.clone() });
+        }
+    }
+    Some(banner)
+}
+
+/// Whether the home screen, while it is the app in front, still shows an app: under a system alert, and for a moment after
+/// one went. Of that app it lists only the card that it shows the app in, and on the home screen itself it lists none.
+pub fn shows_app(home: &[Element], bundle_id: &str) -> bool {
+    let card = format!("{CARD}{bundle_id}:");
+    home.iter().any(|element| element.identifier.starts_with(&card))
+}
+
+/// A system alert among the elements of the home screen, to be listed in the window of the app that it covers. The home
+/// screen draws the alert, and lists nothing that is in the app.
+pub fn system_alert(home: &[Element], bundle_id: &str) -> Option<Vec<Element>> {
+    if !shows_app(home, bundle_id) {
+        return None;
+    }
+    let at = home.iter().rposition(|element| element.kind == ALERT && !element.frame.is_empty())?;
+    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
+    Some(home[at..end].iter().map(|element| Element { depth: element.depth - shift, system: true, in_transition: false, ..element.clone() }).collect())
+}
+
+/// Whether a point is on the banner that the home screen draws over the app.
+pub fn is_on_banner(elements: &[Element], point: Point) -> bool {
+    elements.iter().find(|element| element.system).is_some_and(|banner| banner.frame.contains(point))
+}
+
+/// Whether the banner over the app says what the one of an earlier read said. Another notification takes its place in the
+/// same frame.
+pub fn same_banner(now: &[Element], before: &[Element]) -> bool {
+    let says = |elements: &[Element]| elements.iter().filter(|element| element.system).map(|element| element.label.clone()).collect::<Vec<_>>();
+    says(now) == says(before)
+}
+
+/// The button in the navigation bar that goes back, as a tap aims for it: the one of the screen in front.
+pub fn back_button(nodes: &[RawNode]) -> Option<NodeTarget> {
+    let button = nodes.iter().rfind(|node| node.role == name(BUTTON) && node.identifier.as_deref() == Some("BackButton") && !node.rect.is_empty())?;
+    Some(NodeTarget {
+        role: button.role.clone(),
+        identifier: button.identifier.clone(),
+        label: button.label.clone(),
+        rect: button.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+    })
+}
+
+/// Where the alert in front starts: an alert, or the sheet of actions that UIKit and SwiftUI ask a question with.
+fn alert_at(elements: &[Element]) -> Option<usize> {
+    elements.iter().rposition(|element| matches!(element.kind, ALERT | SHEET))
+}
+
 /// The parts of the alert in front.
 fn alert(elements: &[Element]) -> Option<&[Element]> {
-    let at = elements.iter().rposition(|element| element.kind == ALERT)?;
+    let at = alert_at(elements)?;
     Some(&elements[at..subtree_ends(elements)[at]])
+}
+
+/// Whether a point is on the alert in front.
+pub fn is_on_alert(elements: &[Element], point: Point) -> bool {
+    alert_at(elements).is_some_and(|at| elements[at].frame.contains(point))
+}
+
+/// What a tap answers an alert on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Button(Box<Element>),
+    /// The screen around a sheet that shows no button to cancel it. A tap there is how the user says no to all its actions.
+    Around,
+}
+
+impl Answer {
+    /// What a failure calls the tap.
+    pub fn tap(&self) -> String {
+        match self {
+            Self::Button(button) => format!("a tap on \"{}\"", button.label),
+            Self::Around => "a tap beside it".into(),
+        }
+    }
+}
+
+/// Where a tap answers the alert that an earlier read found. `None` once another alert, or none, is in front.
+pub fn answer_point(elements: &[Element], before: &[Element], answer: &Answer) -> Option<Point> {
+    match answer {
+        Answer::Button(button) => same_button(elements, before, button).map(|now| now.frame.center()),
+        Answer::Around => around_alert(elements).filter(|_| same_alert(elements, before)),
+    }
+}
+
+/// A point around the popover that holds the alert in front, where a tap dismisses it. iOS 26 shows a sheet of actions that
+/// way on an iPhone too, and leaves out the button that cancels it. `None` for an alert that nothing dismisses but a button.
+fn around_alert(elements: &[Element]) -> Option<Point> {
+    let at = alert_at(elements)?;
+    let ends = subtree_ends(elements);
+    let popover = (0..at).rev().find(|holder| elements[*holder].kind == POPOVER && ends[*holder] > at)?;
+    let depth = elements[popover].depth;
+    let siblings = elements[..popover].iter().rev().take_while(|element| element.depth >= depth);
+    let around = siblings.filter(|element| element.depth == depth).find(|element| element.identifier == AROUND_POPOVER)?;
+    // UIKit makes the view that dims a screen larger than the screen, and a finger has only the screen.
+    let on_screen = around.frame.clip(&elements.first()?.frame);
+    ios_tree::clear_part(on_screen, &[elements[popover].frame], CLEAR_PART).map(|part| part.center())
 }
 
 /// Where the button that an earlier read found is now. `None` once another alert, or none, is in front.
@@ -1026,8 +1144,13 @@ fn fits(format: &str, text: &str) -> bool {
     rest.is_empty()
 }
 
-/// The button of an alert that accepts or dismisses it. `None` when no alert shows.
-pub fn alert_button(elements: &[Element], action: AlertAction) -> Option<Element> {
+/// A sheet of actions that nothing dismisses but one of its actions.
+#[derive(Debug, PartialEq)]
+pub struct NoWayOut;
+
+/// What accepts or dismisses the alert in front. `None` when no alert shows.
+pub fn alert_answer(elements: &[Element], action: AlertAction) -> Option<Result<Answer, NoWayOut>> {
+    let at = alert_at(elements)?;
     let mut buttons: Vec<&Element> = Vec::new();
     for element in alert(elements)? {
         if element.kind == BUTTON && !element.frame.is_empty() && !buttons.iter().any(|known| known.frame == element.frame) {
@@ -1035,29 +1158,87 @@ pub fn alert_button(elements: &[Element], action: AlertAction) -> Option<Element
         }
     }
     let labels: Vec<&str> = buttons.iter().map(|button| button.label.as_str()).collect();
-    if let Some(named) = ios_tree::alert_button(&labels, action) {
-        return Some(buttons[named].clone());
+    let button = |at: usize| Answer::Button(Box::new(buttons[at].clone()));
+    // Each button of a sheet is one of its actions unless it cancels it, so neither a name that refuses nor the last place
+    // is what dismisses one. A tap beside it does, where there is room for one.
+    let beside = around_alert(elements).map(|_| Answer::Around);
+    if action == AlertAction::Dismiss && (elements[at].kind == SHEET || beside.is_some()) {
+        return Some(ios_tree::cancel_button(&labels).map(button).or(beside).ok_or(NoWayOut));
     }
-    let row = buttons.iter().all(|button| (button.frame.y - buttons[0].frame.y).abs() < 1.0);
-    // UIKit puts the button that goes on last, on the right, and a stack of them with the one that cancels at the end.
-    let by_place = match (action, row) {
-        (AlertAction::Accept, true) => buttons.iter().max_by(|a, b| a.frame.x.total_cmp(&b.frame.x)),
-        (AlertAction::Dismiss, true) => buttons.iter().min_by(|a, b| a.frame.x.total_cmp(&b.frame.x)),
-        (AlertAction::Accept, false) => buttons.iter().min_by(|a, b| a.frame.y.total_cmp(&b.frame.y)),
-        (AlertAction::Dismiss, false) => buttons.iter().max_by(|a, b| a.frame.y.total_cmp(&b.frame.y)),
-    };
-    by_place.copied().cloned()
+    let frames: Vec<Rect> = buttons.iter().map(|button| button.frame).collect();
+    ios_tree::alert_button(&labels, action).or_else(|| ios_tree::alert_button_by_place(&frames, action)).map(|at| Ok(button(at)))
+}
+
+/// Looks for what answers an alert in one read of the screen after the other.
+pub struct AlertSearch {
+    action: AlertAction,
+    found: Option<Result<(Answer, Vec<Element>), NoWayOut>>,
+    /// The first read of a sheet that showed no way out. From then on no other alert is answered.
+    sheet: Option<Vec<Element>>,
+}
+
+impl AlertSearch {
+    pub fn new(action: AlertAction) -> Self {
+        Self { action, found: None, sheet: None }
+    }
+
+    /// Takes the next read, and says whether the search is over.
+    pub fn read(&mut self, elements: Vec<Element>) -> bool {
+        if self.sheet.as_ref().is_some_and(|sheet| alert(&elements).is_some() && !is_still(&elements, sheet)) {
+            self.found = None;
+            return true;
+        }
+        self.found = match alert_answer(&elements, self.action) {
+            None => None,
+            Some(Ok(answer)) => Some(Ok((answer, elements))),
+            Some(Err(NoWayOut)) => {
+                // One that is still coming up may not show its way out yet.
+                self.sheet.get_or_insert(elements);
+                Some(Err(NoWayOut))
+            }
+        };
+        matches!(self.found, Some(Ok(_)))
+    }
+
+    /// What answers the alert, and the read that it was found in.
+    pub fn answer(self) -> Outcome<(Answer, Vec<Element>)> {
+        match self.found {
+            Some(Ok(found)) => Ok(found),
+            Some(Err(NoWayOut)) => Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, NO_WAY_OUT).with_hint(NO_WAY_OUT_HINT)),
+            // Not one to try again: that would answer what took its place.
+            None if self.sheet.is_some() => Err(DriverFailure::new(DriverErrorCode::ElementNotFound, "the sheet went away before it was dismissed")),
+            None => Err(DriverFailure::new(DriverErrorCode::ElementNotFound, "no alert is on the screen").retryable()),
+        }
+    }
+}
+
+/// Whether the alert in front is the one of an earlier read, which may have shown only a part of it. A view that is gone
+/// can leave its address to another, so it has to say all that it said before too.
+fn is_still(now: &[Element], before: &[Element]) -> bool {
+    let (Some(now), Some(before)) = (alert(now), alert(before)) else { return false };
+    let said = || before.iter().map(|part| &part.label).filter(|label| !label.is_empty());
+    let known = if now[0].address.is_empty() || before[0].address.is_empty() { said().next().is_some() } else { now[0].address == before[0].address };
+    let mut says = now.iter().map(|part| &part.label);
+    known && now[0].kind == before[0].kind && said().all(|label| says.any(|other| other == label))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ios_tree::put_behind;
 
     const SCREEN: ViewportSize = ViewportSize { width: 390.0, height: 844.0 };
 
     fn el(depth: u32, kind: u16, label: &str, frame: [f64; 4]) -> Element {
         let [x, y, width, height] = frame;
         Element { depth, kind, label: label.into(), frame: Rect { x, y, width, height }, ..Default::default() }
+    }
+
+    fn alert_button(elements: &[Element], action: AlertAction) -> Option<Element> {
+        match alert_answer(elements, action)?.ok()? {
+            Answer::Button(button) => Some(*button),
+            Answer::Around => None,
+        }
     }
 
     fn node<'a>(tree: &'a Tree, label: &str) -> &'a RawNode {
@@ -2164,6 +2345,190 @@ mod tests {
         // The only button does both.
         assert_eq!(answer(&[("OK", left)], AlertAction::Dismiss).as_deref(), Some("OK"));
         assert!(alert_button(&app(), AlertAction::Accept).is_none());
+    }
+
+    /// Frames of a banner on an iPhone with iOS 26. The home screen lists it in two holders, each with its platter twice.
+    #[test]
+    fn the_banner_of_a_notification_is_listed_once_over_the_app_and_takes_the_touches_there() {
+        let (full, frame) = ([0.0, 0.0, 402.0, 874.0], [8.0, 59.0, 386.0, 66.0]);
+        let named =
+            |depth, kind, identifier: &str, label: &str, frame| Element { identifier: identifier.into(), in_transition: true, ..el(depth, kind, label, frame) };
+        let platter = || {
+            let button = named(8, BUTTON, "ShortLook.Platter.Content.Seamless", "now, Lab order-9 is ready, Press to open it.", frame);
+            vec![
+                named(7, OTHER, "ShortLook.Platter", "", frame),
+                button,
+                named(9, STATIC_TEXT, "NotificationTitle", "Lab order-9 is ready", [72.0, 73.0, 270.0, 18.0]),
+            ]
+        };
+        let holder = || {
+            let look = named(6, OTHER, BANNER, "E2E BENCHMARK, now, Lab order-9 is ready, Press to open it.", frame);
+            [vec![el(4, OTHER, "Notification", frame), el(5, OTHER, "", frame), look], platter(), platter()].concat()
+        };
+        let home = [vec![el(0, APPLICATION, " ", full), el(1, WINDOW, "", full), el(2, OTHER, "", full), el(3, OTHER, "", frame)], holder(), holder()].concat();
+        let listed = banner(&home).expect("it is up");
+        let parts: Vec<_> = listed.iter().map(|element| (element.depth, element.identifier.as_str())).collect();
+        assert_eq!(parts, [(1, BANNER), (2, "ShortLook.Platter"), (3, "ShortLook.Platter.Content.Seamless"), (4, "NotificationTitle")]);
+        assert!(listed.iter().all(|element| element.system && !element.in_transition));
+        assert!(banner(&home[..4]).is_none());
+
+        let mut elements = vec![el(0, APPLICATION, "App", full), el(1, WINDOW, "", full), el(2, NAVIGATION_BAR, "", [0.0, 54.0, 402.0, 44.0])];
+        elements.push(el(3, BUTTON, "Back", [16.0, 60.0, 44.0, 44.0]));
+        elements.push(el(2, BUTTON, "Schedule", [16.0, 400.0, 370.0, 44.0]));
+        let (under, beside) = (Point { x: 207.0, y: 82.0 }, Point { x: 207.0, y: 422.0 });
+        assert!(!is_on_banner(&elements, under));
+        elements.extend(listed);
+        assert!(is_on_banner(&elements, under) && !is_on_banner(&elements, beside));
+        let mut next = elements.clone();
+        next.last_mut().unwrap().label = "Lab order-7 is ready".into();
+        assert!(same_banner(&elements, &elements) && !same_banner(&next, &elements), "another notification in the same frame is another banner");
+        let tree = read(&elements, ViewportSize { width: 402.0, height: 874.0 }, false);
+        let title = node(&tree, "Lab order-9 is ready");
+        assert!(title.hittable && title.bundle_id.as_deref() == Some(HOME_SCREEN), "the bar of the app is behind it");
+        assert!(!node(&tree, "Back").hittable && node(&tree, "Schedule").hittable);
+        assert!(node(&tree, "Schedule").bundle_id.is_none());
+    }
+
+    /// Parts of what the home screen lists while the prompt for notifications is up, on an iPhone with iOS 26.
+    #[test]
+    fn a_system_alert_is_listed_over_the_app_it_covers_and_keeps_every_touch_from_it() {
+        let full = [0.0, 0.0, 402.0, 874.0];
+        let named = |depth, identifier: &str| Element { identifier: identifier.into(), ..el(depth, OTHER, "", full) };
+        let home = vec![
+            el(0, APPLICATION, " ", full),
+            el(1, WINDOW, "", full),
+            named(2, "AppSwitcherContentView"),
+            named(3, "card:dev.e2e.benchmark:sceneID:dev.e2e.benchmark-default"),
+            el(1, WINDOW, "", full),
+            el(2, OTHER, "", full),
+            el(3, ALERT, "Send You Notifications", [66.0, 331.0, 270.0, 212.0]),
+            el(4, STATIC_TEXT, "Notifications may include alerts", [82.0, 351.0, 238.0, 44.0]),
+            el(4, BUTTON, "Don’t Allow", [66.0, 499.0, 135.0, 44.0]),
+            el(4, BUTTON, "Allow", [201.0, 499.0, 135.0, 44.0]),
+        ];
+        let alert = system_alert(&home, "dev.e2e.benchmark").expect("it is up over the app");
+        let parts: Vec<_> = alert.iter().map(|element| (element.depth, element.label.as_str())).collect();
+        assert_eq!(parts, [(1, "Send You Notifications"), (2, "Notifications may include alerts"), (2, "Don’t Allow"), (2, "Allow")]);
+        assert!(alert.iter().all(|element| element.system));
+        // Over the home screen, or over another app, nothing of this app shows.
+        assert!(system_alert(&home, "com.apple.Preferences").is_none());
+        assert!(system_alert(&home[..6], "dev.e2e.benchmark").is_none());
+        // An alert that was answered leaves the home screen in front for a moment, and the app still shows under it.
+        assert!(shows_app(&home[..6], "dev.e2e.benchmark") && !shows_app(&home[..6], "com.apple.Preferences"));
+        assert!(!shows_app(&home[..3], "dev.e2e.benchmark"), "the home screen itself");
+        let (on_button, beside) = (Point { x: 268.0, y: 521.0 }, Point { x: 201.0, y: 700.0 });
+        assert!(is_on_alert(&home, on_button) && !is_on_alert(&home, beside) && !is_on_alert(&home[..6], on_button));
+
+        let mut elements = vec![el(0, APPLICATION, "App", full), el(1, WINDOW, "", full)];
+        elements.push(el(2, BUTTON, "Under", [16.0, 400.0, 370.0, 44.0]));
+        elements.push(el(2, BUTTON, "Beside", [16.0, 700.0, 370.0, 44.0]));
+        elements.extend(alert);
+        let tree = read(&elements, ViewportSize { width: 402.0, height: 874.0 }, false);
+        assert!(!node(&tree, "Under").hittable && !node(&tree, "Beside").hittable);
+        assert!(node(&tree, "Allow").hittable && node(&tree, "Allow").bundle_id.as_deref() == Some(HOME_SCREEN));
+        assert!(node(&tree, "Beside").bundle_id.is_none());
+    }
+
+    #[test]
+    fn an_app_behind_the_one_in_front_is_listed_after_it_where_nobody_sees_or_touches_it() {
+        let front = [app(), vec![el(2, BUTTON, "Done", [16.0, 47.0, 44.0, 44.0])]].concat();
+        let behind = [app(), vec![el(2, STATIC_TEXT, "backgrounds: 1", [16.0, 100.0, 200.0, 20.0]), el(2, BUTTON, "Done", [16.0, 47.0, 44.0, 44.0])]].concat();
+        let mut nodes = read(&front, SCREEN, false).nodes;
+        let shown = nodes.len();
+        put_behind(&mut nodes, read(&behind, SCREEN, false).nodes, "dev.e2e.benchmark");
+        assert!(nodes.iter().enumerate().all(|(at, node)| node.index as usize == at), "a node is found by its place in the list");
+        assert!(nodes[..shown].iter().all(|node| node.bundle_id.is_none() && !node.invisible && !node.behind));
+        let hidden = &nodes[shown..];
+        assert!(hidden.iter().all(|node| node.behind && node.invisible && !node.hittable && node.bundle_id.as_deref() == Some("dev.e2e.benchmark")));
+        assert_eq!(hidden.iter().filter_map(|node| node.label.as_deref()).collect::<Vec<_>>(), ["App", "backgrounds: 1", "Done"]);
+        assert_eq!(hidden[0].depth, 0, "it is no part of the app in front");
+    }
+
+    #[test]
+    fn going_back_aims_for_the_button_of_the_screen_in_front_and_an_alert_keeps_it_out_of_reach() {
+        let back = |label: &str, frame| Element { identifier: "BackButton".into(), ..el(3, BUTTON, label, frame) };
+        let bar = el(2, NAVIGATION_BAR, "", [0.0, 47.0, 390.0, 44.0]);
+        let screens = [app(), vec![bar.clone(), back("Home", [0.0; 4]), bar, back("Drafts", [16.0, 47.0, 44.0, 44.0])]].concat();
+        let button = back_button(&read(&screens, SCREEN, false).nodes).expect("the screen in front has one");
+        assert_eq!(button.label.as_deref(), Some("Drafts"));
+        let reached = |elements: &[Element]| button.find(&read(elements, SCREEN, false).nodes, None).map(|node| node.hittable);
+        assert_eq!(reached(&screens), Some(true));
+        let asks =
+            [screens, vec![el(2, ALERT, "Discard this draft?", [50.0, 300.0, 290.0, 200.0]), el(3, BUTTON, "Keep", [60.0, 440.0, 130.0, 44.0])]].concat();
+        assert_eq!(reached(&asks), Some(false));
+        assert!(back_button(&read(&app(), SCREEN, false).nodes).is_none());
+    }
+
+    /// Frames of a confirmation dialog on an iPhone with iOS 26.
+    #[test]
+    fn a_sheet_of_actions_with_no_button_to_cancel_it_is_dismissed_beside_it() {
+        let (screen, card) = ([0.0, 0.0, 402.0, 874.0], [81.0, 346.0, 240.0, 180.0]);
+        let sheet = |title: &str, buttons: &[(&str, [f64; 4])]| {
+            let mut elements = vec![el(0, APPLICATION, "App", screen), el(1, WINDOW, "", screen), el(2, OTHER, "", screen)];
+            elements.push(Element { identifier: AROUND_POPOVER.into(), ..el(3, OTHER, "dismiss popup", screen) });
+            elements.extend([el(3, POPOVER, "", card), el(4, OTHER, "", card), el(5, SHEET, title, card)]);
+            elements.extend(buttons.iter().map(|(label, frame)| el(6, BUTTON, label, *frame)));
+            elements
+        };
+        let (first, second) = ([97.0, 406.0, 208.0, 48.0], [97.0, 462.0, 208.0, 48.0]);
+        let asked = sheet("Delete this draft?", &[("Delete draft", first), ("Archive", second)]);
+        assert_eq!(alert_answer(&asked, AlertAction::Dismiss), Some(Ok(Answer::Around)));
+        let at = answer_point(&asked, &asked, &Answer::Around).expect("the sheet is still up");
+        let mut dimmed = asked.clone();
+        dimmed[3].frame = Rect { x: -402.0, y: -874.0, width: 1206.0, height: 2622.0 };
+        assert_eq!(answer_point(&dimmed, &dimmed, &Answer::Around), Some(at), "what dims the screen is larger than it");
+        let [x, y, width, height] = card;
+        assert!(!Rect { x, y, width, height }.contains(at) && at.x > 0.0 && at.x < 402.0 && at.y > 0.0 && at.y < 874.0, "{at:?}");
+        assert_eq!(alert_button(&asked, AlertAction::Accept).map(|button| button.label).as_deref(), Some("Delete draft"));
+        assert_eq!(answer_point(&sheet("Leave this page?", &[("Leave", first)]), &asked, &Answer::Around), None, "another one took its place");
+        // One that names its way out is answered there.
+        let named = sheet("Delete this draft?", &[("Delete draft", first), ("Cancel", second)]);
+        assert_eq!(alert_button(&named, AlertAction::Dismiss).map(|button| button.label).as_deref(), Some("Cancel"));
+        // A name that refuses is an action all the same: this one throws the changes away.
+        let unsaved = sheet("Save the changes?", &[("Save", first), ("Don\u{2019}t Save", second)]);
+        assert_eq!(alert_answer(&unsaved, AlertAction::Dismiss), Some(Ok(Answer::Around)));
+        assert_eq!(alert_button(&unsaved, AlertAction::Accept).map(|button| button.label).as_deref(), Some("Save"));
+        // A sheet that fills the width of an older iPhone has nothing around it to tap, and its last button is an action too.
+        let full = [app(), vec![el(2, SHEET, "Delete this draft?", card), el(3, BUTTON, "Delete draft", first), el(3, BUTTON, "Archive", second)]].concat();
+        assert_eq!(alert_answer(&full, AlertAction::Dismiss), Some(Err(NoWayOut)));
+        assert_eq!(alert_button(&full, AlertAction::Accept).map(|button| button.label).as_deref(), Some("Delete draft"));
+    }
+
+    #[test]
+    fn what_takes_the_place_of_a_sheet_with_no_way_out_is_not_answered_for_it() {
+        let asks = |kind, title: &str, address: &str, buttons: &[&str]| {
+            let mut elements = app();
+            elements.push(Element { address: address.into(), ..el(2, kind, title, [8.0, 600.0, 374.0, 200.0]) });
+            let row = |(at, label): (usize, &&str)| el(3, BUTTON, label, [8.0, 640.0 + 50.0 * at as f64, 374.0, 44.0]);
+            elements.extend(buttons.iter().enumerate().map(row));
+            elements
+        };
+        let search = |reads: Vec<Vec<Element>>| {
+            let mut search = AlertSearch::new(AlertAction::Dismiss);
+            let _ = reads.into_iter().any(|read| search.read(read));
+            search.answer()
+        };
+        let code = |reads| search(reads).map_err(|failure| failure.code);
+        let sheet = |address| asks(SHEET, "Delete this draft?", address, &["Delete draft", "Archive"]);
+        let prompt = |address| asks(ALERT, "“App” Would Like to Access the Camera", address, &["Don’t Allow", "Allow"]);
+        assert!(code(vec![prompt("0x2")]).is_ok(), "a prompt that was there from the start is answered");
+        let gone = Err(DriverErrorCode::ElementNotFound);
+        assert_eq!(code(vec![sheet("0x1"), prompt("0x2")]), gone, "a permission prompt took its place");
+        assert_eq!(code(vec![sheet(""), prompt("")]), gone, "the system gave no addresses");
+        assert_eq!(code(vec![sheet("0x1"), app(), prompt("0x2")]), gone, "the prompt came up after the sheet had left");
+        assert_eq!(code(vec![sheet("0x1"), app()]), gone);
+        let other = |address| asks(SHEET, "Leave this page?", address, &["Leave", "Cancel"]);
+        assert_eq!(code(vec![sheet("0x1"), other("0x2")]), gone);
+        assert_eq!(code(vec![sheet("0x1"), other("0x1")]), gone, "a view that is gone can leave its address to another");
+        let same_words = asks(SHEET, "Delete this draft?", "0x2", &["Delete draft", "Archive", "Cancel"]);
+        assert_eq!(code(vec![sheet("0x1"), same_words]), gone, "a second sheet that says the same");
+
+        assert_eq!(code(vec![sheet("0x1"), sheet("0x1")]), Err(DriverErrorCode::ElementNotActionable));
+        for address in ["0x1", ""] {
+            let whole = asks(SHEET, "Delete this draft?", address, &["Delete draft", "Archive", "Cancel"]);
+            let (answer, asked) = search(vec![sheet(address), sheet(address), whole.clone()]).expect("the sheet has come in");
+            assert_eq!((answer.tap().as_str(), asked == whole), ("a tap on \"Cancel\"", true));
+        }
     }
 
     #[test]

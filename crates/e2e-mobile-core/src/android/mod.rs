@@ -26,7 +26,7 @@ use adb::{Device, Listed};
 use agent::Agent;
 pub(crate) use apksim::Apksim;
 use control::StandIn;
-use input::{Screen, keycode};
+use input::{Notifications, Screen, keycode};
 use protocol::{Arguments, Hello, KeyGoal, Operation, Reader, Tree};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -202,6 +202,8 @@ struct AndroidSession {
     app_names: HashMap<String, Option<String>>,
     /// The app this session opened and did not end since.
     opened: Option<String>,
+    /// The notifications on the screen, which Android takes no touch on at first.
+    notifications: Notifications,
     /// The Android user in front, whom packages belong to.
     user: Option<String>,
     recording: Option<Recording>,
@@ -258,6 +260,7 @@ impl AndroidSession {
             changed_at: Instant::now(),
             app_names: HashMap::new(),
             opened: None,
+            notifications: Notifications::default(),
             user: None,
             recording: None,
             touches: Touches::default(),
@@ -345,6 +348,7 @@ impl MobileSession for AndroidSession {
         let started = Instant::now();
         let tree = self.steady_tree(call)?;
         self.measure(tree.display);
+        self.notifications.see(&tree, Instant::now());
         // An empty snapshot would say that nothing is on the screen.
         if let Some(why) = tree::unanswered(&tree) {
             return Err(DriverFailure::engine(format!("{}: {why}", call.label())).retryable());

@@ -236,14 +236,19 @@ fn typing_a_secret(value: &str, caret: Option<usize>) -> (Runner, Arc<Mutex<Stri
     typing_into(row, value, false, caret)
 }
 
-fn typing_into(row: impl Fn(&str, bool) -> Value + Send + 'static, value: &str, mut focused: bool, mut caret: Option<usize>) -> (Runner, Arc<Mutex<String>>) {
+fn typing_into(row: impl Fn(&str, bool) -> Value + Send + 'static, value: &str, focused: bool, caret: Option<usize>) -> (Runner, Arc<Mutex<String>>) {
+    typing_on(move |text, focused| screen("com.example.shop", vec![row(text, focused)]), value, focused, caret)
+}
+
+/// The same on a screen that holds more than the field.
+fn typing_on(shown: impl Fn(&str, bool) -> Value + Send + 'static, value: &str, mut focused: bool, mut caret: Option<usize>) -> (Runner, Arc<Mutex<String>>) {
     let content = Arc::new(Mutex::new(value.to_owned()));
     let shared = Arc::clone(&content);
     let mut selected = false;
     let runner = Runner::start(move |request, _| {
         let mut text = shared.lock().unwrap();
         match request["op"].as_str().unwrap() {
-            "snapshot" => return Answer::Json(screen("com.example.shop", vec![row(&text, focused)])),
+            "snapshot" => return Answer::Json(shown(&text, focused)),
             "tap" => focused = true,
             "multi_tap" => selected = true,
             "type_text" => {
@@ -528,7 +533,13 @@ fn a_system_alert_is_shown_over_the_app_and_answered_by_its_labels() {
     let runner = Runner::start(move |request, _| {
         let app = vec![json!([2, 9, 0, 20, 100, 360, 40, "", "Record"])];
         match request["op"].as_str().unwrap() {
-            "snapshot" if up && request["app"].is_null() => Answer::Json(screen("com.apple.springboard", prompt())),
+            // The runner reads the app that is not in front before the one that is.
+            "snapshot" if up && request["app"].is_null() => {
+                let mut home = screen("com.apple.springboard", prompt());
+                home["opened"] = screen("com.example.shop", app);
+                Answer::Json(home)
+            }
+            "snapshot" if up => Answer::Refuse("ENGINE_FAILURE", false),
             "snapshot" => Answer::Json(screen("com.example.shop", app)),
             "foreground_app" if up && request["app"].is_null() => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 1 })),
             "foreground_app" => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 42 })),
@@ -628,6 +639,51 @@ fn input_cancelled_while_its_runner_starts_is_never_sent() {
     let failure = Client::new(link, Some(Box::new(restart))).send(Effect::Act, tap(), &cancelled).err().unwrap();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, false));
     assert_eq!(runner.ops(), [""; 0]);
+}
+
+/// SpringBoard stays in front for a moment after an alert of its own went, with nothing of the app in its tree.
+#[test]
+fn a_tap_that_answers_a_system_alert_returns_once_the_app_is_in_front_again() {
+    const SHOP: &str = "com.example.shop";
+    // The alert is up, SpringBoard is in front without it for three reads, the app is in front.
+    let (mut answered, mut reads) = (false, 0);
+    let runner = Runner::start(move |request, _| {
+        let app = vec![json!([2, 9, 0, 20, 100, 360, 40, "", "Record"])];
+        let leaves = answered && reads < 3;
+        match request["op"].as_str().unwrap() {
+            "snapshot" if request["app"] == SHOP => Answer::Json(screen(SHOP, app)),
+            "snapshot" if request["app"].is_null() && (!answered || leaves) => {
+                reads += usize::from(leaves);
+                let mut home = screen("com.apple.springboard", if leaves { vec![] } else { prompt() });
+                home["opened"] = screen(SHOP, app);
+                Answer::Json(home)
+            }
+            "snapshot" if request["app"].is_null() => Answer::Json(screen(SHOP, app)),
+            "snapshot" => Answer::Json(screen("com.apple.springboard", vec![])),
+            "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+            "tap" => {
+                answered = true;
+                Answer::Json(Value::Null)
+            }
+            _ => Answer::Json(Value::Null),
+        }
+    });
+    let mut session = runner.session();
+    let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(10_000)).unwrap();
+    let rect = Rect { x: 210.0, y: 430.0, width: 120.0, height: 40.0 };
+    let allow = NodeTarget {
+        role: "Button".into(),
+        identifier: None,
+        label: Some("Allow".into()),
+        bundle_id: Some("com.apple.springboard".into()),
+        ..target("", "", rect)
+    };
+    session.tap(&TapParams { point: rect.center(), target: Some(allow) }, &call(10_000)).unwrap();
+    assert!(runner.requests().iter().all(|request| request["app"] != "com.apple.springboard"), "no banner is looked for after a tap on an alert");
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
+    assert!(shown.nodes.iter().all(|node| !node.behind), "the app is not behind the one that drew the alert");
 }
 
 fn target(role: &str, identifier: &str, rect: Rect) -> NodeTarget {
@@ -1062,6 +1118,23 @@ fn a_password_is_replaced_whole_however_long_it_is_and_wherever_the_caret_is() {
     assert_eq!(runner.requests().iter().filter(|request| request["op"] == "type_text").count(), 1, "an empty one is not erased");
 }
 
+/// The page of a sign in session is drawn by a service inside the app, and the app lists none of its fields.
+#[test]
+fn a_password_on_the_page_that_a_service_draws_inside_the_app_is_replaced_whole() {
+    for caret in [None, Some(4)] {
+        let page = |text: &str, focused: bool| {
+            let dots = if text.is_empty() { "Password".to_owned() } else { "\u{2022}".repeat(text.len()) };
+            let mut app = screen("com.example.shop", vec![json!([2, 9, 0, 20, 300, 360, 40, "sign-in", "Sign in"])]);
+            let field = json!([2, 50, if focused { 4 } else { 0 }, 20, 100, 360, 40, "password", "", dots, "Password"]);
+            app["over"] = screen("com.apple.SafariViewService", vec![field]);
+            app
+        };
+        let (runner, content) = typing_on(page, "old password", false, caret);
+        runner.session().fill(&FillParams { sensitive: true, ..fill("new") }, &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), "new", "the caret at {caret:?}");
+    }
+}
+
 #[test]
 fn a_password_that_stays_in_its_field_is_a_failure_and_nothing_is_typed_after_it() {
     let runner = Runner::start(|request, _| match request["op"].as_str() {
@@ -1228,6 +1301,499 @@ fn an_alert_is_answered_only_once_it_is_gone_or_another_one_is_up() {
     assert_eq!(failure.message, "tap: the alert stayed after a tap on \"Delete\"");
 }
 
+/// UIKit drops a tap on the button while an alert that was just answered still leaves, and the tree says nothing of that.
+#[test]
+fn the_back_button_is_pressed_once_the_picture_holds_still() {
+    let picture = include_bytes!("../frames/half.jpg").to_vec();
+    let runner = Runner::start(move |request, _| match request["op"].as_str().unwrap() {
+        "screenshot" => Answer::Bytes(picture.clone()),
+        "snapshot" => {
+            let bar = vec![json!([2, 21, 0, 0, 44, 400, 44, "", "Checkout"]), json!([3, 9, 0, 8, 44, 44, 44, "BackButton", "Shop"])];
+            Answer::Json(screen("com.example.shop", bar))
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    runner.session().back(&call(5000)).unwrap();
+    let ops = runner.ops();
+    let tap = ops.iter().position(|op| op == "tap").expect("the button is pressed");
+    assert!(ops[..tap].iter().filter(|op| *op == "screenshot").count() >= 2, "{ops:?}");
+    assert_eq!(ops[tap - 1], "snapshot", "the button is looked for once the picture is still");
+}
+
+/// iOS 26 shows a sheet of actions in a popover on an iPhone too, and leaves out the button that cancels it.
+#[test]
+fn a_sheet_with_no_button_to_cancel_it_is_dismissed_beside_it() {
+    let mut up = true;
+    let runner = Runner::start(move |request, _| {
+        if request["op"] == "tap" {
+            let (x, y) = (request["x"].as_f64().unwrap(), request["y"].as_f64().unwrap());
+            assert!(!(80.0..320.0).contains(&x) || !(346.0..526.0).contains(&y), "a tap on the sheet chooses its only action");
+            up = false;
+            return Answer::Json(Value::Null);
+        }
+        let sheet = vec![
+            json!([2, 1, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
+            json!([2, 18, 0, 80, 346, 240, 180]),
+            json!([3, 5, 0, 80, 346, 240, 180, "", "Discard the draft?"]),
+            json!([4, 9, 0, 96, 440, 208, 52, "", "Discard"]),
+        ];
+        Answer::Json(screen("com.example.shop", if up { sheet } else { Vec::new() }))
+    });
+    runner.session().alert(AlertAction::Dismiss, &call(20_000)).unwrap();
+    assert_eq!(runner.ops().iter().filter(|op| *op == "tap").count(), 1);
+}
+
+/// A button of such a sheet is one of its actions whatever it is called, and "Don't Save" throws the changes away. Only one
+/// that cancels is a way out of it.
+#[test]
+fn a_sheet_that_a_tap_beside_it_dismisses_is_never_dismissed_with_one_of_its_actions() {
+    let dismissed_at = |last: &'static str| {
+        let mut up = true;
+        let runner = Runner::start(move |request, _| {
+            if request["op"] == "tap" {
+                up = false;
+                return Answer::Json(Value::Null);
+            }
+            let sheet = vec![
+                json!([2, 1, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
+                json!([2, 18, 0, 80, 346, 240, 180]),
+                json!([3, 5, 0, 80, 346, 240, 180, "", "Save the changes?"]),
+                json!([4, 9, 0, 96, 400, 208, 52, "", "Save"]),
+                json!([4, 9, 0, 96, 460, 208, 52, "", last]),
+            ];
+            Answer::Json(screen("com.example.shop", if up { sheet } else { Vec::new() }))
+        });
+        runner.session().alert(AlertAction::Dismiss, &call(20_000)).unwrap();
+        let taps: Vec<_> = runner.requests().into_iter().filter(|request| request["op"] == "tap").collect();
+        let [tap] = &taps[..] else { panic!("{taps:?}") };
+        (tap["x"].as_f64().unwrap(), tap["y"].as_f64().unwrap())
+    };
+    let (x, y) = dismissed_at("Don\u{2019}t Save");
+    assert!(!(80.0..320.0).contains(&x) || !(346.0..526.0).contains(&y), "a tap at {x}, {y} is on the sheet");
+    assert_eq!(dismissed_at("Cancel"), (200.0, 486.0), "the button that cancels it is the way out");
+}
+
+/// On its side an iPhone leaves a tall popover no room above or below it, and plenty to its left and right.
+#[test]
+fn a_sheet_on_a_phone_on_its_side_is_dismissed_beside_it_where_there_is_room() {
+    let mut up = true;
+    let runner = Runner::start(move |request, _| {
+        if request["op"] == "tap" {
+            up = false;
+            return Answer::Json(Value::Null);
+        }
+        let mut nodes = vec![json!([0, 2, 0, 0, 0, 800, 400, "", "Shop"]), json!([1, 4, 0, 0, 0, 800, 400])];
+        if up {
+            nodes.extend([
+                json!([2, 1, 0, 0, 0, 800, 400, "PopoverDismissRegion", "dismiss popup"]),
+                json!([2, 18, 0, 240, 24, 320, 352]),
+                json!([3, 5, 0, 240, 24, 320, 352, "", "Save the changes?"]),
+                json!([4, 9, 0, 256, 200, 288, 52, "", "Save"]),
+                json!([4, 9, 0, 256, 260, 288, 52, "", "Don\u{2019}t Save"]),
+            ]);
+        }
+        Answer::Json(json!({ "app": "com.example.shop", "orientation": 3, "scale": 3.0, "screen": [400, 800], "truncated": false, "nodes": nodes }))
+    });
+    runner.session().alert(AlertAction::Dismiss, &call(20_000)).unwrap();
+    let taps: Vec<_> = runner.requests().into_iter().filter(|request| request["op"] == "tap").collect();
+    let [tap] = &taps[..] else { panic!("{taps:?}") };
+    let (x, y) = (tap["x"].as_f64().unwrap(), tap["y"].as_f64().unwrap());
+    assert!(!(240.0..560.0).contains(&x) || !(24.0..376.0).contains(&y), "a tap at {x}, {y} is on the sheet");
+}
+
+/// A sheet comes up small and grows into place, and what was beside it at first can be one of its actions then.
+#[test]
+fn a_sheet_that_grew_since_it_was_found_is_dismissed_beside_where_it_is_now() {
+    let (mut up, mut reads) = (true, 0);
+    let runner = Runner::start(move |request, _| {
+        if request["op"] == "tap" {
+            up = false;
+            return Answer::Json(Value::Null);
+        }
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        reads += 1;
+        let [y, height] = if reads == 1 { [600, 20] } else { [200, 420] };
+        let sheet = vec![
+            json!([2, 1, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
+            json!([2, 18, 0, 80, y, 240, height]),
+            json!([3, 5, 0, 80, y, 240, height, "", "Discard the draft?"]),
+            json!([4, 9, 0, 96, y + 4, 208, 12, "", "Discard"]),
+        ];
+        Answer::Json(screen("com.example.shop", if up { sheet } else { Vec::new() }))
+    });
+    runner.session().alert(AlertAction::Dismiss, &call(20_000)).unwrap();
+    let taps: Vec<_> = runner.requests().into_iter().filter(|request| request["op"] == "tap").collect();
+    let [tap] = &taps[..] else { panic!("{taps:?}") };
+    let (x, y) = (tap["x"].as_f64().unwrap(), tap["y"].as_f64().unwrap());
+    assert!(!(80.0..320.0).contains(&x) || !(200.0..620.0).contains(&y), "a tap at {x}, {y} is on the sheet as it is now");
+}
+
+/// Every button of a sheet is one of its actions unless it says that it cancels, wherever it is and whatever it refuses.
+#[test]
+fn a_sheet_with_no_way_out_but_its_actions_is_not_dismissed() {
+    let runner = Runner::start(move |_, _| {
+        let sheet = vec![
+            json!([2, 5, 0, 8, 640, 384, 150, "", "Save the changes?"]),
+            json!([3, 9, 0, 8, 650, 384, 56, "", "Save"]),
+            json!([3, 9, 0, 8, 707, 384, 56, "", "Don\u{2019}t Save"]),
+        ];
+        Answer::Json(screen("com.example.shop", sheet))
+    });
+    let failure = runner.session().alert(AlertAction::Dismiss, &call(3000)).unwrap_err();
+    assert!(!runner.ops().contains(&"tap".into()), "{failure:?}");
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
+}
+
+/// The runner reads the app before the one that took its place. iOS stops it a moment later, and a read that is out then
+/// gets no answer, so it is asked for once.
+#[test]
+fn the_app_the_session_opened_is_listed_behind_the_one_in_front_as_it_last_answered() {
+    const SHOP: &str = "com.example.shop";
+    // In front, behind a browser, and stopped there.
+    let state = Arc::new(AtomicUsize::new(0));
+    let now = state.clone();
+    let mut asked = false;
+    let runner = Runner::start(move |request, _| {
+        let (state, own) = (now.load(Ordering::SeqCst), request["app"] == SHOP);
+        let shop = |count: u32| screen(SHOP, vec![json!([2, 48, 0, 20, 100, 360, 40, "backgrounds", format!("backgrounds: {count}")])]);
+        match request["op"].as_str().unwrap() {
+            "snapshot" if own => Answer::Refuse("ENGINE_FAILURE", false),
+            "snapshot" if state > 0 => {
+                let mut browser = screen("com.apple.mobilesafari", vec![json!([2, 9, 0, 20, 60, 60, 40, "", "Done"])]);
+                if request["opened"] == SHOP {
+                    assert!(!std::mem::replace(&mut asked, true));
+                    browser["opened"] = shop(1);
+                }
+                Answer::Json(browser)
+            }
+            "snapshot" => Answer::Json(shop(0)),
+            "foreground_app" if state > 0 && !own => Answer::Json(json!({ "bundleId": "com.apple.mobilesafari", "pid": 7 })),
+            "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        }
+    });
+    let mut session = runner.session();
+    let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(10_000)).unwrap();
+    let mut read = || session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    assert!(read().nodes.iter().all(|node| node.bundle_id.is_none() && !node.invisible));
+    for away in [1, 2] {
+        state.store(away, Ordering::SeqCst);
+        let screen = read();
+        assert_eq!(screen.app_bundle_id.as_deref(), Some("com.apple.mobilesafari"));
+        let (front, behind): (Vec<_>, Vec<_>) = screen.nodes.iter().partition(|node| node.bundle_id.is_none());
+        assert!(front.iter().any(|node| node.label.as_deref() == Some("Done") && node.hittable));
+        assert!(behind.iter().all(|node| node.bundle_id.as_deref() == Some(SHOP) && node.behind && node.invisible && !node.hittable));
+        assert!(behind.iter().any(|node| node.label.as_deref() == Some("backgrounds: 1")), "state {away}");
+    }
+    state.store(0, Ordering::SeqCst);
+    assert!(read().nodes.iter().all(|node| node.bundle_id.is_none() && !node.invisible));
+}
+
+/// A system alert over another app, or over the home screen, covers nothing of the app that the session opened. iOS has
+/// stopped that app by the time the alert is gone, so what it said as it left is all there is to list of it.
+#[test]
+fn the_app_behind_stays_listed_through_a_system_alert_over_another_app() {
+    const SHOP: &str = "com.example.shop";
+    // In front, behind a browser, and behind the home screen with an alert on it.
+    for path in [&[1, 2, 1][..], &[2, 1]] {
+        let state = Arc::new(AtomicUsize::new(0));
+        let now = state.clone();
+        let mut asked = false;
+        let runner = Runner::start(move |request, _| {
+            let (state, own) = (now.load(Ordering::SeqCst), request["app"] == SHOP);
+            let shop = |count: u32| screen(SHOP, vec![json!([2, 48, 0, 20, 100, 360, 40, "backgrounds", format!("backgrounds: {count}")])]);
+            match request["op"].as_str().unwrap() {
+                "snapshot" if own => Answer::Refuse("ENGINE_FAILURE", false),
+                "snapshot" if state > 0 => {
+                    let browser = || screen("com.apple.mobilesafari", vec![json!([2, 9, 0, 20, 60, 60, 40, "", "Done"])]);
+                    let mut front = if state == 2 { screen("com.apple.springboard", prompt()) } else { browser() };
+                    // The app answers the one read that comes as it leaves.
+                    if request["opened"] == SHOP && !std::mem::replace(&mut asked, true) {
+                        front["opened"] = shop(1);
+                    }
+                    Answer::Json(front)
+                }
+                "snapshot" => Answer::Json(shop(0)),
+                "foreground_app" if state == 2 => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 1 })),
+                "foreground_app" if state == 1 && !own => Answer::Json(json!({ "bundleId": "com.apple.mobilesafari", "pid": 7 })),
+                "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+                _ => Answer::Json(Value::Null),
+            }
+        });
+        let mut session = runner.session();
+        let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+        session.open_app(&open, &call(10_000)).unwrap();
+        let mut read = || session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        read();
+        for &away in path {
+            state.store(away, Ordering::SeqCst);
+            let screen = read();
+            let behind: Vec<_> = screen.nodes.iter().filter(|node| node.behind).collect();
+            assert!(behind.iter().all(|node| node.bundle_id.as_deref() == Some(SHOP) && !node.hittable));
+            assert!(behind.iter().any(|node| node.label.as_deref() == Some("backgrounds: 1")), "state {away} of {path:?}");
+            assert_eq!(screen.nodes.iter().any(|node| node.role == "Alert"), away == 2);
+        }
+    }
+}
+
+/// The screen that a popover hides from VoiceOver, and that popover as it is listed alone.
+fn popover_alone() -> (Vec<Value>, Vec<Value>) {
+    let around = vec![json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 48, 0, 20, 100, 300, 20, "date", "date: 2026-01-20"])];
+    let popover = vec![
+        json!([2, 1, 0, 0, 0, 400, 800]),
+        json!([3, 1, 0, 20, 300, 350, 330]),
+        json!([4, 9, 0, 100, 400, 40, 40, "", "20"]),
+        json!([3, 9, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
+    ];
+    (around, popover)
+}
+
+/// The second read that a popover of the app in front needs is of that app alone: the one that the session opened came
+/// with the first read, and iOS may have stopped it since.
+#[test]
+fn the_screen_around_a_popover_is_read_while_the_app_the_session_opened_is_behind() {
+    const SHOP: &str = "com.example.shop";
+    let away = Arc::new(AtomicUsize::new(0));
+    let now = away.clone();
+    let runner = Runner::start(move |request, _| {
+        let (away, own, everything) = (now.load(Ordering::SeqCst) > 0, request["app"] == SHOP, request["behind"] == true);
+        let (around, popover) = popover_alone();
+        match request["op"].as_str().unwrap() {
+            "snapshot" if own => Answer::Refuse("ENGINE_FAILURE", false),
+            "snapshot" if away && everything => Answer::Json(screen("com.apple.mobilesafari", [around, popover].concat())),
+            "snapshot" if away => {
+                let mut browser = screen("com.apple.mobilesafari", popover);
+                browser["opened"] = screen(SHOP, vec![json!([2, 48, 0, 20, 100, 360, 40, "", "Order 9"])]);
+                Answer::Json(browser)
+            }
+            "snapshot" => Answer::Json(screen(SHOP, Vec::new())),
+            "foreground_app" if away && !own => Answer::Json(json!({ "bundleId": "com.apple.mobilesafari", "pid": 7 })),
+            "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        }
+    });
+    let mut session = runner.session();
+    let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(10_000)).unwrap();
+    away.store(1, Ordering::SeqCst);
+    runner.requests();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
+    assert!(!date.hittable && !date.invisible && date.bundle_id.is_none());
+    let order = shown.nodes.iter().find(|node| node.label.as_deref() == Some("Order 9")).expect("the app behind the browser");
+    assert!(order.invisible && order.bundle_id.as_deref() == Some(SHOP));
+    let reads = [
+        json!({ "op": "snapshot", "opened": SHOP }),
+        json!({ "op": "snapshot", "opened": SHOP, "behind": true }),
+        json!({ "op": "snapshot", "app": "com.apple.springboard" }),
+    ];
+    assert_eq!(runner.requests(), reads);
+}
+
+/// The app under a system alert still runs, so it answers the second read that a popover of its own needs.
+#[test]
+fn the_screen_around_a_popover_is_read_under_a_system_alert() {
+    const SHOP: &str = "com.example.shop";
+    let runner = Runner::start(move |request, _| {
+        let (around, popover) = popover_alone();
+        match request["op"].as_str().unwrap() {
+            "snapshot" if request["app"].is_null() => {
+                let mut home = screen("com.apple.springboard", prompt());
+                home["opened"] = screen(SHOP, popover);
+                Answer::Json(home)
+            }
+            "snapshot" if request["behind"] == true => Answer::Json(screen(SHOP, [around, popover].concat())),
+            "snapshot" => Answer::Refuse("ENGINE_FAILURE", false),
+            "foreground_app" if request["app"].is_null() => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 1 })),
+            "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        }
+    });
+    let mut session = runner.session();
+    let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(10_000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
+    assert!(!date.hittable && !date.invisible && date.bundle_id.is_none());
+    assert!(shown.nodes.iter().any(|node| node.role == "Alert" && node.hittable));
+    let everything: Vec<Value> = runner.requests().into_iter().filter(|request| request["behind"] == true).collect();
+    assert_eq!(everything, [json!({ "op": "snapshot", "app": SHOP, "behind": true })]);
+}
+
+/// The app lists nothing of the browser that `SFSafariViewController` shows in it. A service draws that.
+#[test]
+fn the_browser_that_a_service_draws_inside_the_app_is_listed_over_it_and_takes_the_tap() {
+    const SHOP: &str = "com.example.shop";
+    const SERVICE: &str = "com.apple.SafariViewService";
+    let runner = Runner::start(move |request, _| match request["op"].as_str().unwrap() {
+        "snapshot" => {
+            let mut app = screen(SHOP, vec![json!([2, 9, 0, 20, 300, 360, 40, "open-browser", "Open browser"])]);
+            if request["app"].is_null() {
+                app["over"] = screen(SERVICE, vec![json!([2, 9, 0, 16, 62, 44, 44, "Close", "Done"]), json!([2, 9, 0, 26, 62, 341, 44, "URL", "Address"])]);
+            }
+            Answer::Json(app)
+        }
+        "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(10_000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
+    let listed: Vec<_> = shown.nodes.iter().map(|node| (node.index, node.depth, node.role.as_str(), node.bundle_id.as_deref(), node.hittable)).collect();
+    let expected = [
+        (0, 0, "Application", None, false),
+        (1, 1, "Window", None, false),
+        (2, 2, "Button", None, false),
+        (3, 1, "Window", Some(SERVICE), true),
+        (4, 2, "Button", Some(SERVICE), true),
+        (5, 2, "Button", Some(SERVICE), true),
+    ];
+    assert_eq!(listed, expected);
+    let done = NodeTarget { bundle_id: Some(SERVICE.into()), label: Some("Done".into()), ..target("Button", "Close", shown.nodes[4].rect) };
+    session.tap(&TapParams { point: Point { x: 0.0, y: 0.0 }, target: Some(done) }, &call(5000)).unwrap();
+    let tap = runner.requests().into_iter().find(|request| request["op"] == "tap").unwrap();
+    assert_eq!((tap["x"].as_f64(), tap["y"].as_f64()), (Some(38.0), Some(84.0)));
+}
+
+/// SpringBoard lists the banner twice, and takes no press on one that is still coming in.
+#[test]
+fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it_goes() {
+    const SHOP: &str = "com.example.shop";
+    let mut presses = 0;
+    let runner = Runner::start(move |request, _| {
+        let own = request["app"] == "com.apple.springboard";
+        match request["op"].as_str().unwrap() {
+            "tap" => {
+                presses += 1;
+                Answer::Json(Value::Null)
+            }
+            "snapshot" if own && presses < 2 => {
+                let banner = || {
+                    vec![
+                        json!([3, 1, 0, 8, 59, 386, 66, "NotificationShortLookView", "SHOP, now, Order 9 is ready"]),
+                        json!([4, 9, 0, 8, 59, 386, 66, "ShortLook.Platter.Content.Seamless", "now, Order 9 is ready"]),
+                        json!([5, 48, 0, 72, 73, 270, 18, "NotificationTitle", "Order 9 is ready"]),
+                    ]
+                };
+                let holder = json!([2, 1, 0, 8, 59, 386, 66, "", "Notification"]);
+                Answer::Json(screen("com.apple.springboard", [vec![holder.clone()], banner(), vec![holder], banner()].concat()))
+            }
+            "snapshot" if own => Answer::Json(screen("com.apple.springboard", Vec::new())),
+            "snapshot" => Answer::Json(screen(SHOP, vec![json!([2, 9, 0, 20, 70, 360, 40, "", "Back"]), json!([2, 9, 0, 20, 300, 360, 40, "", "Buy"])])),
+            "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        }
+    });
+    let mut session = runner.session();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
+    let titles: Vec<_> = shown.nodes.iter().filter(|node| node.label.as_deref() == Some("Order 9 is ready")).collect();
+    let [title] = titles[..] else { panic!("{titles:?}") };
+    assert!(title.hittable && title.bundle_id.as_deref() == Some("com.apple.springboard"));
+    let hittable = |label: &str| shown.nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap().hittable;
+    assert_eq!((hittable("Back"), hittable("Buy")), (false, true), "the banner takes the touches where it is");
+    let target = NodeTarget { label: title.label.clone(), bundle_id: title.bundle_id.clone(), ..target("StaticText", "NotificationTitle", title.rect) };
+    session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(20_000)).unwrap();
+    assert_eq!(runner.ops().iter().filter(|op| *op == "tap").count(), 2);
+    // Once SpringBoard has no banner, the next read of the screen does not ask it again.
+    let mut asked = || {
+        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        runner.requests().iter().filter(|request| request["app"] == "com.apple.springboard").count()
+    };
+    assert_eq!((asked(), asked()), (1, 0));
+}
+
+/// A second notification can take the place of the one that was pressed, in the same frame.
+#[test]
+fn a_banner_that_another_notification_replaced_is_not_pressed_again() {
+    const SPRINGBOARD: &str = "com.apple.springboard";
+    let mut presses = 0;
+    let runner = Runner::start(move |request, _| match request["op"].as_str().unwrap() {
+        "tap" => {
+            presses += 1;
+            Answer::Json(Value::Null)
+        }
+        "snapshot" if request["app"] == SPRINGBOARD => {
+            let order = if presses == 0 { 9 } else { 7 };
+            let banner = vec![
+                json!([2, 1, 0, 8, 59, 386, 66, "NotificationShortLookView", format!("SHOP, now, Order {order} is ready")]),
+                json!([3, 48, 0, 72, 73, 270, 18, "NotificationTitle", format!("Order {order} is ready")]),
+            ];
+            Answer::Json(screen(SPRINGBOARD, banner))
+        }
+        "snapshot" => Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 20, 300, 360, 40, "", "Buy"])])),
+        _ => Answer::Json(Value::Null),
+    });
+    let rect = Rect { x: 72.0, y: 73.0, width: 270.0, height: 18.0 };
+    let title = NodeTarget { label: Some("Order 9 is ready".into()), bundle_id: Some(SPRINGBOARD.into()), ..target("StaticText", "NotificationTitle", rect) };
+    runner.session().tap(&TapParams { point: rect.center(), target: Some(title) }, &call(20_000)).unwrap();
+    assert_eq!(runner.ops().iter().filter(|op| *op == "tap").count(), 1, "the second press would open order 7");
+}
+
+/// A read that found no banner is good for a second, and the home screen lists one of its own without that read.
+#[test]
+fn a_banner_on_the_home_screen_that_stays_is_pressed_again_right_after_a_read_that_found_none() {
+    const SPRINGBOARD: &str = "com.apple.springboard";
+    let (home, mut presses) = (Arc::new(AtomicBool::new(false)), 0);
+    let at_home = home.clone();
+    let runner = Runner::start(move |request, _| {
+        let banner = vec![
+            json!([2, 1, 0, 8, 59, 386, 66, "NotificationShortLookView", "SHOP, now, Order 9 is ready"]),
+            json!([3, 48, 0, 72, 73, 270, 18, "NotificationTitle", "Order 9 is ready"]),
+        ];
+        match request["op"].as_str().unwrap() {
+            "tap" => {
+                presses += 1;
+                Answer::Json(Value::Null)
+            }
+            "snapshot" if at_home.load(Ordering::SeqCst) => Answer::Json(screen(SPRINGBOARD, if presses < 2 { banner } else { Vec::new() })),
+            "snapshot" if request["app"] == SPRINGBOARD => Answer::Json(screen(SPRINGBOARD, Vec::new())),
+            "snapshot" => Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 20, 300, 360, 40, "", "Buy"])])),
+            _ => Answer::Json(Value::Null),
+        }
+    });
+    let mut session = runner.session();
+    session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    home.store(true, Ordering::SeqCst);
+    let rect = Rect { x: 72.0, y: 73.0, width: 270.0, height: 18.0 };
+    let title = NodeTarget { label: Some("Order 9 is ready".into()), bundle_id: Some(SPRINGBOARD.into()), ..target("StaticText", "NotificationTitle", rect) };
+    session.tap(&TapParams { point: rect.center(), target: Some(title) }, &call(20_000)).unwrap();
+    assert_eq!(runner.ops().iter().filter(|op| *op == "tap").count(), 2);
+}
+
+/// The elements of the browser that a service draws in the app name that service, and none of them is SpringBoard's.
+#[test]
+fn the_banner_of_a_notification_is_listed_over_the_browser_that_a_service_draws_inside_the_app() {
+    const SPRINGBOARD: &str = "com.apple.springboard";
+    let runner = Runner::start(move |request, _| match request["op"].as_str().unwrap() {
+        "snapshot" if request["app"] == SPRINGBOARD => {
+            let banner = vec![
+                json!([2, 1, 0, 8, 59, 386, 66, "", "Notification"]),
+                json!([3, 1, 0, 8, 59, 386, 66, "NotificationShortLookView", "SHOP, now, Order 9 is ready"]),
+                json!([4, 48, 0, 72, 73, 270, 18, "NotificationTitle", "Order 9 is ready"]),
+            ];
+            Answer::Json(screen(SPRINGBOARD, banner))
+        }
+        "snapshot" => {
+            let mut app = screen("com.example.shop", vec![json!([2, 9, 0, 20, 300, 360, 40, "open-browser", "Open browser"])]);
+            let browser = vec![json!([2, 9, 0, 16, 62, 44, 44, "Close", "Done"]), json!([2, 9, 0, 26, 400, 341, 44, "URL", "Address"])];
+            app["over"] = screen("com.apple.SafariViewService", browser);
+            Answer::Json(app)
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let node = |label: &str| shown.nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
+    let title = node("Order 9 is ready");
+    assert!(title.hittable && title.bundle_id.as_deref() == Some(SPRINGBOARD));
+    assert_eq!((node("Done").hittable, node("Address").hittable), (false, true), "the banner takes the touches where it is");
+}
+
 #[test]
 fn an_alert_that_took_the_place_of_the_one_that_was_read_is_not_answered() {
     let runner = Runner::start(|_, count| {
@@ -1260,7 +1826,13 @@ fn the_screen_behind_a_popover_is_read_a_second_time_with_all_that_voiceover_doe
     let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
     let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
     assert!(!date.hittable && !date.invisible);
-    assert_eq!(runner.requests(), [json!({ "op": "snapshot", "app": null }), json!({ "op": "snapshot", "app": null, "behind": true })]);
+    // The read of SpringBoard that follows looks for the banner of a notification, which no popover hides.
+    let reads = [
+        json!({ "op": "snapshot", "opened": null }),
+        json!({ "op": "snapshot", "opened": null, "behind": true }),
+        json!({ "op": "snapshot", "app": "com.apple.springboard" }),
+    ];
+    assert_eq!(runner.requests(), reads);
 }
 
 #[test]
@@ -1271,7 +1843,9 @@ fn an_app_that_gives_no_tree_yet_is_read_again() {
     });
     let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
     assert_eq!(shown.nodes.last().and_then(|node| node.label.as_deref()), Some("Buy"));
-    assert_eq!(runner.ops(), ["snapshot", "snapshot"]);
+    // The read of SpringBoard that follows looks for the banner of a notification.
+    let read = json!({ "op": "snapshot", "opened": null });
+    assert_eq!(runner.requests(), [read.clone(), read, json!({ "op": "snapshot", "app": "com.apple.springboard" })]);
 }
 
 #[test]

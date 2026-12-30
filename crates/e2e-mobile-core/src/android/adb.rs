@@ -514,6 +514,31 @@ impl Device {
         Ok(String::from_utf8_lossy(&answer).trim().to_owned())
     }
 
+    /// The same for a command whose answer may never come. Every `gap` that it has not ended, `waits` says whether to go on
+    /// waiting, and `None` is that it said no.
+    pub fn cmd_while(&self, arguments: &[&str], gap: Duration, call: &Call, mut waits: impl FnMut() -> Outcome<bool>) -> Outcome<Option<String>> {
+        let service = self.cmd_service(arguments, call)?;
+        let mut socket = self.reach(call)?;
+        socket.dispatch(&service, call).map_err(DriverFailure::delivered)??;
+        let mut answer = Vec::new();
+        let mut chunk = [0; 16 * 1024];
+        loop {
+            match socket.read_some(&mut chunk, &call.capped(gap)) {
+                Ok(0) => return Ok(Some(String::from_utf8_lossy(&answer).trim().to_owned())),
+                Ok(count) => answer.extend_from_slice(&chunk[..count]),
+                Err(failure) => {
+                    call.check().map_err(DriverFailure::delivered)?;
+                    if failure.code != DriverErrorCode::Timeout {
+                        return Err(failure.delivered());
+                    }
+                    if !waits().map_err(DriverFailure::delivered)? {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
     fn cmd_service(&self, arguments: &[&str], call: &Call) -> Outcome<String> {
         if arguments.iter().any(|argument| argument.contains('\0')) {
             return Err(DriverFailure::invalid_argument(format!("{}: an argument holds a NUL character", call.label())));

@@ -254,6 +254,12 @@ impl Accessibility {
         if has_remote { self.with_remote(references, elements, extent, 0, call) } else { Ok(elements) }
     }
 
+    /// The tree of an app that is not the one in front. `None` once it answers nothing, which iOS sees to a moment after an
+    /// app left the front. Neither what its scrollers clip nor the pages in it are asked for.
+    pub fn behind(&self, app: &App, call: &Call) -> Outcome<Option<Elements>> {
+        self.tree(&app.element, Extent { max_children: MAX_CHILDREN, behind_modals: false }, call)
+    }
+
     /// Whether the app answers at all. Its main thread does that, so an app that is held up takes as long as it is.
     pub fn answers(&self, app: &App, call: &Call) -> Outcome<bool> {
         Ok(self.raw_tree(&app.element, &[attribute::BASE_TYPE], 0, Extent { max_children: 1, behind_modals: false }, call)?.is_some())
@@ -636,6 +642,7 @@ fn element(attributes: &Dict, depth: u32) -> Element {
             _ => None,
         },
         overflows: false,
+        system: false,
     }
 }
 

@@ -991,6 +991,9 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(await location(h)).toBe('app');
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'other.app' }));
     expect(await location(h)).toBe('other.app / General');
+    const behind = SETTINGS_NODES.map((node) => ({ ...node, bundleId: 'com.apple.Preferences', behind: true, invisible: true, hittable: false }));
+    h.fake.respond('snapshot', () => ({ nodes: [{ role: 'Application', label: 'Other' }, { depth: 1, role: 'Button', label: 'Go' }, ...behind], appBundleId: 'other.app' }));
+    expect(await location(h)).toBe('other.app');
     const cold = harness({ platform: 'android' }, false);
     await openHandle(cold);
     cold.fake.respond('openApp', () => ({ bundleId: '' }));

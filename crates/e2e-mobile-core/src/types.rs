@@ -319,6 +319,10 @@ pub struct RawNode {
     /// The app that owns the node, when it is not the snapshot's: a system bar, an alert, the keyboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
+    /// Of an app that another one is in front of, as that app last listed it. Nobody can see or touch the node.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub behind: bool,
     /// Part of the software keyboard, its suggestion bar included.
     pub on_keyboard: bool,
 }

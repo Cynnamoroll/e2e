@@ -3,7 +3,7 @@
 //! The runner reports what accessibility says and decides nothing. What a tap reaches, what the keyboard covers, and
 //! what React Native means by a value are worked out here.
 
-use crate::ios_tree::{ElementType, Spoken, name_held_alone, spoken, subtree_ends, toggled};
+use crate::ios_tree::{ElementType, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
 use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Point, RawNode, RawSnapshot, Rect, ViewportSize};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
@@ -12,6 +12,11 @@ use std::ops::Range;
 pub const SPRINGBOARD: &str = "com.apple.springboard";
 /// The identifier UIKit gives to what is around a sheet or a popover, where a tap dismisses it.
 const AROUND_PRESENTED: &str = "PopoverDismissRegion";
+
+/// What SpringBoard calls the banner of a notification.
+const BANNER: &str = "NotificationShortLookView";
+/// The least of the screen beside a popover that a finger finds.
+const CLEAR_PART: f64 = 44.0;
 
 /// What the runner answers to `snapshot`.
 #[derive(Debug, Deserialize)]
@@ -29,6 +34,12 @@ pub struct Capture {
     /// The rows of the screen that a popover in front of it leaves in view. The popover takes their touches.
     #[serde(skip)]
     behind_popover: Range<usize>,
+    /// The app that the session opened, read first while another one is in front of it.
+    #[serde(default)]
+    opened: Option<Box<Capture>>,
+    /// A service that draws inside the app, such as the browser of a sign in session.
+    #[serde(default)]
+    over: Option<Box<Capture>>,
 }
 
 #[derive(Debug, Default)]
@@ -213,13 +224,35 @@ pub fn alert(nodes: &[RawNode]) -> Option<usize> {
     nodes.iter().position(|node| node.role == "Alert" && !node.rect.is_empty())
 }
 
+/// The alert in front: an alert, or the sheet of actions that UIKit and SwiftUI ask a question with.
+pub fn question(nodes: &[RawNode]) -> Option<usize> {
+    nodes.iter().rposition(|node| matches!(node.role.as_str(), "Alert" | "Sheet") && !node.rect.is_empty())
+}
+
+/// A point beside the popover that holds the alert at `at`, where a tap dismisses it. iOS 26 shows a sheet of actions that way
+/// on an iPhone too, and leaves out the button that cancels it. `None` for an alert that nothing dismisses but a button.
+pub fn beside_popover(nodes: &[RawNode], at: usize) -> Option<Point> {
+    let ends = subtree_ends(nodes);
+    let popover = (0..at).rev().find(|holder| nodes[*holder].role == "Popover" && ends[*holder] > at)?;
+    let depth = nodes[popover].depth;
+    let siblings = nodes[..popover].iter().rev().take_while(|node| node.depth >= depth);
+    let around = siblings.filter(|node| node.depth == depth).find(|node| node.identifier.as_deref() == Some(AROUND_PRESENTED))?.rect;
+    clear_part(around, &[nodes[popover].rect], CLEAR_PART).map(|part| part.center())
+}
+
 impl Capture {
     /// How many characters the password field that has the focus holds, or else the one at a point: it shows a dot for each.
-    /// The count alone leaves here, and never the value.
+    /// The count alone leaves here, and never the value. The page of a sign in session is drawn by a service over the app,
+    /// so its fields come first, and a field of the app under a window of the service is not the one at the point.
     pub fn secret_length(&self, point: Point) -> Option<usize> {
-        let secret = |row: &&Row| ElementType::from_raw(row.kind) == ElementType::SecureTextField;
-        let fields = || self.nodes.iter().filter(secret);
-        let field = fields().rfind(|row| row.flags & 4 != 0).or_else(|| fields().rfind(|row| row.rect.contains(point)))?;
+        fn last(rows: &[Row], is: impl Fn(&Row) -> bool) -> Option<&Row> {
+            rows.iter().rfind(|row| ElementType::from_raw(row.kind) == ElementType::SecureTextField && is(row))
+        }
+        let service = self.over.as_deref().map_or(&[][..], |service| &service.nodes);
+        let covered = service.iter().any(|row| row.depth == 1 && row.rect.contains(point));
+        let (focused, here) = (|row: &Row| row.flags & 4 != 0, |row: &Row| row.rect.contains(point));
+        let at_point = || last(service, here).or_else(|| last(&self.nodes, here).filter(|_| !covered));
+        let field = last(service, focused).or_else(|| last(&self.nodes, focused)).or_else(at_point)?;
         let [.., value, placeholder] = &field.texts;
         Some(value.as_ref().filter(|value| Some(*value) != placeholder.as_ref()).map_or(0, |value| value.chars().count()))
     }
@@ -246,7 +279,13 @@ impl Capture {
         self
     }
 
+    /// What the app that the session opened showed behind the one in front.
+    pub fn take_opened(&mut self) -> Option<Capture> {
+        self.opened.take().map(|opened| *opened)
+    }
+
     pub fn into_snapshot(mut self, capture_ms: f64) -> RawSnapshot {
+        let service = self.over.take().map(|over| over.into_snapshot(0.0));
         let root = self.nodes.first().map(|row| row.rect).unwrap_or_default();
         let orientation = match self.orientation {
             1 => Orientation::Portrait,
@@ -285,7 +324,7 @@ impl Capture {
         mark_hidden(&mut nodes, &ends);
         mark_hittable(&mut nodes, &ends, viewport, keyboard, &self.behind_popover);
         mark_invisible(&mut nodes, viewport);
-        RawSnapshot {
+        let app = RawSnapshot {
             app_name: nodes.first().and_then(|root| root.label.clone()),
             app_bundle_id: (!self.app.is_empty()).then_some(self.app),
             nodes,
@@ -298,6 +337,10 @@ impl Capture {
             truncated: self.truncated,
             warnings: Vec::new(),
             capture_ms,
+        };
+        match service {
+            Some(service) => under_service(app, service),
+            None => app,
         }
     }
 }
@@ -525,6 +568,62 @@ pub fn over(app: Option<RawSnapshot>, mut system: RawSnapshot, alert: usize) -> 
     under.nodes.append(&mut shown);
     number(&mut under.nodes);
     under
+}
+
+/// Puts what a service draws inside an app after the app's own elements. The app lists nothing of it, and no touch reaches
+/// what is under a window of the service.
+fn under_service(mut app: RawSnapshot, mut service: RawSnapshot) -> RawSnapshot {
+    let owner = service.app_bundle_id.take();
+    let windows: Vec<Rect> = service.nodes.iter().filter(|node| node.depth == 1 && !node.rect.is_empty()).map(|node| node.rect).collect();
+    for node in &mut app.nodes {
+        node.hittable &= !windows.iter().any(|window| window.contains(node.rect.center()));
+    }
+    app.nodes.extend(service.nodes.into_iter().skip(1).map(|node| RawNode { bundle_id: owner.clone(), ..node }));
+    number(&mut app.nodes);
+    app.truncated |= service.truncated;
+    if matches!(service.keyboard, KeyboardInfo::Visible { .. }) {
+        app.keyboard = service.keyboard;
+    }
+    app
+}
+
+/// The banner of a notification among the nodes of SpringBoard, which draws it over the app in front. SpringBoard lists a
+/// banner, and the platter in it, more than once.
+pub fn banner(home: &[RawNode]) -> Option<Vec<RawNode>> {
+    let at = home.iter().rposition(|node| node.identifier.as_deref() == Some(BANNER) && !node.rect.is_empty())?;
+    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
+    let mut banner: Vec<RawNode> = Vec::new();
+    let mut repeated: Option<u32> = None;
+    for node in &home[at..end] {
+        let depth = node.depth - shift;
+        if repeated.is_some_and(|holder| depth > holder) {
+            continue;
+        }
+        let is_same = |kept: &RawNode| {
+            (kept.depth, &kept.role, &kept.identifier, &kept.label, kept.rect) == (depth, &node.role, &node.identifier, &node.label, node.rect)
+        };
+        repeated = (node.identifier.is_some() && banner.iter().any(is_same)).then_some(depth);
+        if repeated.is_none() {
+            banner.push(RawNode { depth, bundle_id: Some(SPRINGBOARD.into()), hittable: !node.rect.is_empty(), invisible: false, ..node.clone() });
+        }
+    }
+    Some(banner)
+}
+
+/// Whether a point is on the banner of a notification. Over an app its elements name SpringBoard, and on the home screen
+/// they are of the app in front, which is SpringBoard then.
+pub fn is_on_banner(screen: &RawSnapshot, point: Point) -> bool {
+    let home = screen.app_bundle_id.as_deref() == Some(SPRINGBOARD);
+    let drawn_by_system = |node: &RawNode| node.bundle_id.as_deref().map_or(home, |owner| owner == SPRINGBOARD);
+    screen.nodes.iter().any(|node| node.identifier.as_deref() == Some(BANNER) && drawn_by_system(node) && node.rect.contains(point))
+}
+
+/// Lists a banner in the window of the app that it is drawn over. It takes the touches where it is.
+pub fn under_banner(nodes: &mut Vec<RawNode>, mut banner: Vec<RawNode>) {
+    let Some(rect) = banner.first().map(|node| node.rect) else { return };
+    nodes.iter_mut().filter(|node| rect.contains(node.rect.center())).for_each(|node| node.hittable = false);
+    nodes.append(&mut banner);
+    number(nodes);
 }
 
 /// Leaves out what only holds text or layout. The nodes that stay close up, so each is under the nearest one that also stayed.
@@ -816,6 +915,24 @@ mod tests {
             serde_json::from_value::<Capture>(capture).unwrap().secret_length(Point { x: 1.0, y: 1.0 })
         };
         assert_eq!([length("\u{2022}\u{2022}\u{2022}", "PIN"), length("PIN", "PIN"), length("", "")], [Some(3), Some(0), Some(0)]);
+    }
+
+    /// The page of a sign in session is a service's, with a window over the app.
+    #[test]
+    fn a_password_field_of_the_service_over_the_app_tells_its_length_and_one_of_the_app_under_it_does_not() {
+        let capture =
+            |app: &str, rows: Value| json!({ "app": app, "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": rows });
+        let length = |page: Value, point: Point| {
+            let mut read = capture("shop", json!([[0, 2, 0, 0, 0, 400, 800], [1, 50, 0, 0, 100, 400, 40, "", "", "\u{2022}", "PIN"]]));
+            read["over"] = capture("service", json!([[0, 2, 0, 0, 0, 400, 800], [1, 4, 0, 0, 0, 400, 800], page]));
+            serde_json::from_value::<Capture>(read).unwrap().secret_length(point)
+        };
+        let field = |flags: u32, y: u32| json!([2, 50, flags, 0, y, 400, 40, "", "", "\u{2022}\u{2022}\u{2022}", "Password"]);
+        let (on_both, elsewhere) = (Point { x: 200.0, y: 120.0 }, Point { x: 200.0, y: 700.0 });
+        assert_eq!(length(field(4, 300), on_both), Some(3), "the one with the focus is in the page");
+        assert_eq!(length(field(0, 100), on_both), Some(3), "the page is in front at the point");
+        assert_eq!(length(field(0, 300), elsewhere), None);
+        assert_eq!(length(field(0, 300), on_both), None, "the one of the app is under the window of the page");
     }
 
     #[test]

@@ -55,8 +55,9 @@ typedef struct {
 + (BOOL)toggleKeyboard:(NSError **)error;
 
 /// One accessibility snapshot. The nodes conform to XCUIElementSnapshot. With `behindModals` it has also what a modal
-/// view hides from VoiceOver, as a popover does with the screen around it.
-+ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals error:(NSError **)error;
+/// view hides from VoiceOver, as a popover does with the screen around it. An app that iOS stops while it is asked never
+/// answers, and `timeout` is how many seconds it is waited for then: 0 for as long as XCTest waits.
++ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals timeout:(NSTimeInterval)timeout error:(NSError **)error;
 
 /// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading, 8 is a link, 16 takes text, 32 is a
 /// text view.

@@ -88,7 +88,17 @@ fn served(
     service: impl Fn(&str, &mut TcpStream) -> bool + Send + Sync + 'static,
     serve: impl Fn(u8, &[u8]) -> Result<Vec<u8>, u8> + Send + Sync + 'static,
 ) -> (FakeAdb, AndroidSession) {
-    let adb = FakeAdb::new(move |asked, stream| {
+    refusing(|_| None, serial, service, serve)
+}
+
+/// The same behind an ADB server that takes no command `refuse` has a reason for.
+fn refusing(
+    refuse: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static,
+    serial: &str,
+    service: impl Fn(&str, &mut TcpStream) -> bool + Send + Sync + 'static,
+    serve: impl Fn(u8, &[u8]) -> Result<Vec<u8>, u8> + Send + Sync + 'static,
+) -> (FakeAdb, AndroidSession) {
+    let answer = move |asked: &str, stream: &mut TcpStream| {
         if asked.contains("app_process") {
             server::host_until_closed(stream);
         } else if asked.starts_with("localabstract:") {
@@ -109,7 +119,8 @@ fn served(
         } else if asked.starts_with("shell") {
             let _ = stream.write_all(&packet(3, &[0]));
         }
-    });
+    };
+    let adb = FakeAdb::refusing(refuse, answer);
     let config = config(serial);
     let session = AndroidSession::open(&adb.server, &config, &call(5000)).unwrap();
     (adb, session)
@@ -217,6 +228,114 @@ fn an_app_is_open_once_it_is_in_front_or_under_a_prompt() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, true));
     assert!(failure.message.contains("dev.launcher"), "{}", failure.message);
     assert_eq!(session.foreground_app(&call(5000)).unwrap(), None, "no app was opened");
+}
+
+#[test]
+fn an_app_that_lost_the_front_to_another_as_it_started_is_asked_forward_again() {
+    let again = Arc::new(AtomicBool::new(false));
+    let asked_again = again.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let answer: &[u8] = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main",
+            // Android answers this one when the app drew, and Settings is in front for as long as the driver waits.
+            Some(command) if command.starts_with("activity start-activity -W") => {
+                let _ = stream.set_read_timeout(None);
+                let _ = stream.read(&mut [0]);
+                return true;
+            }
+            Some(command) if command.starts_with("activity start-activity") => {
+                asked_again.store(true, Ordering::SeqCst);
+                b"Warning: Activity not started, its current task has been brought to the front"
+            }
+            _ => return false,
+        };
+        stream.write_all(answer).is_ok()
+    };
+    let (adb, mut session) = phone(service, move |operation, _| match operation {
+        value if value == Operation::Foreground as u8 && again.load(Ordering::SeqCst) => front("dev.app", 7, false),
+        value if value == Operation::Foreground as u8 => front("com.android.settings", 5, false),
+        _ => Vec::new(),
+    });
+    let bring_forward = AppOpenParams { relaunch: false, ..relaunch() };
+    let opened = session.open_app(&bring_forward, &call(30_000)).unwrap();
+    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", Some(7)));
+    let starts: Vec<_> = commands(&adb).into_iter().filter(|command| command.starts_with("activity start-activity ")).collect();
+    assert!(matches!(&starts[..], [first, second] if first.contains(" -W ") && second.contains(" -f 0x10200000 ") && !second.contains(" -W ")), "{starts:?}");
+}
+
+/// The first start was sent by then, so the app may be open whatever became of the second one.
+#[test]
+fn a_second_start_that_adb_refuses_leaves_an_app_that_may_be_open() {
+    let second = |asked: &str| words(asked).is_some_and(|command| command.starts_with("activity start-activity") && !command.contains(" -W "));
+    let service = |asked: &str, stream: &mut TcpStream| match words(asked) {
+        Some(command) if command.starts_with("package resolve-activity") => stream.write_all(b"dev.app/.Main").is_ok(),
+        Some(command) if command.starts_with("activity start-activity") => {
+            let _ = stream.set_read_timeout(None);
+            let _ = stream.read(&mut [0]);
+            true
+        }
+        _ => false,
+    };
+    let settings = |operation, _: &[u8]| Ok(if operation == Operation::Foreground as u8 { front("com.android.settings", 5, false) } else { Vec::new() });
+    let (adb, mut session) = refusing(move |asked| second(asked).then_some("device offline"), "R58M123", service, settings);
+    let failure = session.open_app(&AppOpenParams { relaunch: false, ..relaunch() }, &call(30_000)).unwrap_err();
+    assert!(failure.delivered && failure.message.contains("device offline"), "{failure:?}");
+    assert_eq!(commands(&adb).iter().filter(|command| command.starts_with("activity start-activity ")).count(), 2);
+}
+
+/// Android has taken the second start, and what it says of it does not undo the first.
+#[test]
+fn a_second_start_that_android_refuses_leaves_an_app_that_may_be_open() {
+    let service = |asked: &str, stream: &mut TcpStream| match words(asked) {
+        Some(command) if command.starts_with("package resolve-activity") => stream.write_all(b"dev.app/.Main").is_ok(),
+        Some(command) if command.starts_with("activity start-activity -W") => {
+            let _ = stream.set_read_timeout(None);
+            let _ = stream.read(&mut [0]);
+            true
+        }
+        Some(command) if command.starts_with("activity start-activity") => stream.write_all(b"Error: Activity not started").is_ok(),
+        _ => false,
+    };
+    let (adb, mut session) =
+        phone(service, |operation, _| if operation == Operation::Foreground as u8 { front("com.android.settings", 5, false) } else { Vec::new() });
+    let failure = session.open_app(&AppOpenParams { relaunch: false, ..relaunch() }, &call(30_000)).unwrap_err();
+    assert!(failure.delivered && failure.message.contains("Activity not started"), "{failure:?}");
+    assert_eq!(commands(&adb).iter().filter(|command| command.starts_with("activity start-activity ")).count(), 2);
+}
+
+/// The app that runs may hand a link to a browser, which then is in front for as long as it takes to draw. Asking the app
+/// forward would take the browser's place.
+#[test]
+fn a_link_that_a_running_app_hands_to_a_browser_slow_to_draw_leaves_the_browser_in_front() {
+    let forward = Arc::new(AtomicBool::new(false));
+    let asked_forward = forward.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let answer = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main".to_vec(),
+            Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk".to_vec(),
+            None if asked.contains("pidof 'dev.app'") => [packet(1, b"7"), packet(3, &[0])].concat(),
+            Some(command) if command.starts_with("activity start-activity -W") => {
+                let asked = Instant::now();
+                while asked.elapsed() < Duration::from_secs(3) && !asked_forward.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                b"Starting: Intent { act=android.intent.action.VIEW }\nStatus: ok\nActivity: dev.browser/.Tab".to_vec()
+            }
+            Some(command) if command.starts_with("activity start-activity") => {
+                asked_forward.store(true, Ordering::SeqCst);
+                b"Warning: Activity not started, its current task has been brought to the front".to_vec()
+            }
+            _ => return false,
+        };
+        stream.write_all(&answer).is_ok()
+    };
+    let (adb, mut session) = phone(service, |operation, _| if operation == Operation::Foreground as u8 { front("dev.browser", 8, false) } else { Vec::new() });
+    let link = AppOpenParams { url: Some("app://orders/42".into()), relaunch: false, ..relaunch() };
+    let opened = session.open_app(&link, &call(30_000)).unwrap();
+    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", None));
+    let starts: Vec<_> = commands(&adb).into_iter().filter(|command| command.starts_with("activity start-activity ")).collect();
+    assert!(matches!(&starts[..], [only] if only.contains(" -a android.intent.action.VIEW ")), "{starts:?}");
+    assert!(!forward.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -866,6 +985,63 @@ fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotFound, false));
     assert!(patient.remaining() > Duration::from_secs(60), "the engine needs time to look for the element anew");
     assert_eq!(touches.load(Ordering::SeqCst), 1);
+}
+
+/// An app, and a notification that System UI shows over the top of it in a window of its own.
+fn screen_with_notification(title: &str) -> Vec<u8> {
+    use protocol::bits;
+    let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
+    let (null, whole, row) = (0xffff, [0, 0, 1080, 2400], [40, 120, 1040, 420]);
+    let node = |wire: Wire, bits: u32, view: u16, bounds, class: &str, package: &str| {
+        ints(wire.int((bits | bits::VISIBLE | bits::ENABLED) as i32).int(view.into()), bounds).short(view).text(class).text(package)
+    };
+    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(1000).int(-1).byte(0).short(2);
+    wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
+    wire = node(wire, 0, 0, whole, "android.view.View", "dev.app").short(null).short(null).short(null).short(null).short(0);
+    wire = ints(ints(wire.int(2).byte(3).byte(0).int(2), whole), row).text("NotificationShade").byte(1);
+    wire = node(wire, bits::CLICKABLE, 1, row, "android.widget.FrameLayout", "com.android.systemui");
+    wire = wire.text("com.android.systemui:id/expandableNotificationRow").short(null).short(null).short(null).short(1);
+    wire = node(wire, 0, 2, [80, 160, 700, 220], "android.widget.TextView", "com.android.systemui");
+    wire.text("android:id/title").text(title).short(null).short(null).short(0).0
+}
+
+/// System UI drops the touches on a notification that came in less than 700 ms ago, and tells nobody.
+#[test]
+fn a_tap_on_a_notification_that_just_came_in_waits_until_android_takes_it() {
+    let came_in = Arc::new(Mutex::new(None::<Instant>));
+    let touched_after = Arc::new(Mutex::new(Vec::new()));
+    let (shown, touched) = (came_in.clone(), touched_after.clone());
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                shown.lock().unwrap().get_or_insert_with(Instant::now);
+                screen_with_notification("Order 9 is ready")
+            }
+            _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
+            _ if operation == Operation::Touch as u8 => {
+                touched.lock().unwrap().push(shown.lock().unwrap().unwrap().elapsed());
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let nodes = tree::shown_nodes(&tree, &session.geometry);
+    let title = nodes.iter().find(|node| node.identifier.as_deref() == Some("android:id/title")).unwrap();
+    let target = NodeTarget {
+        role: title.role.clone(),
+        identifier: title.identifier.clone(),
+        label: title.label.clone(),
+        rect: title.rect,
+        parent: None,
+        secure: false,
+        bundle_id: title.bundle_id.clone(),
+        content: None,
+    };
+    session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(5000)).unwrap();
+    let touched = touched_after.lock().unwrap();
+    assert!(matches!(touched[..], [after] if after >= Duration::from_millis(700)), "{touched:?}");
 }
 
 /// A header that draws a button twice in the same place, and fades one of them out.

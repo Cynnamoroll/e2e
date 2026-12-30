@@ -917,9 +917,9 @@ describe('deterministic actions', () => {
 
   const STEP = { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 800 } as const;
 
-  async function scrollHarness(): Promise<Harness> {
+  async function scrollHarness(...behind: NodeFixture[]): Promise<Harness> {
     const h = harness({ transition: 1_500 });
-    h.fake.respond('snapshot', () => staged(['a'], 'none', { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }));
+    h.fake.respond('snapshot', () => staged(['a'], 'none', { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }, ...behind));
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
       return { settled: true, waitedMs: quietMs, frames: 0 };
@@ -951,6 +951,28 @@ describe('deterministic actions', () => {
     await h.handle.perform!((await observed(h, 'Row')).ref, { kind: 'tap' }, test());
     expect(Date.now() - scrolledAt).toBe(100);
     expect(h.fake.lastArgs('tap')).toMatchObject({ point: { x: 195, y: 682 } });
+  });
+
+  it('sends repeat swipes on the read before each while the app the test opened is listed behind the one in front', async () => {
+    const shop = (node: NodeFixture): NodeFixture => ({ ...node, rect: { x: 0, y: 0, ...PHONE }, bundleId: 'com.example.shop', behind: true, invisible: true, hittable: false });
+    const h = await scrollHarness(
+      shop({ depth: 0, role: 'Application', label: 'Shop' }),
+      shop({ depth: 1, role: 'Window', subrole: 'UIWindow' }),
+      shop({ depth: 2, role: 'Other', subrole: 'UITransitionView', windowId: 'shop' }),
+      shop({ depth: 3, role: 'Other', subrole: 'UIViewControllerWrapperView' }),
+      shop({ depth: 4, role: 'Other', windowId: 'orders' }),
+    );
+    await h.handle.perform!((await observed(h, 'Scroller')).ref, STEP, test());
+    const scrolledAt = Date.now();
+    const reads = h.fake.of('snapshot').length;
+
+    for (let repeat = 0; repeat < 3; repeat += 1) {
+      await h.handle.perform!((await observed(h, 'Scroller')).ref, { ...STEP, continuation: true }, test());
+    }
+
+    expect(Date.now()).toBe(scrolledAt);
+    expect(h.fake.of('snapshot')).toHaveLength(reads + 3);
+    expect(h.fake.of('swipe')).toHaveLength(4);
   });
 
   it.each([
@@ -2820,6 +2842,58 @@ describe('a covered target', () => {
 
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
     expect(Date.now() - startedAt).toBeLessThanOrEqual(1_000);
+    expect(new Set(h.fake.methods(before))).toEqual(new Set(['snapshot']));
+  });
+
+  it('names the iOS system alert over a target or a swipe, and how to answer it', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const bundleId = 'com.apple.springboard';
+    const alert: readonly NodeFixture[] = [
+      { depth: 1, role: 'Alert', label: 'Finish Setting Up iPhone', bundleId, rect: { x: 35, y: 345, width: 320, height: 190 } },
+      { depth: 2, role: 'Button', label: 'Not Now', bundleId, rect: { x: 51, y: 470, width: 140, height: 48 } },
+    ];
+    const feed: NodeFixture = { depth: 1, role: 'ScrollView', identifier: 'feed', scrollable: true, rect: { x: 0, y: 100, width: 390, height: 600 } };
+    const far: NodeFixture = { depth: 2, role: 'StaticText', label: 'Far', identifier: 'far', rect: { x: 0, y: 900, width: 390, height: 44 } };
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [...[...SETTINGS_NODES, feed, far].map((node) => ({ ...node, hittable: false })), ...alert] }));
+    const UNDER = /is under the system alert "Finish Setting Up iPhone"; answer it first with context\.alert\('dismiss'\) or context\.alert\('accept'\)\. Nothing was sent\.$/;
+    const refused = { code: 'NOT_ACTIONABLE', retryable: false, message: expect.stringMatching(UNDER) };
+    const before = h.fake.calls.length;
+
+    await expect(h.handle.perform!((await located(h, ABOUT)).ref, { kind: 'tap' }, test())).rejects.toMatchObject(refused);
+    const swipe = { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 } as const;
+    await expect(h.handle.perform!((await screenRootOf(h)).ref, swipe, test())).rejects.toMatchObject(refused);
+    await expect(h.handle.perform!((await located(h, testIdQuery('feed'))).ref, swipe, test())).rejects.toMatchObject(refused);
+    await expect(h.handle.perform!((await located(h, testIdQuery('feed'))).ref, { kind: 'scrollTo', edge: 'bottom' }, test())).rejects.toMatchObject(refused);
+    await expect(h.handle.perform!((await located(h, testIdQuery('far'))).ref, { kind: 'scrollIntoView' }, test())).rejects.toMatchObject(refused);
+    expect(new Set(h.fake.methods(before))).toEqual(new Set(['snapshot']));
+
+    await h.handle.perform!((await observed(h, 'Not Now')).ref, { kind: 'tap' }, test());
+    expect(h.fake.tapped()).toEqual(['Not Now']);
+  });
+
+  it('names the app that another one is in front of over a target in it, and counts the target as out of the viewport', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const shop: readonly NodeFixture[] = [
+      { depth: 0, role: 'Application', label: 'Shop', rect: { x: 0, y: 0, ...PHONE } },
+      { depth: 1, role: 'ScrollView', identifier: 'feed', scrollable: true, rect: { x: 0, y: 100, width: 390, height: 600 } },
+      { depth: 2, role: 'StaticText', label: 'Orders', identifier: 'orders', rect: { x: 0, y: 300, width: 390, height: 44 } },
+    ];
+    const behind = shop.map((node) => ({ ...node, bundleId: 'com.example.shop', behind: true, invisible: true, hittable: false }));
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [...SETTINGS_NODES, ...behind] }));
+    const BEHIND = /is in com\.example\.shop, which another app is in front of; bring it back first with context\.app\.open\(\)\. Nothing was sent\.$/;
+    const refused = { code: 'NOT_ACTIONABLE', retryable: false, message: expect.stringMatching(BEHIND) };
+    const before = h.fake.calls.length;
+
+    const feed = await located(h, testIdQuery('feed'));
+    expect(await h.handle.measureViewportIntersection!(feed.ref, operation())).toEqual({ intersects: false });
+    const swipe = { kind: 'swipe', direction: 'up', distance: 0.5, durationMs: 400 } as const;
+    await expect(h.handle.perform!(feed.ref, swipe, test())).rejects.toMatchObject(refused);
+    await expect(h.handle.perform!((await located(h, testIdQuery('feed'))).ref, { kind: 'scrollTo', edge: 'bottom' }, test())).rejects.toMatchObject(refused);
+    const orders = await located(h, testIdQuery('orders'));
+    await expect(h.handle.perform!(orders.ref, { kind: 'tap' }, test())).rejects.toMatchObject(refused);
+    await expect(h.handle.perform!((await located(h, ABOUT)).ref, { kind: 'dragTo', target: orders.ref }, test())).rejects.toMatchObject(refused);
     expect(new Set(h.fake.methods(before))).toEqual(new Set(['snapshot']));
   });
 

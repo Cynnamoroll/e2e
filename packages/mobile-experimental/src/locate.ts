@@ -15,17 +15,17 @@ export function resolveExpression(
   index: readonly ProjectedNode[],
   platform: MobilePlatform,
 ): ProjectedNode[] {
+  return frontFirst(resolveAll(expression, index, platform));
+}
+
+function resolveAll(expression: LocatorExpression, index: readonly ProjectedNode[], platform: MobilePlatform): ProjectedNode[] {
   switch (expression.kind) {
     case 'union': {
-      const matches = new Set([
-        ...resolveExpression(expression.left, index, platform),
-        ...resolveExpression(expression.right, index, platform),
-      ]);
+      const matches = new Set([...resolveAll(expression.left, index, platform), ...resolveAll(expression.right, index, platform)]);
       return index.filter((entry) => matches.has(entry));
     }
     case 'query': {
-      const candidates =
-        expression.scope === undefined ? index : descendantsOf(resolveExpression(expression.scope, index, platform), index);
+      const candidates = expression.scope === undefined ? index : descendantsOf(resolveAll(expression.scope, index, platform), index);
       const full = candidates.filter((entry) => matchesQuery(entry, expression.query, false));
       const matches =
         full.length === 0 && platform === 'android' && expression.query.kind === 'testId'
@@ -34,7 +34,7 @@ export function resolveExpression(
       return ECHOED_QUERY_KINDS.has(expression.query.kind) ? innermostOnly(matches) : matches;
     }
     case 'filter': {
-      const source = new Set(resolveExpression(expression.source, index, platform));
+      const source = new Set(resolveAll(expression.source, index, platform));
       return index.filter((entry, position) => {
         if (!source.has(entry)) return false;
         let descendants: ProjectedNode[] | undefined;
@@ -47,13 +47,13 @@ export function resolveExpression(
         };
         if (expression.hasText !== undefined && !subtreeHasText(entry, within, expression.hasText)) return false;
         if (expression.hasNotText !== undefined && subtreeHasText(entry, within, expression.hasNotText)) return false;
-        if (expression.has !== undefined && resolveExpression(expression.has, within(), platform).length === 0) return false;
-        if (expression.hasNot !== undefined && resolveExpression(expression.hasNot, within(), platform).length > 0) return false;
+        if (expression.has !== undefined && resolveAll(expression.has, within(), platform).length === 0) return false;
+        if (expression.hasNot !== undefined && resolveAll(expression.hasNot, within(), platform).length > 0) return false;
         return true;
       });
     }
     case 'index': {
-      const source = resolveExpression(expression.source, index, platform);
+      const source = frontFirst(resolveAll(expression.source, index, platform));
       const { index: position } = expression;
       const edge = position === 'first' ? 0 : source.length - 1;
       const picked = source[typeof position === 'number' ? position : edge];
@@ -66,11 +66,14 @@ export function resolveExpression(
         });
       }
       const matcher = compileSelector(expression.value, platform);
-      return matcher(
-        expression.scope === undefined ? index : descendantsOf(resolveExpression(expression.scope, index, platform), index),
-      );
+      return matcher(expression.scope === undefined ? index : descendantsOf(resolveAll(expression.scope, index, platform), index));
     }
   }
+}
+
+function frontFirst(matches: ProjectedNode[]): ProjectedNode[] {
+  const front = matches.filter((entry) => entry.raw.behind !== true);
+  return front.length === 0 ? matches : front;
 }
 
 export function picksByPosition(expression: LocatorExpression): boolean {

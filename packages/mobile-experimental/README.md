@@ -317,6 +317,31 @@ covers them. These parts differ:
 - **`context.foregroundApp()` on iOS** reads the device, so after
   `context.home()` it fails with `APP_NOT_OPEN` instead of naming the app the
   test opened.
+- **Another app in front on iOS:** the screen is the app in front. The app the
+  test opened stays listed after it as hidden elements, so a test can still
+  read what it showed: on a simulator as it was when iOS stopped it a moment
+  after it left, on a physical iPhone as it was at the first read after it
+  left. An app that answered no read after it left is not listed. A locator
+  matches those elements only where the app in front has no match of its own,
+  and they count as outside the viewport. `getByRole` matches no hidden
+  element, so it finds none of them: use `getByTestId`, `getByText`, or
+  `getByLabel`. A tap, a swipe, or a scroll on one waits for the app to be in
+  front again, and fails with `ACTION_FAILED` and a message that names the app
+  and says to bring it back with `context.app.open()`. A browser the app opens
+  inside itself, such as a sign in session, is part of the app's own screen
+  and is listed with it.
+  `@e2e-dev/mobile` lists only the app the test opened.
+- **Notification banners:** on iOS the banner of a notification is listed over
+  the app in front, so a locator finds it and a tap on it opens the
+  notification. `@e2e-dev/mobile` does not list it. On Android a tap on a
+  notification waits until 700 ms after the engine first read it, because
+  Android drops touches on a notification that just came in.
+- **System alerts on iOS:** while a system alert such as a permission prompt
+  covers the app, the screen lists the app with the alert over it. A tap, a
+  swipe, or a scroll on an element of the app, or a swipe on the screen, fails
+  with a message that has the alert's title and says how to answer it:
+  `context.alert('dismiss')` or `context.alert('accept')`. The engine answers
+  no alert on its own.
 - **Biometrics:** `context.setBiometrics()` and `context.enrollBiometrics()`
   fail with `UNSUPPORTED_CAPABILITY` for a sensor the simulator doesn't have,
   such as `touchid` on a Face ID iPhone. `fingerprint` works on an Android

@@ -41,6 +41,11 @@ enum Lock {
 /// How long an app may take to be in front once Android said that it started.
 const COMES_TO_FRONT: Duration = Duration::from_secs(5);
 
+/// How long another app may be in front while Android has not answered a start, and how often to look. Android puts the app
+/// in front as soon as it takes the start, before the app runs.
+const FRONT_TAKEN: Duration = Duration::from_secs(2);
+const FRONT_LOOK: Duration = Duration::from_millis(100);
+
 /// How long an emulator's GPS takes to start once location is on. It drops a place that comes earlier.
 const GPS_STARTS: Duration = Duration::from_millis(250);
 
@@ -171,7 +176,7 @@ impl AndroidSession {
                 .with_hint("relaunch the app"));
         }
         let starts = ended.is_some() || bundle_id.is_some_and(|package| link.is_some() && self.is_gone(package, call));
-        let started = self.device.cmd(&command, call).and_then(|answer| {
+        let started = self.start(&command, bundle_id.filter(|_| link.is_none()), call).and_then(|answer| {
             let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
             let package = bundle_id.or(started).map(str::to_owned);
             package.ok_or_else(|| said(call, "Android did not name the app it opened", &answer).delivered())
@@ -186,6 +191,31 @@ impl AndroidSession {
         self.opened = Some(package.clone());
         let front = self.front(call).ok().flatten().filter(|front| front.bundle_id == package);
         Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None, pid: None }))
+    }
+
+    /// Runs the command that starts the app, and gives what Android said. With `-W` it says nothing until the app drew, which
+    /// never comes when another app takes the front back right after the start. Settings does: it opens the page of an app
+    /// through a screen that starts the real one a quarter of a second later, over whatever came to the front meanwhile. The
+    /// app is then asked forward once more, without the wait. A link has no `package` to hold in front: the app may hand it to
+    /// another one, which is then where the link went.
+    fn start(&mut self, command: &[&str], package: Option<&str>, call: &Call) -> Outcome<String> {
+        let Some(package) = package else { return self.device.cmd(command, call) };
+        let (agent, mut away) = (&mut self.agent, None::<Instant>);
+        let answer = self.device.cmd_while(command, FRONT_LOOK, call, || {
+            let front = Reader::new(&agent.request(Operation::Foreground, &Arguments::default(), call)?).foreground()?.package;
+            let other = front.is_some_and(|shown| shown != package && !PROMPTS.contains(&shown.as_str()));
+            away = away.filter(|_| other).or_else(|| other.then(Instant::now));
+            Ok(away.is_none_or(|since| since.elapsed() < FRONT_TAKEN))
+        })?;
+        if let Some(answer) = answer {
+            return Ok(answer);
+        }
+        let (category, component) = self.launcher_of(package, call).map_err(DriverFailure::delivered)?;
+        let forward = ["activity", "start-activity", "-a", "android.intent.action.MAIN", "-c", category, "-f", AS_LAUNCHER, "-n", &component];
+        let answer = self.device.cmd(&forward, call).map_err(DriverFailure::delivered)?;
+        // The first start was sent, so the app may be open whatever Android says of this one.
+        started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason).delivered())?;
+        Ok(answer)
     }
 
     /// Waits until the app is in front, or under a prompt of the system.

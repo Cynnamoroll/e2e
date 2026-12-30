@@ -533,9 +533,10 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
 
 export function screenTitle({ index }: Pick<ProjectedSnapshot, 'index'>): string | undefined {
   const textOf = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
+  const front = index.filter((entry) => entry.raw.behind !== true);
   const bar =
-    index.find((entry) => entry.kind === 'navigation-bar') ??
-    index.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
+    front.find((entry) => entry.kind === 'navigation-bar') ??
+    front.find((entry) => ANDROID_TITLE_IDS.some((suffix) => entry.raw.identifier?.endsWith(suffix) === true));
   if (bar === undefined) return undefined;
   if (bar.kind === 'navigation-bar') {
     const identifier = textOf(bar.raw.identifier);

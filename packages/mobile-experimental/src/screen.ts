@@ -119,7 +119,8 @@ function iosStage({ nodes }: RawSnapshot): Stage | undefined {
   let identified = false;
   let presented = false;
   let changing = false;
-  for (const { depth, role, subrole, windowId } of nodes) {
+  for (const { depth, role, subrole, windowId, behind } of nodes) {
+    if (behind === true) break;
     while ((open.at(-1)?.depth ?? -1) >= depth) open.pop();
     const parent = open.at(-1);
     const isFirst = (parent?.children ?? 0) === 0;
@@ -167,11 +168,27 @@ export interface Aim {
   readonly point: Point;
   readonly target: NodeTarget;
   readonly blocked: 'covered' | 'off screen' | 'scrolled away' | 'under the keyboard' | undefined;
+  readonly underAlert?: { readonly title: string | undefined };
+}
+
+const IOS_SYSTEM = 'com.apple.springboard';
+
+export interface SystemAlert {
+  readonly entry: ProjectedNode;
+  readonly title: string | undefined;
+}
+
+export function systemAlert(index: readonly ProjectedNode[]): SystemAlert | undefined {
+  const entry = index.findLast((node) => node.app === IOS_SYSTEM && node.node.role === 'alert' && rectOf(node.raw) !== undefined);
+  if (entry === undefined) return undefined;
+  const title = [entry, ...index.filter((node) => isWithin(node, entry))].map((node) => node.node.name?.trim()).find((name) => name !== undefined && name !== '');
+  return { entry, title };
 }
 
 export interface NodeBinding {
   readonly id: string;
   readonly app: string | undefined;
+  readonly behind: boolean;
   readonly node: SemanticNode;
   readonly aim: Aim | undefined;
   readonly controlAim: Aim | undefined;
@@ -205,6 +222,7 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
   return {
     id: entry.id,
     app: entry.app,
+    behind: entry.raw.behind === true,
     node,
     aim,
     controlAim: control === entry ? aim : aimAt(control, screen, trigger === undefined ? undefined : targetIdentity(entry)),
@@ -231,10 +249,14 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, pare
   const rect = rectOf(raw);
   if (rect === undefined) return undefined;
   const point = centreOf(rect);
+  const blocked = blockedAt(point, entry, index, viewport, keyboard);
+  const alert = blocked === 'covered' ? systemAlert(index) : undefined;
+  const under = alert !== undefined && alert.entry !== entry && !isWithin(entry, alert.entry);
   return {
     point,
     target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app, content: hasOwnTestId(entry, index) ? undefined : entry.content }),
-    blocked: blockedAt(point, entry, index, viewport, keyboard),
+    blocked,
+    ...(under ? { underAlert: { title: alert.title } } : {}),
   };
 }
 

@@ -12,9 +12,9 @@ import type { OpenMobileDriver } from './driver.ts';
 import { afterCover, covered as coveredRefusal, isCoveredRefusal, isUnreadableScreen, staleOr } from './errors.ts';
 import { typesIntoNode } from './keyboard.ts';
 import { resolveExpression } from './locate.ts';
-import { mayTakeText, type ProjectedNode } from './nodes.ts';
-import { bindNode, samePlace, type Aim, type NodeBinding, type Screen } from './screen.ts';
-import { notActionable, sleep, underKeyboard, unsupported, type InputBudget } from './support.ts';
+import { isWithin, mayTakeText, type ProjectedNode } from './nodes.ts';
+import { bindNode, samePlace, systemAlert, type Aim, type NodeBinding, type Screen } from './screen.ts';
+import { behindAnotherApp, notActionable, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { confirmChecked } from './surface-checked.ts';
 import { pressKey, type Reached } from './surface-press.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -28,6 +28,7 @@ const COVER_READ_MAX_AGE_MS = 1_000;
 const DRAG_HOLD_MS = 600;
 const DRAG_MS = 500;
 const DRAG_REST_MS = 100;
+const GESTURES: ReadonlySet<LocatorAction['kind']> = new Set(['swipe', 'scrollTo', 'scrollIntoView']);
 
 export function refuseFill(binding: NodeBinding, kind: LocatorAction['kind']): EngineError {
   return unsupported(`only editable fields take ${kind}; node ${binding.id} is ${binding.node.role ?? 'unknown'}`);
@@ -117,6 +118,8 @@ export class NodeAction {
 
   private async send(target: NodeBinding): Promise<unknown> {
     const { action, driver, host: { rest }, input, operation, scroll } = this;
+    if (target.behind) throw coveredRefusal(behindAnotherApp(`node ${target.id}`, target.app));
+    if (GESTURES.has(action.kind)) this.refuseUnderAlert(target);
     switch (action.kind) {
       case 'tap':
         return this.tap(target, true);
@@ -157,6 +160,15 @@ export class NodeAction {
       case 'blur':
         throw unsupported(`a device surface cannot perform "${action.kind}"`);
     }
+  }
+
+  private refuseUnderAlert(target: NodeBinding): void {
+    const index = this.before?.index ?? [];
+    const alert = systemAlert(index);
+    if (alert === undefined) return;
+    const entry = index.find((node) => node.id === target.id);
+    if (entry === alert.entry || (entry !== undefined && isWithin(entry, alert.entry))) return;
+    throw coveredRefusal(underSystemAlert(`node ${target.id}`, alert.title));
   }
 
   private async tap(target: NodeBinding, control = false): Promise<unknown> {
@@ -208,7 +220,8 @@ export class NodeAction {
 
   private async drag(target: NodeBinding, ref: NodeRef): Promise<unknown> {
     const from = await this.reach(this.current(target));
-    const { aim: to } = this.dropTarget(ref);
+    const { aim: to, app, behind } = this.dropTarget(ref);
+    if (behind) throw coveredRefusal(behindAnotherApp(`node ${ref.id}`, app));
     if (to === undefined) throw notActionable(`node ${ref.id} has no bounds to drop on`);
     return this.input.send((call) => this.driver.drag({ from: from.point, to: to.point, target: from.target, holdMs: DRAG_HOLD_MS, durationMs: DRAG_MS }, call), DRAG_HOLD_MS + DRAG_MS + DRAG_REST_MS);
   }
@@ -291,6 +304,7 @@ export class NodeAction {
     if (aim.blocked === 'off screen') throw coveredRefusal(`node ${entry.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
     if (aim.blocked === 'under the keyboard' && filling && options.platform === 'android' && found.node.states?.focused === true) return aim;
     if (aim.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${entry.id}`));
+    if (aim.blocked === 'covered' && aim.underAlert !== undefined) throw coveredRefusal(underSystemAlert(`node ${entry.id}`, aim.underAlert.title));
     if (aim.blocked === 'covered') throw coveredRefusal(`node ${entry.id} is covered where a tap would land, or scrolled out of view. Nothing was sent.`);
     return aim;
   }

@@ -5,6 +5,9 @@ import XCTest
 /// wait, so nothing here outlives a request except the private paths found to be missing.
 final class Device {
   private static let springboard = "com.apple.springboard"
+  /// The apps that draw a screen of theirs inside the app in front, and are never in front themselves. This one draws the
+  /// browser of `SFSafariViewController` and of a sign in session.
+  private static let services = ["com.apple.SafariViewService"]
 
   /// The private paths this Xcode still has. A request falls back to public XCTest for the rest.
   private var fast: Set<String>
@@ -17,7 +20,7 @@ final class Device {
   init() {
     fast = E2EPrivate.capabilities()
     // Prove the two that can be tried without touching the device.
-    if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2, behindModals: false)) == nil { fast.remove("snapshot") }
+    if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2, behindModals: false, timeout: 0)) == nil { fast.remove("snapshot") }
     if fast.contains("screenshot"), (try? E2EPrivate.screenshot("public.jpeg", quality: 0.1)) == nil { fast.remove("screenshot") }
     // What a runner that was ended while it recorded left behind.
     try? FileManager.default.removeItem(at: Recorder.file)
@@ -32,7 +35,7 @@ final class Device {
     case "ping":
       return ping()
     case "snapshot":
-      return try snapshot(app: r["app"] as? String, levels: Int(n("levels")), behind: r["behind"] as? Bool ?? false)
+      return try snapshot(app: r["app"] as? String, opened: r["opened"] as? String, levels: Int(n("levels")), behind: r["behind"] as? Bool ?? false)
     case "foreground_app":
       return foregroundApp(behind: r["app"] as? String)
     case "screenshot":
@@ -341,25 +344,57 @@ final class Device {
     return XCUIScreen.main.screenshot().image
   }
 
-  /// The tree of the app in front, or of `app`, as preorder rows `[depth, type, flags, x, y, width, height, identifier,
+  /// The tree of the app in front, or of `app`. Two more come with the one in front. `opened` is the tree of the app
+  /// that the session opened, while another one is in front of it. `over` is the tree of a service that draws inside
+  /// the one in front. A read of what is `behind` modal views is the second read of a screen, so it comes alone, as a
+  /// read of an app by its name does.
+  private func snapshot(app named: String?, opened: String?, levels: Int, behind: Bool) throws -> Response {
+    let front = named.map(app) ?? foreground()
+    var left: String?
+    // iOS stops an app some 300 ms after it left the front, and it answers nothing from then on. So it is read before
+    // the app that took its place, which can take longer than that. A read that is still out when iOS stops the app
+    // is never answered, so this one is not waited for long.
+    if named == nil, !behind, let opened, fast.contains("snapshot"), bundle(front) != opened, Self.runs(app(opened)) {
+      left = try? tree(app(opened), named: opened, levels: levels, behind: false, within: 1)
+    }
+    var out = try tree(front, named: named, levels: levels, behind: behind, within: 0)
+    var over: String?
+    // A service is in the foreground only while it draws.
+    if named == nil, !behind, let service = Self.services.first(where: { app($0).state == .runningForeground }) {
+      over = try? tree(app(service), named: service, levels: levels, behind: false, within: 0)
+    }
+    for (key, part) in [("opened", left), ("over", over)] {
+      guard let part else { continue }
+      out.removeLast()
+      out += ",\"\(key)\":\(part)}"
+    }
+    return Response(json: out)
+  }
+
+  private static func runs(_ app: XCUIApplication) -> Bool {
+    app.state == .runningForeground || app.state == .runningBackground
+  }
+
+  /// The tree of an app as preorder rows `[depth, type, flags, x, y, width, height, identifier,
   /// label, value, placeholder]` with trailing empty texts left out. Flags: 1 disabled, 2 selected, 4 keyboard focus,
   /// 8 heading, 16 scroller overflows its bounds, 32 link, 64 takes text, 128 text view. A very deep tree makes
   /// accessibility fail, so the depth steps down until it answers. `behind` asks also for what a modal view hides from
-  /// VoiceOver, which the private path alone can give.
-  private func snapshot(app named: String?, levels: Int, behind: Bool) throws -> Response {
-    let front = named.map(app) ?? foreground()
+  /// VoiceOver, which the private path alone can give. `within` is how many seconds an app that stops answering is
+  /// waited for, or 0 for as long as XCTest waits.
+  private func tree(_ front: XCUIApplication, named: String?, levels: Int, behind: Bool, within: TimeInterval) throws -> String {
     let deepest = levels > 0 ? levels : 56
     let steps = [deepest] + [40, 24, 12].filter { $0 < deepest }
     var limit = deepest
     let root = try prefer("snapshot") {
       for step in steps.dropLast() {
         limit = step
-        do { return try E2EPrivate.snapshot(front.processID(), maxDepth: step, behindModals: behind) } catch let error as NSError {
-          if error.code == E2EFailureMissing { throw error }
+        do { return try E2EPrivate.snapshot(front.processID(), maxDepth: step, behindModals: behind, timeout: within) } catch let error as NSError {
+          // An app that iOS stopped answers at no depth.
+          if error.code == E2EFailureMissing || (within > 0 && !Self.runs(front)) { throw error }
         }
       }
       limit = steps.last ?? deepest
-      return try E2EPrivate.snapshot(front.processID(), maxDepth: limit, behindModals: behind)
+      return try E2EPrivate.snapshot(front.processID(), maxDepth: limit, behindModals: behind, timeout: within)
     } else: { try front.snapshot() }
     var truncated = limit < deepest
     var keyboardTruncated = false
@@ -408,7 +443,7 @@ final class Device {
     out.string(named ?? bundle(front))
     out.text += ",\"orientation\":\(fast.contains("touch") ? front.interfaceOrientation() : 0),\"scale\":\(UIScreen.main.scale)"
     out.text += ",\"screen\":[\(UIScreen.main.bounds.width),\(UIScreen.main.bounds.height)],\"truncated\":\(truncated),\"keyboardTruncated\":\(keyboardTruncated),\"nodes\":[\(rows.text)]}"
-    return Response(json: out.text)
+    return out.text
   }
 
   private struct Captured {
