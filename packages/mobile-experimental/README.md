@@ -120,6 +120,10 @@ by the text and descriptions inside it, joined with `, ` as on iOS. Controls and
 fields nested in it are left out. So `getByRole('button', 'Save')` finds a
 Jetpack Compose `Button` that holds `Text("Save")`.
 
+A text field with no description of its own is named by its hint, also once it
+holds text: `getByLabel('Email')` finds a field whose hint is `Email` before and
+after a fill.
+
 Android describes a Compose tab or switch, and some React Native roles, in the
 language of the device. The engine knows the English descriptions only. In
 another language a Compose tab or switch is a `group` that takes no name from
@@ -234,6 +238,9 @@ covers them. These parts differ:
 - **Names on Android:** a control with no label [takes its name from its
   content](#names-of-android-controls), and the tabs and switches of Jetpack
   Compose have the `tab` and `switch` roles on a device set to English.
+- **Values, images, and toasts on Android:** a `SeekBar` or a Compose `Slider`
+  has its position as its value (`30`), an image that takes taps has the role
+  `button`, and the message of a toast is on the screen for as long as it shows.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to

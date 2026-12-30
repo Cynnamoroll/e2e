@@ -3,7 +3,7 @@
 use super::adb::{Device, Shell, Socket};
 use super::artifacts;
 use super::protocol::{self, Arguments, Hello, KeyGoal, Operation, Reader, Refusal, Reply, Tree};
-use super::tree::{fold_roles, hide_faded_drawings};
+use super::tree::{disable_contents, fold_roles, hide_faded_drawings};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
@@ -236,7 +236,7 @@ impl Agent {
         const NO_LIMIT: i32 = -1;
         let arguments = Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(for_snapshot);
         let answer = self.request(Operation::Tree, &arguments, call)?;
-        Reader::new(&answer).tree().map(fold_roles).map(hide_faded_drawings)
+        Reader::new(&answer).tree().map(fold_roles).map(hide_faded_drawings).map(disable_contents)
     }
 
     pub fn key(&mut self, code: i32, meta: i32, goal: KeyGoal, call: &Call) -> Outcome<()> {

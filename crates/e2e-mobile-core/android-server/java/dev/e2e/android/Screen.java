@@ -59,11 +59,13 @@ final class Screen {
   private byte[] still;
   private Capture capture;
   private boolean captureMissing;
+  final Toasts toasts = new Toasts();
 
   Screen(UiAutomation ui) {
     this.ui = ui;
     ui.setOnAccessibilityEventListener(event -> {
       if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) scrolled(event.getEventTime());
+      else if (event.getEventType() == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) toasts.announced(event);
     });
   }
 

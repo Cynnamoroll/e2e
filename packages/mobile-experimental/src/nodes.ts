@@ -236,6 +236,10 @@ function roleOf(kind: string, android: boolean, subrole: string | undefined, par
   return ROLE_MAP[kind] ?? kind;
 }
 
+function pressedRole(source: RawNode, kind: string, android: boolean, role: string | undefined): string | undefined {
+  return android && kind === 'image-view' && source.touchable === true ? 'button' : role;
+}
+
 function containerKind(parent: ProjectedNode | undefined): string | undefined {
   let node = parent;
   while (node?.kind === 'other') node = node.parent;
@@ -294,6 +298,12 @@ function foldedPlaceholder(
   if (kindOf(text) !== 'static-text' || placeholder === undefined || label === undefined) return undefined;
   if (!label.endsWith(`, ${placeholder}`) || label.length === placeholder.length + 2) return undefined;
   return { label: label.slice(0, -(placeholder.length + 2)), placeholder, child };
+}
+
+function hintName(source: RawNode, android: boolean, editable: boolean, placeholder: string | undefined): string | undefined {
+  if (!android || !editable) return undefined;
+  const labelIsOwnText = source.hintShowing === true || nonEmpty(source.label) === nonEmpty(source.value);
+  return labelIsOwnText ? placeholder : undefined;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -428,7 +438,7 @@ export function projectSnapshot(
     const android = isAndroidClass(source.role);
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source);
     const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, source.subrole, containerKind(parent));
-    const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? nativeRole, source.editable);
+    const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? pressedRole(source, kind, android, nativeRole), source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const value = source.hintShowing ? '' : fieldValue;
@@ -441,7 +451,7 @@ export function projectSnapshot(
     const label = folded === undefined ? nonEmpty(source.label) : folded.label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
-    const ownName = nonEmpty(source.contentDescription) ?? label;
+    const ownName = nonEmpty(source.contentDescription) ?? hintName(source, android, editable, placeholder) ?? label;
     const namedByContent = android && ownName === undefined && NAMED_BY_CONTENT.has(role);
     const projected: { node: SemanticNode | undefined; behindKeyboard: boolean } = { node: undefined, behindKeyboard: false };
     const entry: ProjectedNode = {

@@ -17,6 +17,7 @@ final class Tree {
   static final int CLICKABLE = 1, ENABLED = 1 << 1, FOCUSED = 1 << 2, CHECKABLE = 1 << 3, CHECKED = 1 << 4, SELECTED = 1 << 5, PASSWORD = 1 << 6;
   static final int EDITABLE = 1 << 7, VISIBLE = 1 << 8, SCROLLABLE = 1 << 9, LONG_CLICKABLE = 1 << 10, HEADING = 1 << 11, HINT_SHOWING = 1 << 12;
   static final int FOCUSABLE = 1 << 13, MORE_ABOVE = 1 << 14, MORE_BELOW = 1 << 15, PARTIAL = 1 << 16, EXTRAS = 1 << 17, MIXED = 1 << 18;
+  static final int EXPANDED = 1 << 19, COLLAPSED = 1 << 20, RANGE = 1 << 21;
 
   private static final String ROLE_DESCRIPTION = "AccessibilityNodeInfo.roleDescription";
   /** Above the ids of the actions Android itself defines. */
@@ -26,6 +27,8 @@ final class Tree {
   /** Deeper than any layout, and shallow enough for the stack. */
   static final int DEEPEST = 256;
   private static final long CAPTURE_SECONDS = 10;
+  /** No window of Android has an id below zero. */
+  private static final int TOAST_WINDOW = -2;
 
   private final UiAutomation ui;
   private final Screen screen;
@@ -66,11 +69,14 @@ final class Tree {
     Device.display(reply);
     screen.statusBar(display.width(), display.height(), statusBar(windows, display));
     reply.number(screen.quietBefore(started)).number(screen.unseenBefore(started)).flag(hidden != null && Nodes.result(hidden, CAPTURE_SECONDS));
-    reply.out.writeShort(windows.size());
+    Toasts.Toast toast = screen.toasts.shown();
+    reply.out.writeShort(windows.size() + (toast == null ? 0 : 1));
+    int front = 0;
     for (int i = 0; i < windows.size(); i++) {
       AccessibilityWindowInfo window = windows.get(i);
       Rect bounds = new Rect();
       window.getBoundsInScreen(bounds);
+      front = Math.max(front, window.getLayer());
       reply.number(window.getId());
       reply.out.writeByte(window.getType());
       reply.flag(window.isActive()).number(window.getLayer());
@@ -79,6 +85,33 @@ final class Tree {
       reply.flag(tree != null);
       if (tree != null) node(reply, tree);
     }
+    if (toast != null) toast(reply, toast, front + 1);
+  }
+
+  /**
+   * A window for the toast, made up of what its event said: one text for each it read out, in the box of the window. It takes
+   * no touches, so the box of what does is empty.
+   */
+  private static void toast(Writer reply, Toasts.Toast toast, int layer) throws Exception {
+    reply.number(TOAST_WINDOW);
+    reply.out.writeByte(AccessibilityWindowInfo.TYPE_SYSTEM);
+    reply.flag(false).number(layer).rect(toast.frame).rect(new Rect()).text("Toast").flag(true);
+    start(reply, ENABLED | VISIBLE, toast.id, toast.frame, 0, "android.widget.Toast", toast.owner, null, null, null, null);
+    reply.out.writeShort(toast.texts.size());
+    for (int i = 0; i < toast.texts.size(); i++) {
+      String text = toast.texts.get(i);
+      start(reply, ENABLED | VISIBLE, toast.id + 1 + i, toast.frame, i, "android.widget.TextView", toast.owner, null, text, null, null);
+      reply.out.writeShort(0);
+    }
+  }
+
+  /** What every node starts with. After it comes what its bits tell of, and then its children. */
+  private static void start(
+      Writer reply, int bits, int id, Rect bounds, int order, CharSequence type, CharSequence owner, CharSequence resource,
+      CharSequence text, CharSequence description, CharSequence hint) throws Exception {
+    reply.number(bits).number(id).rect(bounds);
+    reply.out.writeShort(order);
+    reply.text(type).text(owner).text(resource).text(text).text(description).text(hint);
   }
 
   /** The height of the status bar, or 0 when none is up. */
@@ -124,34 +157,44 @@ final class Tree {
     for (Nodes.Branch child : branch.children) came += child == null ? 0 : 1;
     boolean password = node.isPassword();
     CharSequence role = node.getExtras().getCharSequence(ROLE_DESCRIPTION);
-    CharSequence state = state(node);
+    // A switch says "On" there, which its checked state already tells.
+    CharSequence state = Build.VERSION.SDK_INT >= 30 && !node.isCheckable() ? node.getStateDescription() : null;
+    AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
     List<CharSequence> actions = new ArrayList<>();
-    int bits = bits(node, actions) | (came < node.getChildCount() ? PARTIAL : 0);
+    int bits = bits(node, actions) | (came < node.getChildCount() ? PARTIAL : 0) | (range != null ? RANGE : 0);
     if (role != null || state != null || !actions.isEmpty()) bits |= EXTRAS;
     Rect bounds = new Rect();
     node.getBoundsInScreen(bounds);
-    // Made of the ids of the view, of what it draws itself, and of the window.
-    reply.number(bits).number(node.hashCode()).rect(bounds);
-    reply.out.writeShort(node.getDrawingOrder());
-    reply.text(node.getClassName()).text(node.getPackageName()).text(node.getViewIdResourceName());
     // A password never leaves the device, not even as the dots that give its length away.
-    reply.text(password && !node.isShowingHintText() ? null : node.getText());
-    reply.text(node.getContentDescription()).text(node.getHintText());
+    CharSequence text = password && !node.isShowingHintText() ? null : node.getText();
+    // The id is made of the ids of the view, of what it draws itself, and of the window.
+    start(
+        reply, bits, node.hashCode(), bounds, node.getDrawingOrder(), node.getClassName(), node.getPackageName(),
+        node.getViewIdResourceName(), text, node.getContentDescription(), node.getHintText());
     if ((bits & EXTRAS) != 0) {
       reply.text(role).text(state);
       reply.out.writeByte(Math.min(actions.size(), 255));
       for (int i = 0; i < Math.min(actions.size(), 255); i++) reply.text(actions.get(i));
     }
+    if (range != null) {
+      reply.out.writeFloat(range.getMin());
+      reply.out.writeFloat(range.getMax());
+      reply.out.writeFloat(range.getCurrent());
+    }
     reply.out.writeShort(came);
     for (Nodes.Branch child : branch.children) if (child != null) node(reply, child);
   }
 
-  private static CharSequence state(AccessibilityNodeInfo node) {
-    AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
-    CharSequence state = Build.VERSION.SDK_INT >= 30 && !node.isCheckable() ? node.getStateDescription() : null;
-    if (state != null || range == null) return state;
-    float current = range.getCurrent();
-    return current == Math.rint(current) ? String.valueOf((long) current) : String.valueOf(current);
+  /**
+   * Whether what a control opens is open. Android 16 has a state for it, which few apps set yet. Before it, and still in React
+   * Native and Compose, a control says so by the one action it offers of the two, and that is what TalkBack reads. A sheet that
+   * is half open offers both, and says nothing by them.
+   */
+  private static int expansion(AccessibilityNodeInfo node, boolean expands, boolean collapses) {
+    int state = Build.VERSION.SDK_INT >= 36 ? node.getExpandedState() : AccessibilityNodeInfo.EXPANDED_STATE_UNDEFINED;
+    if (state != AccessibilityNodeInfo.EXPANDED_STATE_UNDEFINED) return state == AccessibilityNodeInfo.EXPANDED_STATE_COLLAPSED ? COLLAPSED : EXPANDED;
+    if (expands == collapses) return 0;
+    return expands ? COLLAPSED : EXPANDED;
   }
 
   private static int bits(AccessibilityNodeInfo node, List<CharSequence> actions) {
@@ -171,11 +214,13 @@ final class Tree {
     if (Build.VERSION.SDK_INT >= 28 && node.isHeading()) bits |= HEADING;
     if (node.isShowingHintText()) bits |= HINT_SHOWING;
     if (node.isFocusable()) bits |= FOCUSABLE;
-    boolean forward = false, backward = false, sideways = false;
+    boolean forward = false, backward = false, sideways = false, expands = false, collapses = false;
     for (AccessibilityAction action : node.getActionList()) {
       int id = action.getId();
       if (id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) forward = true;
       else if (id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) backward = true;
+      else if (id == AccessibilityNodeInfo.ACTION_EXPAND) expands = true;
+      else if (id == AccessibilityNodeInfo.ACTION_COLLAPSE) collapses = true;
       else if (id == AccessibilityAction.ACTION_SCROLL_UP.getId()) bits |= MORE_ABOVE;
       else if (id == AccessibilityAction.ACTION_SCROLL_DOWN.getId()) bits |= MORE_BELOW;
       else if (id == AccessibilityAction.ACTION_SCROLL_LEFT.getId() || id == AccessibilityAction.ACTION_SCROLL_RIGHT.getId()) sideways = true;
@@ -184,6 +229,6 @@ final class Tree {
     AccessibilityNodeInfo.CollectionInfo grid = node.getCollectionInfo();
     sideways |= grid != null && grid.getRowCount() == 1 && grid.getColumnCount() > 1;
     if (!sideways) bits |= (backward ? MORE_ABOVE : 0) | (forward ? MORE_BELOW : 0);
-    return bits;
+    return bits | expansion(node, expands, collapses);
   }
 }

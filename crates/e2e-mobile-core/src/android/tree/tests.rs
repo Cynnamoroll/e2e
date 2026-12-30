@@ -99,6 +99,22 @@ fn a_tap_reaches_what_nothing_covers() {
 }
 
 #[test]
+fn a_toast_is_read_over_the_app_and_takes_nothing_from_it() {
+    let button = node(1, bits::CLICKABLE, [0, 2100, 1080, 2300]);
+    let mut app = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), button]);
+    app.active = true;
+    let frame = [329, 2159, 751, 2274];
+    let message = Node { text: Some("Saved to drafts".into()), ..node(1, 0, frame) };
+    // As the server writes it: a system window in front, of the app that posted it, which takes no touches.
+    let mut toast = window(3, 2, "dev.app", Bounds { left: 329, top: 2159, right: 751, bottom: 2274 }, vec![node(0, 0, frame), message]);
+    toast.touchable = Bounds::default();
+    let read = read(&tree(vec![toast, app]), false);
+    assert_eq!(read.nodes.iter().map(|node| node.label.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("Saved to drafts")]);
+    assert_eq!(read.nodes.iter().map(|node| node.hittable).collect::<Vec<_>>(), [true; 4], "the button under the toast takes the tap");
+    assert_eq!((read.app_bundle_id.as_deref(), read.truncated), (Some("dev.app"), false));
+}
+
+#[test]
 fn a_keyboard_that_slid_out_is_absent_although_its_window_stays() {
     let mut keyboard = window(INPUT_METHOD, 2, "ime", WHOLE, vec![node(0, 0, [0, 2400, 1080, 3200])]);
     keyboard.touchable = Bounds { left: 0, top: 2400, right: 1080, bottom: 3200 };
@@ -120,6 +136,72 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
     let locked = ["android.widget.EditText", "android.widget.AutoCompleteTextView", "android.widget.TextView"].map(locked);
     let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, locked.into())]), false).nodes;
     assert_eq!(nodes.iter().map(|node| node.value.as_deref()).collect::<Vec<_>>(), [Some("Locked"), Some("Locked"), None]);
+}
+
+#[test]
+fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
+    let slider = |range: [f32; 3], state: Option<&str>, description: Option<&str>| Node {
+        class: Some("android.widget.SeekBar".into()),
+        range: Some(Range { min: range[0], max: range[1], current: range[2] }),
+        state: state.map(str::to_owned),
+        description: description.map(str::to_owned),
+        ..node(0, 0, [0, 0, 100, 100])
+    };
+    let cases = [
+        ("a SeekBar, whose state is its share of the range", slider([0.0, 100.0, 30.0], Some("30%"), Some("Volume")), Some("Volume"), "30"),
+        ("a SeekBar of another range", slider([0.0, 200.0, 60.0], Some("30%"), None), None, "60"),
+        ("a Material 3 Slider that snapped to a step", slider([0.0, 100.0, 30.000002], Some("30.0"), None), None, "30"),
+        ("a Compose progress bar", slider([0.0, 1.0, 0.3], Some("30 percent."), None), None, "0.3"),
+        ("a slider below zero", slider([-10.0, 10.0, -5.0], Some("-5.0"), None), None, "-5"),
+        ("a Compose slider just off its start, which says 1 and not 0", slider([0.0, 1.0, 0.004], Some("1 percent."), None), None, "0.004"),
+        ("a state its app wrote", slider([1.0, 5.0, 3.0], Some("3 stars"), Some("Rating")), Some("Rating"), "3 stars"),
+        ("the same at the start of its range", slider([1.0, 5.0, 1.0], Some("1 star"), Some("Rating")), Some("Rating"), "1 star"),
+        ("a state with a sign for its unit", slider([0.0, 500.0, 120.0], Some("$120"), None), None, "$120"),
+        ("the same where the number is also the share", slider([0.0, 100.0, 50.0], Some("$50"), None), None, "$50"),
+        ("a range far smaller than one", slider([0.0, 0.00001, 0.000004], None, None), None, "0.000004"),
+        ("a part of one on a range far larger", slider([0.0, 100_000.0, 0.25], None, None), None, "0.25"),
+        ("a state in words alone", slider([0.0, 2.0, 1.0], Some("Medium"), None), None, "Medium"),
+        ("a React Native control with a value text", slider([1.0, 5.0, 4.0], None, Some("Rating, 4 of 5")), Some("Rating"), "4 of 5"),
+        ("a React Native control with none", slider([1.0, 5.0, 4.0], None, Some("Rating")), Some("Rating"), "4"),
+        ("a label with a comma of its own", slider([0.0, 10.0, 4.0], None, Some("Brightness, display")), Some("Brightness, display"), "4"),
+        ("no description at all", slider([0.0, 1.0, 0.33333334], None, None), None, "0.333333"),
+    ];
+    for (what, slider, name, value) in cases {
+        let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![slider])]), false).nodes;
+        assert_eq!((nodes[0].label.as_deref(), nodes[0].value.as_deref()), (name, Some(value)), "{what}");
+    }
+    // Without a range, the state is the value as it is.
+    let state = Node { state: Some("In progress".into()), ..node(0, 0, [0, 0, 100, 100]) };
+    let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![state])]), false).nodes;
+    assert_eq!(nodes[0].value.as_deref(), Some("In progress"));
+}
+
+#[test]
+fn a_control_says_whether_what_it_opens_is_open() {
+    let headers = [bits::COLLAPSED, bits::EXPANDED, 0].map(|state| node(0, state | bits::CLICKABLE, [0, 0, 100, 100]));
+    let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, headers.into())]), false).nodes;
+    assert_eq!(nodes.iter().map(|node| node.expanded).collect::<Vec<_>>(), [Some(false), Some(true), None]);
+}
+
+/// The rows of a system menu. Android disables the row of an action that is off, and leaves the title in it enabled.
+#[test]
+fn what_a_disabled_control_holds_is_disabled_with_it() {
+    let off = |node: Node| Node { bits: node.bits & !bits::ENABLED, ..node };
+    let nodes = vec![
+        node(0, 0, [0, 0, 500, 600]),
+        off(node(1, bits::CLICKABLE, [0, 0, 500, 100])),
+        node(2, 0, [0, 0, 400, 100]),
+        node(3, 0, [0, 0, 400, 100]),
+        node(2, bits::CLICKABLE, [400, 0, 500, 100]),
+        node(3, 0, [400, 0, 500, 100]),
+        node(2, bits::CHECKABLE, [300, 0, 400, 100]),
+        node(1, bits::CLICKABLE, [0, 100, 500, 200]),
+        node(2, 0, [0, 100, 500, 200]),
+    ];
+    let read = read(&disable_contents(tree(vec![window(APPLICATION, 1, "android", WHOLE, nodes)])), false);
+    let enabled: Vec<bool> = read.nodes.iter().map(|node| node.enabled).collect();
+    assert_eq!(enabled, [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
+    assert!(!read.nodes[3].hittable && read.nodes[5].hittable);
 }
 
 /// The tabs of react-native-tab-view, which draws each label twice and fades one of them out, and the page beside the open one.

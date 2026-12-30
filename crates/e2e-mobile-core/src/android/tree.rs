@@ -1,6 +1,6 @@
 //! What the server's tree means to the engine: units, roles, what is in front, and which app it belongs to.
 
-use super::protocol::{Bounds, Display, Node, Tree, Window, bits};
+use super::protocol::{Bounds, Display, Node, Range, Tree, Window, bits};
 use crate::types::*;
 use std::collections::HashMap;
 
@@ -145,6 +145,24 @@ pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
     tree
 }
 
+/// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
+/// and its title is not, though both are grey and a tap on either does nothing. What takes a touch of its own, can be checked,
+/// or scrolls says so for itself, since a disabled group still passes touches on to what is in it.
+pub fn disable_contents(mut tree: Tree) -> Tree {
+    for window in &mut tree.windows {
+        let parents = parents(&window.nodes);
+        let mut disabled: Vec<bool> = Vec::with_capacity(window.nodes.len());
+        for (node, parent) in window.nodes.iter_mut().zip(parents) {
+            let acts = takes_touches(node) || node.has(bits::CHECKABLE | bits::SCROLLABLE);
+            if !acts && parent.is_some_and(|parent| disabled[parent]) {
+                node.bits &= !bits::ENABLED;
+            }
+            disabled.push(!node.has(bits::ENABLED));
+        }
+    }
+    tree
+}
+
 /// Which nodes the user sees something of, or would without the keyboard. The others are the pages beside the one that shows,
 /// the screens behind it, and the second copy of a label that an app fades in. The root of a window always counts.
 fn seen(nodes: &[RawNode], keyboard: &KeyboardInfo) -> Vec<bool> {
@@ -180,6 +198,7 @@ fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
         && node.has(bits::VISIBLE)
         && !node.has(acts | bits::PARTIAL | bits::SELECTED | bits::CHECKED | bits::HEADING | bits::EDITABLE)
         && [&node.text, &node.description, &node.resource_id, &node.state, &node.hint].iter().all(|text| text.as_deref().unwrap_or_default().is_empty())
+        && node.range.is_none()
         && inner.left.max(outer.left) < inner.right.min(outer.right)
         && inner.top.max(outer.top) < inner.bottom.min(outer.bottom)
 }
@@ -223,20 +242,103 @@ pub fn is_field(class: &str) -> bool {
     class.ends_with("EditText") || class.ends_with("AutoCompleteTextView")
 }
 
+/// The numbers a text holds, each a run of Latin digits with at most one decimal mark in it, and a minus when one leads it.
+fn numbers(text: &str) -> Vec<f64> {
+    let digits = |text: &str| text.len() - text.trim_start_matches(|letter: char| letter.is_ascii_digit()).len();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(start) = text[at..].find(|letter: char| letter.is_ascii_digit()).map(|start| at + start) {
+        let whole = digits(&text[start..]);
+        let fraction = text[start + whole..].strip_prefix(['.', ',']).map_or(0, digits);
+        at = start + whole + if fraction == 0 { 0 } else { fraction + 1 };
+        let before = text[..start].strip_suffix(['-', '\u{2212}']);
+        let is_negative = before.is_some_and(|before| before.chars().next_back().is_none_or(char::is_whitespace));
+        let number = text[start..at].replace(',', ".").parse::<f64>();
+        found.extend(number.map(|number| if is_negative { -number } else { number }));
+    }
+    found
+}
+
+impl Range {
+    /// How far along the range the control stands, in hundredths.
+    fn percent(self) -> Option<f64> {
+        let span = f64::from(self.max) - f64::from(self.min);
+        (span > 0.0).then(|| (f64::from(self.current) - f64::from(self.min)) / span * 100.0)
+    }
+
+    /// Whether `number` is where the control stands, give or take the few steps of a float that arithmetic on a range of
+    /// this size adds.
+    fn is_at(self, number: f64) -> bool {
+        let size = f64::from(self.min.abs().max(self.max.abs()).max(self.current.abs()));
+        (number - f64::from(self.current)).abs() <= 4.0 * f64::from(f32::EPSILON) * size
+    }
+
+    /// Where the control stands, as its app would write the number. A slider that snaps to steps computes it, and is at
+    /// 30.000002 where it means 30.
+    fn position(self) -> String {
+        let current = f64::from(self.current);
+        if self.is_at(current.round()) {
+            return (current.round() as i64).to_string();
+        }
+        format!("{current:.5e}").parse::<f64>().unwrap_or(current).to_string()
+    }
+
+    /// Whether a state says no more than the range does, as the ones do that a toolkit writes when the app wrote none:
+    /// "30%" of a `SeekBar`, "30 percent." of Compose, "30.0" of a Material 3 `Slider`. Words an app wrote stay its value:
+    /// "4 of 5", "Loud", "3 stars", "$120".
+    ///
+    /// A percentage is told by its number, since Compose writes the word in the language of the device. It is less than one
+    /// off the share: a `SeekBar` rounds it, and Compose keeps it from 1 to 99 anywhere between the two ends. Beside the
+    /// number it holds words, a percent sign, and the marks of a right-to-left script, and no other sign. So "1 star" at the
+    /// start of a range of 1 to 5 and "$50" are no percentage, and "30 dB" on a range of 0 to 100 cannot be told from one.
+    fn is_restated_by(self, state: &str) -> bool {
+        let [number] = numbers(state)[..] else { return false };
+        let is_bare = state.trim().chars().all(|letter| letter.is_ascii_digit() || ['.', ',', '-', '\u{2212}'].contains(&letter));
+        let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,\u{200e}\u{200f}\u{61c}".contains(letter);
+        let is_percentage = state.chars().all(writes_percent) && self.percent().is_some_and(|percent| (number - percent).abs() < 1.0);
+        is_percentage || is_bare && self.is_at(number)
+    }
+
+    /// Whether a text names where the control stands.
+    fn is_named_in(self, text: &str) -> bool {
+        numbers(text).into_iter().any(|number| self.is_at(number))
+    }
+}
+
+/// What a node says of itself beside its text: its description, and its state. The state of a control with a range is the
+/// words its app has for where it stands, or else the number.
+///
+/// Android has a state description for those words. React Native does not use it: it writes `accessibilityValue.text` at the
+/// end of the description, after the label and a comma, and the label is nowhere else. So a description that ends in a part
+/// naming where the control stands is taken apart there. A label with a comma of its own stays whole, since nothing tells its
+/// last part from a value in words.
+fn spoken(node: &Node) -> (Option<String>, Option<String>) {
+    let (description, state) = (node.description.clone(), node.state.clone());
+    let Some(range) = node.range else { return (description, state) };
+    if let Some(state) = state {
+        return (description, Some(if range.is_restated_by(&state) { range.position() } else { state }));
+    }
+    match description.as_deref().and_then(|description| description.rsplit_once(", ")) {
+        Some((label, value)) if range.is_named_in(value) => (Some(label.to_owned()), Some(value.to_owned())),
+        _ => (description, Some(range.position())),
+    }
+}
+
 fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &Geometry) -> RawNode {
     let secure = node.has(bits::PASSWORD);
     let editable = node.has(bits::EDITABLE);
     let hint_showing = node.has(bits::HINT_SHOWING);
-    let label = node.text.clone().or_else(|| node.description.clone());
+    let (description, state) = spoken(node);
+    let label = node.text.clone().or_else(|| description.clone());
     let value = match () {
         () if secure => None,
         () if editable || node.class.as_deref().is_some_and(is_field) => node.text.clone().filter(|_| !hint_showing),
-        () => node.state.clone(),
+        () => state,
     };
     let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };
     RawNode {
         role_description: node.role_description.clone(),
-        content_description: node.description.clone().filter(|description| label.as_ref() != Some(description)),
+        content_description: description.filter(|description| label.as_ref() != Some(description)),
         label,
         value,
         identifier: node.resource_id.clone(),
@@ -245,6 +347,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         enabled: node.has(bits::ENABLED),
         selected: node.has(bits::SELECTED),
         checked: node.has(bits::CHECKABLE).then_some(checked),
+        expanded: node.has(bits::EXPANDED).then_some(true).or_else(|| node.has(bits::COLLAPSED).then_some(false)),
         focused: node.has(bits::FOCUSED),
         secure,
         editable: Some(editable),
