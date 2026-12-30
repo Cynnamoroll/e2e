@@ -54,6 +54,7 @@ type FillOutcome =
 
 type CheckState =
   | { readonly kind: 'none' }
+  | { readonly kind: 'unstated' }
   | { readonly kind: 'already' }
   | { readonly kind: 'radio' }
   | { readonly kind: 'toggle'; readonly native: boolean };
@@ -92,7 +93,7 @@ export interface NodeOps {
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
-  readChecked(): boolean | null;
+  readChecked(): boolean | 'unstated' | null;
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
   clearFiles(inDocument?: boolean): void;
@@ -1244,7 +1245,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const role = explicitRole(target) || (isHtmlEl(target) && tagOf(target).toLowerCase() === 'option' ? 'option' : '');
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
-      return aria === 'true';
+      if (aria === 'true') return true;
+      return aria === 'false' || aria === 'mixed' ? false : 'unstated';
     },
     checkSelect(wanted) {
       const matched = live();
@@ -1907,6 +1909,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     checkState(want) {
       const now = ops.readChecked();
       if (now === null) return { kind: 'none' };
+      if (now === 'unstated') return { kind: 'unstated' };
       if (now === want) return { kind: 'already' };
       if (!want && ops.isNativeRadio()) return { kind: 'radio' };
       return { kind: 'toggle', native: ops.readCheckedAsLeft() !== null };
@@ -2012,18 +2015,32 @@ export function reportChecked(input: Node, binding: string, id: string, ms: numb
   if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
   const root = input.getRootNode();
   const last = root instanceof ShadowRoot ? root : window;
+  let landedOpen = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = (): void => {
     clearTimeout(timer);
+    window.removeEventListener('click', clicked, true);
+    input.removeEventListener('click', clicked, true);
+    last.removeEventListener('change', arriving, true);
     last.removeEventListener('change', changed);
   };
+  const clicked = (event: Event): void => {
+    if (event.composedPath().includes(input)) landedOpen = event.isTrusted && !window.closed;
+  };
   const changed = (event: Event): void => {
-    if (!event.isTrusted || event.target !== input) return;
+    if (!landedOpen || !event.isTrusted || event.target !== input) return;
     Reflect.apply(report, undefined, [`${id}:${input.checked ? '1' : '0'}`]);
     cleanup();
   };
-  last.addEventListener('change', changed);
-  timer = setTimeout(cleanup, ms);
+  const arriving = (event: Event): void => {
+    if (!event.isTrusted || event.target !== input) return;
+    last.removeEventListener('change', changed);
+    last.addEventListener('change', changed);
+  };
+  window.addEventListener('click', clicked, true);
+  input.addEventListener('click', clicked, true);
+  last.addEventListener('change', arriving, true);
+  timer = setTimeout(cleanup, Math.min(Math.max(1, ms), 2 ** 31 - 1));
   return cleanup;
 }
 

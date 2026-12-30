@@ -119,12 +119,30 @@ describe('check and uncheck', () => {
     expect(await isChecked(page, '#digest')).toBe(true);
   });
 
-  test('checks an ARIA checkbox', async ({ page }) => {
+  test('checks an ARIA checkbox and switches whose state ElementInternals holds', async ({ page }) => {
     await page.setContent(`
       <div role="checkbox" id="box" aria-checked="false" tabindex="0"
-        onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">Notify</div>`);
+        onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true'))">Notify</div>
+      <x-switch id="internal" tabindex="0" style="display:block;width:40px;height:20px">Internal</x-switch>
+      <x-switch id="held" role="switch" data-on tabindex="0" style="display:block;width:40px;height:20px">Held</x-switch>
+      <script>
+        customElements.define('x-switch', class extends HTMLElement {
+          constructor() {
+            super();
+            const internals = this.attachInternals();
+            internals.role = 'switch';
+            internals.ariaChecked = String(this.hasAttribute('data-on'));
+            this.addEventListener('click', () => { internals.ariaChecked = String(internals.ariaChecked !== 'true'); this.dataset.state = internals.ariaChecked; });
+          }
+        });
+      </script>`);
     expect(await perform(page, '#box', { kind: 'check' })).toBeUndefined();
     expect(await ariaChecked(page, '#box')).toBe('true');
+    expect(await perform(page, '#internal', { kind: 'check' })).toBeUndefined();
+    expect(await perform(page, '#internal', { kind: 'check' })).toBeUndefined();
+    expect(await page.on('#internal', (element) => (element as HTMLElement).dataset['state'])).toBe('true');
+    expect(await perform(page, '#held', { kind: 'uncheck' })).toBeUndefined();
+    expect(await page.on('#held', (element) => (element as HTMLElement).dataset['state'])).toBe('false');
   });
 
   test('checks a native option by its aria-checked', async ({ page }) => {

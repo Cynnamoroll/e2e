@@ -62,11 +62,13 @@ describe('swipe()', () => {
 });
 
 describe('check()', () => {
-  it('checks a switch defined by ElementInternals, a role list, or an upper-case aria-checked, and leaves a checked one alone', async () => {
+  it('checks a switch defined by ElementInternals, a role list, or an upper-case aria-checked, unchecks one whose role attribute comes without aria-checked, checks an option with no aria-checked yet, and leaves a checked one alone', async () => {
     const page = `<body>
       <x-switch tabindex="0" style="display:block;width:40px;height:20px">Internal</x-switch>
       <div role="switch checkbox" aria-checked="false" tabindex="0" style="width:40px;height:20px" onclick="this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true')); log('Listed ' + this.getAttribute('aria-checked'))">Listed</div>
       <div role="checkbox" aria-checked="TRUE" tabindex="0" style="width:40px;height:20px" onclick="log('Upper clicked')">Upper</div>
+      <x-switch role="switch" data-on tabindex="0" style="display:block;width:40px;height:20px">Held</x-switch>
+      <div role="listbox" aria-label="Colors"><div role="option" tabindex="0" onclick="this.setAttribute('aria-checked', 'true')">Blue</div></div>
       <output></output>
       <script>
         const log = (line) => { document.querySelector('output').textContent += line + '; '; };
@@ -75,10 +77,10 @@ describe('check()', () => {
             super();
             const internals = this.attachInternals();
             internals.role = 'switch';
-            internals.ariaChecked = 'false';
+            internals.ariaChecked = String(this.hasAttribute('data-on'));
             this.addEventListener('click', () => {
               internals.ariaChecked = String(internals.ariaChecked !== 'true');
-              log('Internal ' + internals.ariaChecked);
+              log(this.textContent + ' ' + internals.ariaChecked);
             });
           }
         });
@@ -89,9 +91,12 @@ describe('check()', () => {
     await context.screen.getByText('Internal').check();
     await context.screen.getByRole('switch', 'Listed').check();
     await context.screen.getByRole('checkbox', 'Upper').check();
+    await context.screen.getByRole('switch', 'Held').uncheck();
+    await context.screen.getByRole('option', 'Blue').check();
 
     await expect(context.screen.getByRole('switch', 'Listed')).toBeChecked();
-    await expect(context.screen.getByRole('status')).toHaveText('Internal true; Listed true;');
+    await expect(context.screen.getByRole('option', 'Blue')).toBeChecked();
+    await expect(context.screen.getByRole('status')).toHaveText('Internal true; Listed true; Held false;');
   });
 
   it('checks the control that a label\'s text names, and reports why when the page undoes the click', async () => {

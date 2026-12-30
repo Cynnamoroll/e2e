@@ -12,6 +12,7 @@ import {
   READER_INIT_SCRIPTS,
   readSemanticsFunction,
   REGISTRY_KEY,
+  reportChecked,
   SECURE_FIELD_SELECTOR,
   type JsonTransfer,
   type RawObservedNode,
@@ -37,11 +38,8 @@ const OWN_OPS: Record<keyof OwnNodeOps, true> = {
   selectContents: true,
   followLabel: true,
   checkControlEnabled: true,
-  readChecked: true,
   readCheckedAsLeft: true,
-  watchChecked: true,
   checkFileInput: true,
-  isNativeRadio: true,
 };
 const NODE_OP = `(() => {
   const readSemanticsFunction = ${readSemanticsFunction.toString()};
@@ -52,6 +50,21 @@ const NODE_OP = `(() => {
   const own = ${ownNodeOp.toString()};
   const ownOps = new Set(${JSON.stringify(Object.keys(OWN_OPS))});
   return (node, name, args) => (ownOps.has(name) ? own : shared)(node, name, args);
+})()`;
+const WATCH_CHECKED = `(() => {
+  const reportChecked = ${reportChecked.toString()};
+  return (node, binding, watches, id, ms) => {
+    const stop = reportChecked(node, binding, id, ms);
+    if (stop === null) return false;
+    const registry = Symbol.for(watches);
+    const stops = globalThis[registry] ?? new Map();
+    globalThis[registry] = stops;
+    stops.set(id, () => {
+      stops.delete(id);
+      stop();
+    });
+    return true;
+  };
 })()`;
 const FRAME_OWNERS: ReadonlySet<string> = new Set(['IFRAME', 'FRAME', 'WEBVIEW']);
 const IN_VIEW = inView.toString();
@@ -271,6 +284,10 @@ export class DevTools {
       if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
       return result.value as T;
     });
+  }
+
+  watchChecked(page: PageTarget, backendNodeId: number, binding: string, watches: string, id: string, ms: number): Promise<boolean> {
+    return this.callScript(page, backendNodeId, WATCH_CHECKED, [binding, watches, id, ms]);
   }
 
   unwatchChecked(page: PageTarget, watches: string, id: string, generation: number): void {

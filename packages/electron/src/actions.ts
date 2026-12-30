@@ -1,6 +1,7 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
+import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
   parseKey,
@@ -63,7 +64,7 @@ interface Step extends WaitTarget {
   readonly budget: Budget;
 }
 
-type CheckedWatch = { readonly reported: () => boolean; readonly stop: () => void };
+type CheckedWatch = { readonly reported: () => boolean | undefined; readonly stop: () => void };
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
@@ -234,10 +235,17 @@ async function fill(step: Step, value: string): Promise<void> {
 async function readChecked(step: Step): Promise<boolean | null> {
   const { devtools, window, backendNodeId } = step;
   const own = await devtools.callOn(window.page, backendNodeId, 'readChecked');
-  if (own !== null) return own;
-  const { nodes } = await window.page.session.send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false });
-  const checked: unknown = nodes[0]?.properties?.find((property) => property.name === 'checked')?.value.value;
-  return checked === undefined ? null : checked === true || checked === 'true';
+  if (typeof own === 'boolean') return own;
+  return (await checkedInAxTree(window.page.session, { backendNodeId })) ?? (own === 'unstated' ? false : null);
+}
+
+async function toggleOf(control: Step, want: boolean, kind: string): Promise<{ readonly native: boolean } | undefined> {
+  const state = await control.devtools.callOn(control.window.page, control.backendNodeId, 'checkState', want);
+  if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  if (state.kind === 'already' || state.kind === 'toggle') return state.kind === 'already' ? undefined : state;
+  const checked = (await checkedInAxTree(control.window.page.session, { backendNodeId: control.backendNodeId })) ?? (state.kind === 'unstated' ? false : null);
+  if (checked === null) throw notActionable(`the element has no checked state to ${kind}: it is no checkbox, radio, or switch`);
+  return checked === want ? undefined : { native: false };
 }
 
 async function leftChecked(control: Step): Promise<boolean | null> {
@@ -267,22 +275,24 @@ const CHECKED_WATCHES = 'e2e.checkedWatches';
 
 let watches = 0;
 
-async function watchChecked(control: Step, want: boolean): Promise<CheckedWatch> {
+async function watchChecked(control: Step): Promise<CheckedWatch> {
   const { page } = control.window;
   const generation = page.generation;
   const id = String(++watches);
-  let reported = false;
+  let reported: boolean | undefined;
   let installed = false;
   const off = page.session.on('Runtime.bindingCalled', (event) => {
-    if (event.name === CHECKED_BINDING && event.payload === id) reported = true;
+    if (event.name !== CHECKED_BINDING) return;
+    if (event.payload === `${id}:1`) reported = true;
+    else if (event.payload === `${id}:0`) reported = false;
   });
   const stop = (): void => {
     off();
-    if (installed && !reported) control.devtools.unwatchChecked(page, CHECKED_WATCHES, id, generation);
+    if (installed) control.devtools.unwatchChecked(page, CHECKED_WATCHES, id, generation);
   };
   try {
     await page.ensureBinding(CHECKED_BINDING);
-    installed = await control.devtools.callOn(page, control.backendNodeId, 'watchChecked', CHECKED_BINDING, CHECKED_WATCHES, id, want, control.deadline.remaining());
+    installed = await control.devtools.watchChecked(page, control.backendNodeId, CHECKED_BINDING, CHECKED_WATCHES, id, control.deadline.remaining());
   } catch (cause) {
     stop();
     throw cause;
@@ -294,12 +304,10 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   const { devtools, window } = step;
   const kind = want ? 'check' : 'uncheck';
   const control: Step = { ...step, backendNodeId: await devtools.followLabel(window.page, step.backendNodeId) };
-  const now = await readChecked(control);
-  if (now === null) throw notActionable(`the element has no checked state to ${kind}: it is no checkbox, radio, or switch`);
-  if (now === want) return;
-  if (!want && (await devtools.callOn(window.page, control.backendNodeId, 'isNativeRadio'))) throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  const toggle = await toggleOf(control, want, kind);
+  if (toggle === undefined) return;
   if (control.backendNodeId !== step.backendNodeId) await waitReady(control, 'checkControlEnabled');
-  const watch = await watchChecked(control, want);
+  const watch = toggle.native ? await watchChecked(control) : undefined;
   const navigations = window.page.documentNavigations;
   let read = false;
   const closedAfter = async (cause: unknown): Promise<boolean | undefined> => {
@@ -307,7 +315,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     const mayHaveClosed = window.page.isClosed() || closedWindow(cause) || tornDown(cause);
     if (!mayHaveClosed) return undefined;
     if (await closedAlone(window.page, step.budget, navigations)) {
-      if (watch.reported() && !read) return true;
+      if (watch?.reported() === want && !read) return true;
       throw notActionable(`clicking the element did not ${kind} it before its window closed`);
     }
     if (window.page.isClosed() || closedWindow(cause)) throw cause;
@@ -363,7 +371,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
     });
   } finally {
-    watch.stop();
+    watch?.stop();
   }
 }
 

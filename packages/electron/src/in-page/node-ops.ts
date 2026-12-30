@@ -13,11 +13,8 @@ export interface OwnNodeOps {
   selectContents(): 'selected' | 'empty' | 'moved';
   followLabel(): Element | null;
   checkControlEnabled(): Readiness;
-  readChecked(): boolean | null;
   readCheckedAsLeft(): boolean | null;
-  watchChecked(binding: string, watches: string, id: string, want: boolean, ms: number): boolean;
   checkFileInput(): Readiness;
-  isNativeRadio(): boolean;
 }
 
 export type NodeOps = Omit<SharedNodeOps, keyof OwnNodeOps> & OwnNodeOps;
@@ -26,7 +23,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
   const owner = node instanceof Element ? node : node.parentElement;
   const TEXT_INPUT_TYPES = new Set(['', 'text', 'password', 'email', 'search', 'tel', 'url', 'number']);
   const SET_VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
-  const CHECKED_ROLES = new Set(['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem']);
   const INTERACTIVE = 'a,button,input,select,textarea,summary,[contenteditable],[role="button"],[role="link"]';
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]';
   const live = (): Element => {
@@ -238,54 +234,8 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     checkControlEnabled() {
       return isDisabled(live()) ? { ok: false, reason: 'the control its label names is disabled' } : { ok: true };
     },
-    readChecked() {
-      const target = live();
-      if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) return target.checked;
-      if (!CHECKED_ROLES.has(Element.prototype.getAttribute.call(target, 'role')?.trim().split(/\s+/)[0]?.toLowerCase() ?? '')) return null;
-      const aria = Element.prototype.getAttribute.call(target, 'aria-checked')?.toLowerCase();
-      if (aria === 'true') return true;
-      return aria === 'false' || aria === 'mixed' ? false : null;
-    },
     readCheckedAsLeft() {
       return owner instanceof HTMLInputElement && (owner.type === 'checkbox' || owner.type === 'radio') ? owner.checked : null;
-    },
-    watchChecked(binding, watches, id, want, ms) {
-      const target = live();
-      if (!(target instanceof HTMLInputElement) || (target.type !== 'checkbox' && target.type !== 'radio')) return false;
-      const report: unknown = Reflect.get(globalThis, binding);
-      if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
-      const registry = Symbol.for(watches);
-      const stops = (globalThis as Record<symbol, Map<string, () => void> | undefined>)[registry] ?? new Map<string, () => void>();
-      Reflect.set(globalThis, registry, stops);
-      const root = target.getRootNode();
-      const last = root instanceof Document ? (root.defaultView ?? root) : root;
-      let landedOpen = false;
-      const clicked = (event: Event): void => {
-        landedOpen = event.isTrusted && !window.closed;
-      };
-      const changed = (event: Event): void => {
-        if (!landedOpen || !event.isTrusted || event.target !== target || target.checked !== want) return;
-        Reflect.apply(report, undefined, [id]);
-        stop();
-      };
-      const arriving = (event: Event): void => {
-        if (!event.isTrusted || event.target !== target) return;
-        last.removeEventListener('change', changed);
-        last.addEventListener('change', changed);
-      };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stop = (): void => {
-        clearTimeout(timer);
-        stops.delete(id);
-        target.removeEventListener('click', clicked, true);
-        last.removeEventListener('change', arriving, true);
-        last.removeEventListener('change', changed);
-      };
-      target.addEventListener('click', clicked, true);
-      last.addEventListener('change', arriving, true);
-      stops.set(id, stop);
-      timer = setTimeout(stop, Math.min(Math.max(1, ms), 2 ** 31 - 1));
-      return true;
     },
     checkFileInput() {
       const element = live();
@@ -293,10 +243,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
       if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
       if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
       return { ok: true };
-    },
-    isNativeRadio() {
-      const target = live();
-      return target instanceof HTMLInputElement && target.type === 'radio';
     },
   };
   const run = ops[name] as (...values: Parameters<OwnNodeOps[K]>) => ReturnType<OwnNodeOps[K]>;

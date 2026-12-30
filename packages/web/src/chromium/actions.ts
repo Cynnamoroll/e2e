@@ -31,7 +31,7 @@ import {
   type ViewportPoint,
   withTimeout,
 } from '@e2e-dev/core/engine';
-import type { Session } from '@e2e-dev/dom/cdp';
+import { checkedInAxTree, type Session } from '@e2e-dev/dom/cdp';
 import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
@@ -482,8 +482,34 @@ async function watchChecked(control: Step): Promise<{ readonly reported: () => b
   return { reported: () => reported, stop };
 }
 
-async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ readonly native: boolean } | undefined> {
+async function checkedInTree(control: Step): Promise<boolean | null> {
+  const frame = control.page.frame(control.frameId);
+  if (frame === undefined) throw stale('the frame the element is in went away');
+  const objectGroup = newObjectGroup();
+  try {
+    const objectId = await control.page.resolveRegistryId(control.frameId, control.registryId, objectGroup);
+    return await checkedInAxTree(frame.session, { objectId });
+  } finally {
+    control.page.releaseGroup(control.frameId, objectGroup);
+  }
+}
+
+async function readChecked(control: Step): Promise<boolean | null> {
+  const own = await op(control, 'readChecked');
+  if (typeof own === 'boolean') return own;
+  return (await checkedInTree(control)) ?? (own === 'unstated' ? false : null);
+}
+
+async function checkState(control: Step, want: boolean): Promise<Exclude<ReturnType<NodeOps['checkState']>, { readonly kind: 'unstated' }>> {
   const state = await op(control, 'checkState', want);
+  if (state.kind !== 'none' && state.kind !== 'unstated') return state;
+  const checked = (await checkedInTree(control)) ?? (state.kind === 'unstated' ? false : null);
+  if (checked === null) return { kind: 'none' };
+  return checked === want ? { kind: 'already' } : { kind: 'toggle', native: false };
+}
+
+async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ readonly native: boolean } | undefined> {
+  const state = await checkState(control, want);
   if (state.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
   if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
   return state.kind === 'already' ? undefined : state;
@@ -513,7 +539,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     : unchanged(' before its tab closed');
   try {
     try {
-      await primaryTap(step, async () => (await op(control, 'checkState', want)).kind === 'already');
+      await primaryTap(step, async () => (await checkState(control, want)).kind === 'already');
     } catch (cause) {
       if (!tabClosed() || !budget.sent) throw cause;
       if (watch?.reported() === want) return;
@@ -529,7 +555,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
         const firstRead = first;
         first = false;
         try {
-          return (await op(current, 'readChecked')) === want;
+          return (await readChecked(current)) === want;
         } catch (cause) {
           await noticeTabClosed(current, cause);
           if (tabClosed()) {
