@@ -148,7 +148,7 @@ const PAGES: Readonly<Record<string, string>> = {
   </script></body>`,
   '/check-watch': `<!doctype html><body><label><input id="ok" type="checkbox">OK</label><label><input id="refuse" type="checkbox" onclick="event.preventDefault()">Refuse</label></body>`,
   '/typing': '<!doctype html><body><input id="t" autofocus></body>',
-  '/rtl-overflow': '<!doctype html><html dir="rtl"><body style="margin:0;width:1200px;height:1200px;position:relative"><div id="left" style="position:absolute;left:-380px;top:20px;width:150px;height:60px;background:rgb(0,255,0)"></div></body></html>',
+  '/rtl-overflow': '<!doctype html><html dir="rtl"><body style="margin:0;width:1200px;height:1200px;position:relative"><div id="left" style="position:absolute;left:-380px;top:20px;width:150px;height:60px;background:rgb(0,255,0)"></div><div id="right" style="position:absolute;right:0;top:200px;width:150px;height:60px;background:rgb(0,0,255)"></div></body></html>',
   '/activation': `<!doctype html><body><select id="mode"><option>Inline</option><option>Fullscreen</option></select><input id="file" type="file"><div id="draft" contenteditable>Draft</div><script>
     globalThis.active = null;
     for (const control of document.querySelectorAll('select, input')) control.addEventListener('change', () => { globalThis.active = navigator.userActivation.isActive; });
@@ -3063,7 +3063,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('places node rects where they are in a whole-page capture of a right-to-left page that overflows to the left, scrolled by a fraction of a CSS pixel on a 150% display with an odd viewport width, and leaves a page that does not overflow where it is', async () => {
+  it('places node rects where they are in a whole-page capture of a right-to-left page that overflows to the left, scrolled by a fraction of a CSS pixel on a 150% display with an odd viewport width, captures the part of that page the viewport shows, and leaves a page that does not overflow where it is', async () => {
     const scaled = await launchChromium({ headed: false, chromiumSandbox: false, timeoutMs: 20_000, launch: { args: ['--force-device-scale-factor=1.5'] } });
     try {
       const { targetId } = await scaled.connection.root.send('Target.createTarget', { url: 'about:blank' });
@@ -3076,6 +3076,9 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(rect.x + pixels!.scroll!.x).toBeCloseTo(0, 3);
       expect(rect.y + pixels!.scroll!.y).toBeCloseTo(20, 3);
       expect(decodePng(pixels!.data).pixelAt(75, 50)).toEqual([0, 255, 0, 255]);
+      const shown = (await onlyNode(own, '#right')).rect!;
+      const viewport = (await observePage(own, registry, settings, { pixels: true }, call())).pixels!;
+      expect(decodePng(viewport.data).pixelAt(Math.floor(shown.x + shown.width / 2), Math.floor(shown.y + shown.height / 2))).toEqual([0, 0, 255, 255]);
       await own.navigate(`${origin}/typing`, { timeoutMs: 10_000, waitUntil: 'load' });
       expect((await observePage(own, registry, settings, { pixels: true, fullPage: true }, call())).pixels?.scroll).toEqual({ x: 0, y: 0 });
     } finally {

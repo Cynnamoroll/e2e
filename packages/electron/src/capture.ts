@@ -38,10 +38,11 @@ async function captureViewport(window: AppWindow, scale: 'css' | 'device'): Prom
   let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
   let logicalWidth: number | undefined;
   if (scale === 'css') {
-    const [{ cssVisualViewport: scrolled }, { width, height }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(viewportSize), page.evaluate(pixelRatio)]);
+    const [{ cssVisualViewport: scrolled, cssLayoutViewport: layout, cssContentSize: content }, { width, height }, ratio] = await Promise.all([page.session.send('Page.getLayoutMetrics'), page.evaluate(viewportSize), page.evaluate(pixelRatio)]);
     logicalWidth = width;
     const zoom = scrolled.zoom ?? 1;
-    if (ratio !== 1) clip = { x: scrolled.pageX * zoom, y: scrolled.pageY * zoom, width: width * zoom, height: height * zoom, scale: 1 / ratio };
+    const x = layout.pageX - scrolled.pageX >= 1 ? scrolled.pageX + content.width - scrolled.clientWidth : scrolled.pageX;
+    if (ratio !== 1) clip = { x: x * zoom, y: scrolled.pageY * zoom, width: width * zoom, height: height * zoom, scale: 1 / ratio };
   }
   const { data } = await page.captured(() => page.session.send('Page.captureScreenshot', { format: 'png', ...(clip === undefined ? {} : { clip }) }));
   return { image: Buffer.from(data, 'base64'), ...(logicalWidth === undefined ? {} : { logicalWidth }) };

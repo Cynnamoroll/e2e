@@ -10,6 +10,8 @@ const PASSWORD = '<input type="password" value="hunter2" style="display:block;bo
 
 const RED_THEN_GREEN = '<body style="margin:0;overflow-x:hidden"><div style="height:2000px;background:rgb(255,0,0)"></div><div style="height:2000px;background:rgb(0,128,0)"></div></body>';
 
+const LEFT_OVERFLOW = '<html dir="rtl"><body style="margin:0;width:3000px"><div style="height:2000px;background:rgb(255,0,0)"></div><div style="height:2000px;background:linear-gradient(to left, rgb(0,128,0) 400px, rgb(0,0,255) 400px)"></div></body></html>';
+
 type Inspected = {
   readonly width: number;
   readonly height: number;
@@ -83,7 +85,7 @@ describe('the part of the page captured', () => {
     expect(await screen.evaluate(() => scrollY)).toBe(2500);
   });
 
-  it('shows the agent the part of the page a scrolled, zoomed window shows, one image pixel per CSS pixel, on a dense display', async () => {
+  it('shows the agent the part of a right-to-left page that overflows to the left that a scrolled, zoomed window shows, one image pixel per CSS pixel, on a dense display', async () => {
     const images: Uint8Array[] = [];
     const model = scriptedModel<ToolResultPart>(({ prompt }) => {
       const results = prompt.filter((message) => message.role === 'tool').flatMap((message) => (typeof message.content === 'string' ? [] : message.content));
@@ -111,7 +113,7 @@ describe('the part of the page captured', () => {
       return toolCall('2', 'complete_step', { status: 'passed', summary: 'Looked at the window.' });
     });
 
-    await using context = await pageApp(RED_THEN_GREEN, { width: 400, height: 300, scale: 2 }, { agents: { default: { model } } });
+    await using context = await pageApp(LEFT_OVERFLOW, { width: 400, height: 300, scale: 2 }, { agents: { default: { model } } });
     await context.app.open();
 
     await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(2));

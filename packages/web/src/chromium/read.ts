@@ -585,9 +585,14 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     ...(options?.scale === undefined ? {} : { scale: options.scale }),
     ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
   };
+  const withoutPixels = (cause: unknown): undefined => {
+    if (pixelOptions.fullPage && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') throw cause;
+    return undefined;
+  };
   const pixels = options?.pixels === true
-    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(() => undefined)
+    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(withoutPixels)
     : Promise.resolve(undefined);
+  pixels.catch(() => undefined);
   let snapshot: EngineSnapshot;
   try {
     let firstAttempt = true;
@@ -602,7 +607,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
         const left = deadline - Date.now();
         captured = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
           ? undefined
-          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(() => undefined);
+          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(withoutPixels);
         if (captured?.generation !== generation) captured = undefined;
       }
       return { walked: read, shot: captured };
