@@ -1552,6 +1552,35 @@ export class CdpPage {
     return { ok: true };
   }
 
+  async frameViewShare(frameId: string): Promise<Parameters<NodeOps['frameViewShare']>[0] | null> {
+    const chain: FrameState[] = [];
+    let frame = this.frameStates.get(frameId);
+    while (frame?.parentId !== undefined) {
+      chain.unshift(frame);
+      frame = this.frameStates.get(frame.parentId);
+    }
+    if (frame === undefined || frame.frameId !== this.mainFrameId) throw stale('the frame the element is in went away');
+    let shown: Parameters<NodeOps['frameViewShare']>[0] = { left: 0, top: 0, right: 1, bottom: 1 };
+    for (const child of chain) {
+      const parent = this.live(frame.frameId);
+      const objectGroup = newObjectGroup();
+      try {
+        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: child.frameId });
+        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+        const next = await this.callNodeOp(parent.frameId, owner, 'frameViewShare', [shown]);
+        if (next === null) return null;
+        shown = next;
+      } catch (cause) {
+        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+        throw cause;
+      } finally {
+        this.releaseGroup(parent.frameId, objectGroup);
+      }
+      frame = child;
+    }
+    return shown;
+  }
+
   private async settle(
     before: string | undefined,
     waitUntil: WaitUntil,

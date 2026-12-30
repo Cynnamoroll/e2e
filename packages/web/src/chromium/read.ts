@@ -652,18 +652,27 @@ export async function measureCdpViewportIntersection(page: CdpPage, ref: NodeRef
   const objectGroup = newObjectGroup();
   const { home, objectId } = await resolveRef(page, registry, ref, objectGroup);
   try {
+    const shown = await page.frameViewShare(home.frameId);
+    if (shown === null) {
+      await page.resolveRegistryId(home.frameId, home.registryId, objectGroup);
+      return { intersects: false, ratio: 0 };
+    }
     const isolated = page.isolatedEngine
       ? objectId
       : await page.resolveBackendNode(home.frameId, await page.backendNodeOf(home.frameId, objectId), objectGroup, 'isolated');
     const observed = page.callOn<ViewportIntersection | 'detached' | 'unsupported'>(home.frameId, isolated, `function () { return (${measureInPage.toString()})(this); }`);
     const budget = Math.max(1, Math.min(2_000, call.timeoutMs / 2));
-    const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch(async (cause: unknown) => {
+    const geometric = () => page.callNodeOp(home.frameId, objectId, 'viewportIntersection', [shown]);
+    const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch((cause: unknown) => {
       if (!(cause instanceof FrameTimeout)) throw cause;
-      return page.callNodeOp(home.frameId, objectId, 'viewportIntersection', []);
+      return 'unanswered' as const;
     });
+    if (measured === 'unanswered') return await geometric();
     if (measured === 'detached') throw stale('node is detached; locate it again');
     if (measured === 'unsupported') throw new EngineError('UNSUPPORTED_CAPABILITY', 'the browser has no IntersectionObserver to measure the viewport with', { retryable: false });
-    return measured;
+    if (home.frameId === page.mainFrame || !measured.intersects) return measured;
+    const capped = await geometric();
+    return measured.ratio !== undefined && measured.ratio <= capped.ratio ? measured : capped;
   } catch (cause) {
     if (isNavigationRaceError(cause)) throw stale('the page loaded another document while the node was measured', cause);
     throw cause;
