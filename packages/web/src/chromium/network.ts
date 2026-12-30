@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -190,6 +191,15 @@ function decodeBody(raw: Buffer, encodings: readonly string[]): Buffer | undefin
   return current;
 }
 
+function toWireHeaders(headers: HeadersMap): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, Buffer.from(value).toString('latin1')]));
+}
+
+function fromWireHeader(value: string): string {
+  const bytes = Buffer.from(value, 'latin1');
+  return isUtf8(bytes) ? bytes.toString() : value;
+}
+
 function rawHttpRequest(
   url: string,
   method: string,
@@ -201,10 +211,9 @@ function rawHttpRequest(
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
     const bodyBuf = typeof payload === 'string' ? Buffer.from(payload) : payload;
-    const outHeaders: Record<string, string> = { ...headers };
-    if (bodyBuf !== undefined && outHeaders['content-length'] === undefined && outHeaders['transfer-encoding'] === undefined) {
-      outHeaders['content-length'] = String(bodyBuf.byteLength);
-    }
+    const { 'content-length': givenLength, ...outHeaders } = toWireHeaders(headers);
+    if (givenLength !== undefined) outHeaders['content-length'] = givenLength;
+    else if (bodyBuf !== undefined && outHeaders['transfer-encoding'] === undefined) outHeaders['content-length'] = String(bodyBuf.byteLength);
     const req = transport.request(parsed, { method, headers: outHeaders, signal }, (res) => {
       const chunks: Buffer[] = [];
       let completed = false;
@@ -227,10 +236,10 @@ function rawHttpRequest(
           if (value === undefined) continue;
           const lower = key.toLowerCase();
           if (lower === 'set-cookie') {
-            for (const entry of Array.isArray(value) ? value : [value]) setCookies.push(entry);
+            for (const entry of Array.isArray(value) ? value : [value]) setCookies.push(fromWireHeader(entry));
             responseHeaders['set-cookie'] = setCookies.join('\n');
           } else {
-            responseHeaders[lower] = Array.isArray(value) ? value.join(', ') : value;
+            responseHeaders[lower] = fromWireHeader(Array.isArray(value) ? value.join(', ') : value);
           }
         }
         let body: Buffer = rawBytes;
@@ -250,8 +259,8 @@ function rawHttpRequest(
       });
     });
     req.on('error', (err) => reject(err));
-    if (bodyBuf !== undefined) req.end(bodyBuf);
-    else req.end();
+    if (bodyBuf !== undefined) req.write(bodyBuf);
+    req.end();
   });
 }
 
@@ -994,19 +1003,19 @@ export class CdpNetworkManager {
       }
     }
     const send = () => raceAbort(() => fetch(request.url, {
-      signal, method: request.method, headers, redirect: 'manual',
+      signal, method: request.method, headers: toWireHeaders(headers), redirect: 'manual',
       ...(payload === undefined ? {} : { body: payload }),
     }), signal, 'route.fetch');
     try {
       let result = await send();
       if (basicAuth && acceptsCredentials(result.status, result.headers.get('www-authenticate'))) {
         await result.body?.cancel();
-        await storeCookies(result.headers.getSetCookie(), result.url || request.url);
+        await storeCookies(result.headers.getSetCookie().map(fromWireHeader), result.url || request.url);
         await authorize(basicAuth);
         result = await send();
       }
-      const responseHeaders = Object.fromEntries(result.headers);
-      const setCookies = result.headers.getSetCookie();
+      const responseHeaders = Object.fromEntries([...result.headers].map(([name, value]) => [name, fromWireHeader(value)]));
+      const setCookies = result.headers.getSetCookie().map(fromWireHeader);
       if (setCookies.length) responseHeaders['set-cookie'] = setCookies.join('\n');
       await storeCookies(setCookies, result.url || request.url);
       if (result.bodyUsed) {

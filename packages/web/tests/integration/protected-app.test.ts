@@ -196,8 +196,8 @@ describe('app.headers and app.basicAuth', () => {
         await route.fulfill({ status: upstream.status, headers: { 'content-type': 'text/html' }, body: await upstream.body() });
       });
       expect(await headingAt(context, `${app.url}/protected`)).toBe('Protected');
-      expect(retried).toBe('affinity=blue');
-      expect((await driver.cookies()).map(({ name, value }) => `${name}=${value}`)).toEqual(['affinity=blue']);
+      expect(retried).toBe('affinity=niebieską');
+      expect((await driver.cookies()).map(({ name, value }) => `${name}=${value}`)).toEqual(['affinity=niebieską']);
     }, PROTECTED_CREDENTIAL);
   });
 

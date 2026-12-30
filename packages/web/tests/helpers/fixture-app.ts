@@ -532,7 +532,7 @@ export function startFixtureApp(): Promise<FixtureApp> {
       response.writeHead(401, {
         'content-type': 'text/html; charset=utf-8',
         'www-authenticate': 'Basic realm="fixture"',
-        'set-cookie': 'affinity=blue; Path=/; HttpOnly',
+        'set-cookie': `affinity=${Buffer.from('niebieską').toString('latin1')}; Path=/; HttpOnly`,
       });
       response.end(UNAUTHORIZED);
       return;
