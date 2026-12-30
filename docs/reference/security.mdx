@@ -263,7 +263,7 @@ agent's `system`, and an `e2e explore` goal.
 
 | Rule | Detail |
 | --- | --- |
-| Forms matched | The whole value: as written, JSON-escaped, or URL-encoded. The match is case-sensitive. |
+| Forms matched | The whole value: as written, JSON-escaped, or URL-encoded. A value with leading or trailing whitespace, such as a file's final newline, also matches without it if at least 6 characters remain. The match is case-sensitive. |
 | When | Text is redacted once, as it's captured, with the values known by then. A value a secret provider returns later isn't masked in text already recorded. |
 | Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, a replay cache descriptor, or a replay check reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |

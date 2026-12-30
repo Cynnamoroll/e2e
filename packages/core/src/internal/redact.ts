@@ -1,4 +1,5 @@
 import { StringDecoder } from 'node:string_decoder';
+import { MIN_SECRET_LENGTH, secretLength } from '../config/secrets.ts';
 
 export function createRedactor(secrets: Iterable<readonly [string, string]>): (text: string) => string {
   const markers = new Map<string, string>();
@@ -25,14 +26,20 @@ export function createRedactor(secrets: Iterable<readonly [string, string]>): (t
 }
 
 function writtenForms(value: string): ReadonlySet<string> {
+  const trimmed = value.trim();
+  const values = trimmed !== value && secretLength(trimmed) >= MIN_SECRET_LENGTH ? [value, trimmed] : [value];
+  return new Set(values.flatMap(encodedForms));
+}
+
+function encodedForms(value: string): string[] {
   const wellFormed = Buffer.from(value).toString();
-  return new Set([
+  return [
     value,
     JSON.stringify(value).slice(1, -1),
     encodeURIComponent(wellFormed),
     encodeURI(wellFormed),
     new URLSearchParams([['', value]]).toString().slice(1),
-  ]);
+  ];
 }
 
 /** An append-only list of secret names and values. */
@@ -56,7 +63,7 @@ const NOTHING_BESIDE: SecretsBeside = { revision: 0, values: () => [], providerK
  * exists only once the resolver produces it at fill time. Registration
  * invalidates the memoized redactor, so every consumer holding `redact`
  * replaces a value from the moment it exists. Matching is exact: the value as
- * written, JSON-escaped, or URL-encoded.
+ * written or without surrounding whitespace, JSON-escaped, or URL-encoded.
  */
 export class SecretLedger {
   private readonly values: [string, string][] = [];
