@@ -41,6 +41,21 @@ function startCountingServer(hits: Map<string, number>): Promise<{ server: Serve
       response.write(Buffer.alloc(1024, 'x'));
       return;
     }
+    if (pathname === '/loading-links') {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<!doctype html><title>Reports</title><a href="/report.csv">Download report</a><a href="/no-content">Ping</a><a href="e2e-test:compose">Compose</a><img src="/stalled-nav" alt="">');
+      return;
+    }
+    if (pathname === '/report.csv') {
+      response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' });
+      response.end('a,b\n');
+      return;
+    }
+    if (pathname === '/no-content') {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
     if (pathname === '/stalled-nav') {
       response.writeHead(200, { 'content-type': 'text/html' });
       return;
@@ -473,6 +488,49 @@ describe('browser route and waitForResponse decisions', () => {
       expect(await browser.shown.title()).toBe('Draft');
     } finally {
       await off();
+    }
+  });
+
+  it('completes a tap on a download, 204, or external-scheme link while the page is still loading', async () => {
+    try {
+      await surface.navigate({ url: '/loading-links', options: { waitUntil: 'domcontentloaded' } }, call({ timeoutMs: 5_000 }));
+      for (const name of ['Download report', 'Ping', 'Compose']) {
+        const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true }, name: { kind: 'string', value: name, exact: true } } }, call({ timeoutMs: 5_000 }));
+        await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+        expect(await browser.shown.url(), name).toBe(`${origin}/loading-links`);
+      }
+    } finally {
+      server.closeAllConnections();
+    }
+  });
+
+  it('keeps waiting after a tap on a still-loading page when the link navigation replaces the one its click handler started', async () => {
+    const tab = chromiumOf(surface).target(undefined).page;
+    let aborted = (): void => undefined;
+    const linkAborted = new Promise<void>((resolve) => {
+      aborted = resolve;
+    });
+    const offFailed = tab.session.on('Network.loadingFailed', ({ errorText }) => {
+      if (errorText === 'net::ERR_ABORTED') aborted();
+    });
+    await browser.route('**/next', async (route) => {
+      await linkAborted;
+      await route.fulfill({ contentType: 'text/html', body: '<title>Next</title>' });
+    });
+    try {
+      await surface.navigate({ url: '/loading-links', options: { waitUntil: 'domcontentloaded' } }, call({ timeoutMs: 5_000 }));
+      await tab.afterAction(() => page.evaluate(() => {
+        const link = document.createElement('a');
+        link.href = '/next';
+        link.addEventListener('click', () => location.assign('/stalled-nav'));
+        document.body.append(link);
+        link.click();
+      }), 5_000, new AbortController().signal);
+      expect(tab.url()).toBe(`${origin}/next`);
+    } finally {
+      offFailed();
+      aborted();
+      server.closeAllConnections();
     }
   });
 

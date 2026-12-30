@@ -1549,6 +1549,8 @@ export class CdpPage {
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
+    let documentRequest: string | undefined;
+    let done = false;
     const offRequested = this.session.on('Page.frameRequestedNavigation', ({ frameId, disposition }) => {
       if (frameId === this.mainFrameId && disposition === 'currentTab') started = true;
     });
@@ -1560,6 +1562,19 @@ export class CdpPage {
     };
     const offStopped = this.session.on('Page.frameStoppedLoading', landed);
     const offWithin = this.session.on('Page.navigatedWithinDocument', landed);
+    const offDocument = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId }) => {
+      if (type === 'Document' && frameId === this.mainFrameId) documentRequest = requestId;
+    });
+    const offAborted = this.session.on('Network.loadingFailed', ({ requestId, errorText }) => {
+      if (errorText !== 'net::ERR_ABORTED' || documentRequest !== requestId) return;
+      void this.session.send('Runtime.evaluate', { expression: '0' })
+        .catch(() => undefined)
+        .then(() => this.session.send('Page.getNavigationHistory'))
+        .catch(() => undefined)
+        .then(() => {
+          if (!done && documentRequest === requestId) landed({ frameId: this.mainFrameId });
+        });
+    });
     const offDialogOpened = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
       beforeUnload = type === 'beforeunload';
       if (this.openDialogs.at(-1)?.decided === false) endFlush();
@@ -1602,10 +1617,13 @@ export class CdpPage {
       }, left, 'navigation after action', waitSignal);
       return result;
     } finally {
+      done = true;
       offStarted();
       offRequested();
       offStopped();
       offWithin();
+      offDocument();
+      offAborted();
       offDialogOpened();
       offDialogClosed();
     }
