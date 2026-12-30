@@ -186,7 +186,10 @@ describe('screens', () => {
       const box = document.querySelector('webview')!.getBoundingClientRect();
       return { x: Math.round(box.x + 20), y: Math.round(box.y + 15) };
     });
-    await context.screen.tapAt(field);
+    await expect.poll(async () => {
+      await context.screen.tapAt(field);
+      return await left.evaluate(() => document.activeElement === document.querySelector('input'));
+    }).toBe(true);
     await context.screen.keyboard.type('host keys');
     await expect(left.getByRole('textbox')).toHaveValue('host keys');
     await expect(hostField).toHaveValue('');
