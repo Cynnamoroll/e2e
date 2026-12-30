@@ -89,7 +89,7 @@ export interface NodeOps {
   checkEnabled(enabled: boolean): Readiness;
   hitTest(x: number, y: number): Readiness;
   scrollIntoView(block?: ScrollAlign): void;
-  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'custom' | 'customReset';
+  focus(resetSelection?: boolean): 'held' | 'moved' | 'none' | 'closed' | 'custom' | 'customReset';
   blur(): void;
   checkEditable(): Readiness;
   selectContents(allowUnfocusable: boolean): 'held' | 'lostFocus' | 'replaced';
@@ -255,6 +255,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isSvgEl = (el: Element): el is SVGElement => namespaceOf(el) === 'http://www.w3.org/2000/svg';
   const isMathEl = (el: Element): el is MathMLElement => typeof MathMLElement === 'function' && namespaceOf(el) === 'http://www.w3.org/1998/Math/MathML';
   const isHtmlSvgOrMathEl = (el: Element): el is HTMLElement | SVGElement | MathMLElement => isHtmlEl(el) || isSvgEl(el) || isMathEl(el);
+  const callFocusMethod = (el: HTMLElement | SVGElement | MathMLElement, method: 'focus' | 'blur'): void => {
+    if (typeof el[method] === 'function') {
+      el[method]();
+      return;
+    }
+    if (isHtmlEl(el)) HTMLElement.prototype[method].call(el);
+    else if (isSvgEl(el)) SVGElement.prototype[method].call(el);
+    else MathMLElement.prototype[method].call(el);
+  };
   const isInput = (el: Element): el is HTMLInputElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'input';
   const isTextArea = (el: Element): el is HTMLTextAreaElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'textarea';
   const isSelect = (el: Element): el is HTMLSelectElement => isHtmlEl(el) && tagOf(el).toLowerCase() === 'select';
@@ -1126,9 +1135,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const wasFocused = holdsFocus(target);
       const prevRoot = rootNodeOf(target);
       const prevActive = isDocument(prevRoot) || isShadowRoot(prevRoot) ? prevRoot.activeElement : ownerDocOf(target).activeElement;
-      if (isEditableEl(target) && !wasFocused && prevActive !== null && isHtmlSvgOrMathEl(prevActive)) {
-        prevActive.blur();
-      }
+      const focusLeavesEditor = prevActive !== null && isHtmlSvgOrMathEl(prevActive) && !(isEditableEl(prevActive) && editingHost(prevActive) === editingHost(target));
+      if (isEditableEl(target) && !wasFocused && focusLeavesEditor) callFocusMethod(prevActive, 'blur');
       const hasCustomFocus = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.hasCustomFocus')];
       if (isHtmlEl(target) && hasCustomFocus?.(target) === true) {
         return resetSelection && !wasFocused && isInput(target) ? 'customReset' : 'custom';
@@ -1144,10 +1152,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       };
       prevRoot.addEventListener('focus', onFocus, true);
       if (isHtmlSvgOrMathEl(target)) {
-        target.focus();
-        target.focus();
+        callFocusMethod(target, 'focus');
+        callFocusMethod(target, 'focus');
       }
       prevRoot.removeEventListener('focus', onFocus, true);
+      if (window.closed) return 'closed';
       if (holdsFocus(target)) {
         focusFrameOf(target);
         if (resetSelection && !wasFocused && isInput(target)) {

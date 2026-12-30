@@ -380,7 +380,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
 async function press(step: Step, action: ActionOf<'press'>): Promise<void> {
   const chord = keyChord(action.key);
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus'))) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
+  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus', true))) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
   await closingOwnWindow(step.budget, step.window, () => withModifiers(step.budget, step.window, chord.modifiers, () => step.budget.send(() => step.window.page.keyboard.press(chord.key))));
 }
 

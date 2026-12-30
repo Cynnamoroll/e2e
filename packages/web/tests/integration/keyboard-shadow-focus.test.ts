@@ -160,3 +160,14 @@ it('blurs a focused SVG button before focusing a contenteditable, so its focusou
   await surface.perform(notes!.ref, { kind: 'focus' }, operation());
   expect(await page.evaluate(() => [document.activeElement?.id, document.body.dataset.related])).toEqual(['notes', 'null']);
 });
+
+it('keeps focus on an editor when press targets a part of it that cannot take focus', async () => {
+  await page.evaluate(() => {
+    document.body.innerHTML = '<div id="editor" contenteditable><p>Alpha</p><p id="part">Beta</p></div>';
+    document.getElementById('editor')!.focus();
+    getSelection()!.collapse(document.getElementById('part')!.firstChild, 4);
+  });
+  const [part] = await surface.locate({ kind: 'custom', type: 'selector', value: '#part' }, operation());
+  await surface.perform(part!.ref, { kind: 'press', key: 'Y' }, operation());
+  expect(await page.evaluate(() => [document.activeElement?.id, document.getElementById('part')!.textContent])).toEqual(['editor', 'BetaY']);
+});

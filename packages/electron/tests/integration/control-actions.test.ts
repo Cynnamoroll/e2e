@@ -218,6 +218,34 @@ describe('controls', () => {
     await expect(screen.locator('#handing')).toHaveText('Old');
     await expect(screen.getByRole('textbox', { name: 'Other' })).toHaveValue('');
   });
+
+  it('appends pressSequentially text to a prefilled field it focuses, presses a key at the start of one, in a form with a control named focus, and in a part of a focused editor', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <input aria-label="City" value="War">
+      <textarea aria-label="Note">Hello</textarea>
+      <div contenteditable role="textbox" aria-label="Rich">Hello <b>big</b></div>
+      <input aria-label="Code" value="23">
+      <form tabindex="0" aria-label="Preferences" onkeydown="this.dataset.key = event.key"><input name="focus" aria-label="Focus"></form>
+      <div contenteditable><p>Alpha</p><p data-testid="part">Beta</p></div>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('textbox', { name: 'City' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Note' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Rich' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Code' }).press('1');
+    await screen.getByRole('form', { name: 'Preferences' }).press('Escape');
+    await screen.getByTestId('part').click();
+    await screen.getByTestId('part').press('End');
+    await screen.getByTestId('part').press('Y');
+
+    await expect(screen.getByRole('textbox', { name: 'City' })).toHaveValue('Warsaw');
+    await expect(screen.getByRole('textbox', { name: 'Note' })).toHaveValue('Hellosaw');
+    await expect(screen.getByRole('textbox', { name: 'Rich' })).toHaveText('Hello bigsaw');
+    await expect(screen.getByRole('textbox', { name: 'Code' })).toHaveValue('123');
+    await expect(screen.getByRole('form', { name: 'Preferences' })).toHaveAttribute('data-key', 'Escape');
+    await expect(screen.getByTestId('part')).toHaveText('BetaY');
+  });
 });
 
 describe('a modal dialog', () => {

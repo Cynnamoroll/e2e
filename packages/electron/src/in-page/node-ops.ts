@@ -6,7 +6,6 @@ export interface OwnNodeOps {
   hitTest(x: number, y: number): Readiness;
   checkStable(): Promise<Readiness>;
   scrollIntoView(): void;
-  focus(): 'held' | 'moved' | 'none' | 'closed';
   blur(): void;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
@@ -151,23 +150,6 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     },
     scrollIntoView() {
       Element.prototype.scrollIntoView.call(live(), { block: 'center', inline: 'center', behavior: 'instant' });
-    },
-    focus() {
-      const target = live();
-      let took = false;
-      const onFocus = (): void => {
-        took = true;
-      };
-      EventTarget.prototype.addEventListener.call(target, 'focus', onFocus, { once: true });
-      if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
-      else if (target instanceof SVGElement) target.focus();
-      EventTarget.prototype.removeEventListener.call(target, 'focus', onFocus);
-      if (window.closed) return 'closed';
-      if (holdsFocus(target)) return 'held';
-      const root = Node.prototype.getRootNode.call(target);
-      const active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
-      if (took && active !== null && Node.prototype.contains.call(target, active)) return 'held';
-      return took ? 'moved' : 'none';
     },
     blur() {
       const target = live();

@@ -31,7 +31,6 @@ const OWN_OPS: Record<keyof OwnNodeOps, true> = {
   hitTest: true,
   checkStable: true,
   scrollIntoView: true,
-  focus: true,
   blur: true,
   checkEditable: true,
   setValue: true,
