@@ -149,7 +149,7 @@ function checkAfterReplacement({ checked, navigates = false, late = false, torn 
   }), 'file:///1.html');
   const windows = new Windows();
   const window = windows.add(page)!;
-  const answers: { readonly [K in keyof NodeOps]?: ReturnType<NodeOps[K]> } = { checkState: { kind: 'toggle', native: false }, checkEnabled: { ok: true }, hitTest: { ok: true }, readCheckedAsLeft: null };
+  const answers: { readonly [K in keyof NodeOps]?: ReturnType<NodeOps[K]> } = { checkState: { kind: 'toggle', native: false }, checkEnabled: { ok: true }, probeActionable: Promise.resolve({ ok: true, point: { x: 5, y: 5 }, ownBox: { x: 0, y: 0, width: 10, height: 10 } }), readCheckedAsLeft: null };
   const devtools = new (class extends DevTools {
     override followLabel(_page: PageTarget, backendNodeId: number): Promise<number> {
       return Promise.resolve(backendNodeId);

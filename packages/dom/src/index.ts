@@ -6,7 +6,7 @@ export type { JsonTransfer } from './transfer.ts';
 export { assembleTree } from './project.ts';
 export type { FrameChild } from './project.ts';
 export { placeMasks, removeMasks } from './in-page/masks.ts';
-export { activeUnder, mayAffectGeometry, nextFrame, nodeOp, querySelectorAllDeep, queryXPath, reportChecked } from './in-page/node-ops.ts';
+export { activeUnder, mayAffectGeometry, nextFrame, nodeOp, querySelectorAllDeep, queryXPath, reportChecked, RETRY_ALIGNS } from './in-page/node-ops.ts';
 export type { ClockHost, NodeOps, PressVerdict, Readiness, ScrollAlign } from './in-page/node-ops.ts';
 export { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_ROOTS_KEY, MODAL_ORDER_INIT_SCRIPT, READER_INIT_SCRIPTS, isolatedReaderScripts } from './document-scripts.ts';
 export type { IsolatedReaderScripts } from './document-scripts.ts';

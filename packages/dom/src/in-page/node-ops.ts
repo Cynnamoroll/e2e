@@ -25,6 +25,8 @@ type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
 export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
 
+export const RETRY_ALIGNS: readonly ScrollAlign[] = ['end', 'center', 'start'];
+
 type ActionableProbe =
   | {
       readonly ok: true;

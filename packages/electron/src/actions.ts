@@ -18,7 +18,7 @@ import {
   type SwipeAction,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { actionablePoint, checkStable, contentBox, waitReady, whole, type Box, type WaitTarget } from './actionability.ts';
+import { actionablePoint, checkStable, contentBox, hitTest, waitReady, whole, type Box, type WaitTarget } from './actionability.ts';
 import { answerWithin, type Budget } from './budget.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
@@ -594,12 +594,12 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
         reason = settled.reason === reason ? reason : `the source moved while its target was waited on: ${settled.reason}`;
         return false;
       }
-      const dropped = await devtools.callOn(window.page, target, 'hitTest', to.x, to.y);
+      const dropped = await hitTest({ devtools, window, backendNodeId: target }, to.x, to.y);
       if (!dropped.ok) {
         reason = `the target is covered: ${dropped.reason}`;
         return false;
       }
-      const still = await devtools.callOn(window.page, backendNodeId, 'hitTest', from.x, from.y);
+      const still = await hitTest(step, from.x, from.y);
       if (!still.ok) {
         reason = `the source is covered or moved while its target was waited on: ${still.reason}`;
         return false;
@@ -679,7 +679,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         reason = `it has too little room on screen to swipe ${action.direction}`;
         return false;
       }
-      const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', split.route.from.x, split.route.from.y);
+      const hit = await hitTest(step, split.route.from.x, split.route.from.y);
       covered = !hit.ok;
       if (!hit.ok) reason = `the swipe cannot start on it: ${hit.reason}`;
       return hit.ok;
@@ -694,7 +694,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       const shown = await devtools.visibleBox(window.page, backendNodeId);
       const next = box === undefined || shown === null ? undefined : touchSwipePath(shown, totalOf(box) / drags, action.direction, viewport, zoom);
       if (next === undefined) return undefined;
-      return (await devtools.callOn(window.page, backendNodeId, 'hitTest', next.from.x, next.from.y)).ok ? next : undefined;
+      return (await hitTest(step, next.from.x, next.from.y)).ok ? next : undefined;
     } catch (cause) {
       if (isGone(cause) && !tornDown(cause)) return undefined;
       throw cause;

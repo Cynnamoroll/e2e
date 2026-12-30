@@ -32,6 +32,34 @@ describe('a tap', () => {
     await expect(context.screen.getByRole('status')).toHaveText('Tapped');
   });
 
+  it('taps a button that a fixed drawer covers at the centred scroll position, and a button that shows slotted text', async () => {
+    await using context = await launchApp(oneWindow(`<body style="margin: 0">
+      <ui-button>Save changes</ui-button>
+      <div style="height: 900px"></div>
+      <button onclick="document.querySelector('output').textContent = 'Deleted'">Delete row</button>
+      <div style="height: 900px"></div>
+      <div style="position: fixed; bottom: 0; left: 0; right: 0; height: 340px; background: #ccc">Drawer</div>
+      <output></output>
+      <script>
+        customElements.define('ui-button', class extends HTMLElement {
+          constructor() {
+            super();
+            this.attachShadow({ mode: 'open' }).innerHTML = '<button style="padding: 8px 24px"><slot></slot></button>';
+            this.shadowRoot.querySelector('button').onclick = () => (document.querySelector('output').textContent = 'Saved');
+          }
+        });
+      </script>
+    </body>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('button', 'Delete row').tap();
+    await expect(screen.getByRole('status')).toHaveText('Deleted');
+
+    await screen.getByRole('button', 'Save changes').tap();
+    await expect(screen.getByRole('status')).toHaveText('Saved');
+  });
+
   it('reads and acts on the document a javascript: link puts in place', async () => {
     const replacement = '<title>Replacement</title><label><input type=checkbox>After</label>';
     await using context = await launchApp(oneWindow(`<a href="javascript:'${replacement}'">Replace</a>`));

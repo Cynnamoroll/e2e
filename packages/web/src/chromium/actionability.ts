@@ -1,5 +1,5 @@
 import { EngineError, pollCondition, sleep, type Deadline, type EngineCall, type ScrollDirection, type ViewportPoint } from '@e2e-dev/core/engine';
-import { activeUnder, nextFrame, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
+import { activeUnder, nextFrame, RETRY_ALIGNS, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import { isPreMutationDetached, notActionable, stale } from './errors.ts';
 import { newObjectGroup, type CdpPage } from './page.ts';
 
@@ -119,8 +119,6 @@ export async function waitFrameShown(target: NodeTarget, stillMatches: () => Pro
     onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
   });
 }
-
-export const RETRY_ALIGNS: readonly ScrollAlign[] = ['end', 'center', 'start'];
 
 const COVERED_ALIGNS: readonly (ScrollAlign | undefined)[] = [undefined, ...RETRY_ALIGNS];
 
