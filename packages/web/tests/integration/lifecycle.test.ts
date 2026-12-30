@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode, VideoFile, VideoSegment } from '@e2e-dev/core/engine';
-import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
+import { Ffmpeg } from '@e2e-dev/dom';
 import { web, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../helpers/locators.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -20,7 +20,7 @@ function videoFiles(segments: readonly VideoSegment[]): VideoFile[] {
 }
 
 async function frameTimes(file: string): Promise<number[]> {
-  const ffmpeg = await new Ffmpeg().ensure(process.env, AbortSignal.timeout(30_000));
+  const ffmpeg = await new Ffmpeg((message) => new Error(message)).ensure(process.env, AbortSignal.timeout(30_000));
   const packets = execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-c', 'copy', '-f', 'framecrc', '-'], { encoding: 'utf8' });
   expect(packets).toContain('#tb 0: 1/1000');
   return packets.split('\n').filter((line) => /^\d/.test(line)).map((line) => Number(line.split(',')[2]));

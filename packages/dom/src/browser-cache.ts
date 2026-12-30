@@ -21,20 +21,17 @@ export function browserCacheDirectory(env: Env): string {
   return path.join(env['XDG_CACHE_HOME'] || path.join(os.homedir(), '.cache'), 'e2e', 'browsers');
 }
 
-/** Where to download a pinned ffmpeg build, and the SHA-256 of the download. */
 export interface FfmpegDownload {
   readonly url: string;
   readonly sha256: string;
 }
 
-/** The ffmpeg build that browser engines pin for video recording on this host. */
 export interface PinnedFfmpeg {
   readonly executable: string;
   readonly platform: string;
   readonly download: FfmpegDownload | undefined;
 }
 
-/** Locate the cached ffmpeg build that browser engines pin for video recording, and where to download it when one is pinned for this host. */
 export function pinnedFfmpeg(env: Env): PinnedFfmpeg {
   const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`;
   const sha256 = FFMPEG_SHA256[platform];

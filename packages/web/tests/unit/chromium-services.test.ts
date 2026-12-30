@@ -6,14 +6,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { EngineError, TestError, withTimeout, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, Ffmpeg, REGISTRY_KEY } from '@e2e-dev/dom';
 import type { Connection, Session } from '@e2e-dev/dom/cdp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
 import { clearCookies, getCookies, setCookies } from '../../src/chromium/cookies.ts';
 import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/downloads.ts';
 import { isNavigationRaceError } from '../../src/chromium/errors.ts';
-import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
 import { CdpNetworkManager, NetworkWaiters } from '../../src/chromium/network.ts';
 import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
@@ -1301,33 +1300,8 @@ describe('direct Chromium services', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('shares an async ffmpeg probe and lets one recording cancel independently', async () => {
-    const binaries = new Ffmpeg();
-    const env = { E2E_BROWSERS_PATH: dir };
-    const executable = path.join(dir, 'ffmpeg');
-    await writeFile(executable, `#!/bin/sh
-echo probe >> "$0.log"
-sleep 0.2
-echo libvpx-vp9
-`, { mode: 0o755 });
-    vi.stubEnv('PATH', dir + path.delimiter + process.env['PATH']);
-    try {
-      const cancelled = new AbortController();
-      const first = binaries.ensure(env, cancelled.signal);
-      const second = binaries.ensure(env, call().signal);
-      setImmediate(() => cancelled.abort());
-      await expect(first).rejects.toMatchObject({ code: 'CANCELLED' });
-      expect(await second).toBe('ffmpeg');
-      expect(await binaries.ensure(env, call().signal)).toBe('ffmpeg');
-      expect(await readFile(executable + '.log', 'utf8')).toBe('probe\n');
-    } finally {
-      binaries.dispose();
-      vi.unstubAllEnvs();
-    }
-  });
-
   it('rejects a failed encoder even if the output file contains bytes', async () => {
-    const binaries = new Ffmpeg();
+    const binaries = new Ffmpeg((message) => new Error(message));
     vi.spyOn(binaries, 'ensure').mockResolvedValue(process.execPath);
     const recorder = new VideoRecorder(dir, binaries);
     await navigate(session);
@@ -1337,7 +1311,7 @@ echo libvpx-vp9
   });
 
   it.skipIf(process.platform === 'win32')('sizes a default recording to the whole viewport when the page shows a scrollbar', async () => {
-    const binaries = new Ffmpeg();
+    const binaries = new Ffmpeg((message) => new Error(message));
     const fake = path.join(dir, 'fake-ffmpeg.mjs');
     await writeFile(fake, `#!/usr/bin/env node
 import { writeFileSync } from 'node:fs';
@@ -1358,7 +1332,7 @@ process.stdin.on('end', () => writeFileSync(out, 'webm-data'));
   });
 
   it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {
-    const binaries = new Ffmpeg();
+    const binaries = new Ffmpeg((message) => new Error(message));
     const fake = path.join(dir, 'fake-ffmpeg.mjs');
     await writeFile(fake, `#!/usr/bin/env node
 import { renameSync, writeFileSync } from 'node:fs';

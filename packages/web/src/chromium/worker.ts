@@ -4,12 +4,14 @@ import path from 'node:path';
 import {
   ConfigurationError,
   EngineError,
+  InfrastructureError,
   raceAbort,
   type EngineDisposeOptions,
   type EngineLaunchOptions,
   type EngineRuntime,
   type EngineStartOptions,
 } from '@e2e-dev/core/engine';
+import { Ffmpeg } from '@e2e-dev/dom';
 import type { CdpEndpointResolver, CdpTarget } from '../browser-connection.ts';
 import type { ResolvedWebApp } from '../definition.ts';
 import type { WebExtension } from '../fixtures.ts';
@@ -22,7 +24,6 @@ import { WorkerLeases, type BrowserLease } from '../provider.ts';
 import { cancelled, isClassified, message } from '../support.ts';
 import type { WebSettings } from '../worker.ts';
 import { translateCdpError } from './errors.ts';
-import { Ffmpeg } from './ffmpeg.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from './launch.ts';
 import { ChromiumConnection } from './shared-browser.ts';
 import { ChromiumSurface } from './surface.ts';
@@ -49,7 +50,7 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
   readonly headed: boolean;
   readonly credentialScope: ReadonlySet<string>;
   readonly leases: WorkerLeases | undefined;
-  readonly ffmpeg = new Ffmpeg();
+  readonly ffmpeg = new Ffmpeg((text, cause) => new InfrastructureError('BROWSER_INSTALL_FAILED', text, { cause }));
   private readonly connection: ChromiumConnection;
   private readonly initScripts: ConfiguredInitScripts;
   private readonly usedContexts = new Set<string>();

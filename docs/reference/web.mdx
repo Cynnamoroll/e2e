@@ -242,8 +242,11 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
 - Encoding `.webm` needs `ffmpeg` with VP9 (`libvpx-vp9`). e2e checks
   `E2E_FFMPEG_PATH`, then its cached pinned build, then `ffmpeg` on `PATH`; if
   none is found, the first recording downloads a SHA-256-verified pinned build
-  from GitHub Releases. A failed download fails the recording with
-  `BROWSER_INSTALL_FAILED`. On offline machines or platforms without a pinned
+  from GitHub Releases. A download that fails, or takes longer than 5
+  minutes, fails the recording with `BROWSER_INSTALL_FAILED`, and the next
+  recording tries again. With the default 60-second
+  [`launchTimeout`](/reference/config#launchtimeout), the recording start
+  stops waiting first. On offline machines or platforms without a pinned
   build, set `E2E_FFMPEG_PATH` or put a VP9-capable `ffmpeg` on `PATH`.
 
 ```ts

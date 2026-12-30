@@ -3,10 +3,15 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { EngineError, InfrastructureError, raceAbort } from '@e2e-dev/core/engine';
-import { pinnedFfmpeg, type FfmpegDownload } from '@e2e-dev/dom';
+import { EngineError, raceAbort } from '@e2e-dev/core/engine';
+import { pinnedFfmpeg, type FfmpegDownload } from './browser-cache.ts';
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** Build the error an engine reports when it cannot download ffmpeg, so each engine keeps its own documented error code. */
+export type FfmpegInstallFailure = (message: string, cause: unknown) => Error;
+
+const DOWNLOAD_TIMEOUT_MS = 300_000;
 
 interface Probe {
   readonly controller: AbortController;
@@ -53,17 +58,23 @@ async function systemFfmpeg(signal: AbortSignal): Promise<boolean> {
   }
 }
 
+type Downloaded = { readonly executable: string } | { readonly failure: string; readonly cause: unknown };
+
 interface Download {
   readonly controller: AbortController;
   readonly owners: Set<Ffmpeg>;
-  readonly result: Promise<string>;
+  readonly result: Promise<Downloaded>;
 }
 
 const downloads = new Map<string, Download>();
 
+/** Find or download the VP9-capable ffmpeg that encodes video recordings. Callers share one PATH check and one download per cached build. */
 export class Ffmpeg {
   private readonly lifetime = new AbortController();
 
+  constructor(private readonly installFailure: FfmpegInstallFailure) {}
+
+  /** Resolve the ffmpeg executable: `E2E_FFMPEG_PATH`, the cached pinned build, a VP9-capable `ffmpeg` on `PATH`, or a fresh download of the pinned build. */
   async ensure(env: Env, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     if (this.lifetime.signal.aborted) throw new EngineError('INVALID_STATE', 'the worker was disposed', { retryable: false });
@@ -88,9 +99,12 @@ export class Ffmpeg {
       downloads.set(cached, pending);
     }
     pending.owners.add(this);
-    return raceAbort(pending.result, active, 'downloading ffmpeg');
+    const outcome = await raceAbort(pending.result, active, 'downloading ffmpeg');
+    if ('executable' in outcome) return outcome.executable;
+    throw this.installFailure(`downloading ffmpeg for video recording from ${pinned.url} failed: ${outcome.failure}; set E2E_FFMPEG_PATH to an ffmpeg with libvpx-vp9`, outcome.cause);
   }
 
+  /** Cancel the downloads that only this instance still waits for, and refuse later calls. */
   dispose(): void {
     this.lifetime.abort();
     for (const [cached, pending] of downloads) {
@@ -102,28 +116,30 @@ export class Ffmpeg {
   }
 }
 
-async function download({ url, sha256 }: FfmpegDownload, target: string, signal: AbortSignal): Promise<string> {
-  const failed = (why: string, cause?: unknown): InfrastructureError =>
-    new InfrastructureError('BROWSER_INSTALL_FAILED', `downloading ffmpeg for video recording from ${url} failed: ${why}; set E2E_FFMPEG_PATH to an ffmpeg with libvpx-vp9`, { cause });
+const reason = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
+async function download({ url, sha256 }: FfmpegDownload, target: string, signal: AbortSignal): Promise<Downloaded> {
+  const deadline = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   let archive: Buffer;
   try {
-    const response = await fetch(url, { signal, redirect: 'follow' });
+    const response = await fetch(url, { signal: AbortSignal.any([signal, deadline]), redirect: 'follow' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     archive = Buffer.from(await response.arrayBuffer());
   } catch (cause) {
-    throw failed(cause instanceof Error ? cause.message : String(cause), cause);
+    if (deadline.aborted) return { failure: `it took longer than ${String(DOWNLOAD_TIMEOUT_MS / 1000)} seconds`, cause };
+    return { failure: reason(cause), cause };
   }
   const actual = createHash('sha256').update(archive).digest('hex');
-  if (actual !== sha256) throw failed(`its SHA-256 is ${actual}, not the pinned ${sha256}`);
-  mkdirSync(path.dirname(target), { recursive: true });
+  if (actual !== sha256) return { failure: `its SHA-256 is ${actual}, not the pinned ${sha256}`, cause: undefined };
   const staged = `${target}.${process.pid}.tmp`;
   try {
+    mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(staged, gunzipSync(archive));
     chmodSync(staged, 0o755);
     renameSync(staged, target);
   } catch (cause) {
     rmSync(staged, { force: true });
-    if (!existsSync(target)) throw failed(cause instanceof Error ? cause.message : String(cause), cause);
+    if (!existsSync(target)) return { failure: reason(cause), cause };
   }
-  return target;
+  return { executable: target };
 }

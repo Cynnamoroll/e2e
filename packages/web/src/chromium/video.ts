@@ -2,9 +2,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openAsBlob, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { EngineError, withTimeout, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
+import type { Ffmpeg } from '@e2e-dev/dom';
 import type { Session } from '@e2e-dev/dom/cdp';
 import type { WebScreencastOptions } from '../options.ts';
-import type { Ffmpeg } from './ffmpeg.ts';
 
 const FPS = 25;
 const FRAME_GRACE_MS = 1000;
