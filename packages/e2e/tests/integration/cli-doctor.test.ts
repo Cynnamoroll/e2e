@@ -332,6 +332,38 @@ export default defineConfig({
     expect(report.checks.find((check) => check.target === 'checked')).toMatchObject({ id: 'engine', status: 'fail', code: 'CANCELLED' });
   });
 
+  it('prints a long report whole at Ctrl-C when the config exits the process on SIGINT', async () => {
+    const project = createProject({
+      'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
+process.on('SIGINT', () => process.exit(130));
+const target = (name, doctor) => ({ name, engine: defineEngine({
+  name, version: '1.0.0', platform: 'fake', appIdentity: () => name,
+  start: async () => { throw new Error('doctor starts nothing'); },
+  doctor,
+}) });
+export default { targets: [
+  target('long', async () => [{ id: 'toolchain', status: 'pass', message: 'm'.repeat(1_000_000) }]),
+  target('hanging', (info) => {
+    info.onEvent({ type: 'notice', message: 'checking' });
+    return new Promise((resolve) => info.signal.addEventListener('abort', () => resolve([])));
+  }),
+] };
+`,
+    });
+    projects.push(project);
+    const child = spawn(process.execPath, [CLI, 'doctor', '--json'], { cwd: project.dir, env: { ...process.env, CI: '', NO_COLOR: '1' } });
+    let stdout = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (chunk.toString().includes('[hanging] checking')) child.kill('SIGINT');
+    });
+    const code = await new Promise<number | null>((resolve) => child.once('close', resolve));
+    expect(code).toBe(130);
+    expect((JSON.parse(stdout) as DoctorReport).checks.map(({ target, status }) => ({ target, status }))).toEqual(
+      expect.arrayContaining([{ target: 'long', status: 'pass' }, { target: 'hanging', status: 'fail' }]),
+    );
+  });
+
   it('reports a config still loading at Ctrl-C as cancelled', async () => {
     const project = createProject({ 'e2e.config.ts': "import { writeSync } from 'node:fs';\nwriteSync(2, 'loading\\n');\nawait new Promise((resolve) => setTimeout(resolve, 60_000));\nexport default {};\n" });
     projects.push(project);

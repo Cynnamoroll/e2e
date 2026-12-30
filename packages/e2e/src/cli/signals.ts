@@ -1,3 +1,4 @@
+import { holdSignals } from '../internal/held-signals.ts';
 import { killManagedProcessGroups } from '../run/managed-process.ts';
 
 const SAME_PRESS_MS = 50;
@@ -33,16 +34,10 @@ export class SignalLadder {
       last = { signal, at };
       this.escalate(exit);
     };
-    const onSigint = handler('SIGINT');
-    const onSigterm = handler('SIGTERM');
-    const hangUp = (): void => this.graceful.abort();
-    process.on('SIGINT', onSigint);
-    process.on('SIGTERM', onSigterm);
-    process.on('SIGHUP', hangUp);
-    return () => {
-      process.removeListener('SIGINT', onSigint);
-      process.removeListener('SIGTERM', onSigterm);
-      process.removeListener('SIGHUP', hangUp);
-    };
+    return holdSignals({
+      SIGINT: handler('SIGINT'),
+      SIGTERM: handler('SIGTERM'),
+      SIGHUP: () => this.graceful.abort(),
+    });
   }
 }

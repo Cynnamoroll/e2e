@@ -1,4 +1,5 @@
 import nodeModule from 'node:module';
+import { holdSignals } from '../../internal/held-signals.ts';
 import { onBun } from '../../internal/runtime.ts';
 import type { ChildProcessInbound } from './protocol.ts';
 
@@ -9,9 +10,8 @@ if (process.send === undefined) {
   process.exit(1);
 }
 
-process.on('SIGINT', () => undefined);
-process.on('SIGTERM', () => undefined);
-process.on('SIGHUP', () => undefined);
+const ignore = (): void => undefined;
+const releaseSignals = holdSignals({ SIGINT: ignore, SIGTERM: ignore, SIGHUP: ignore });
 
 const buffered: ChildProcessInbound[] = [];
 const bufferMessage = (message: ChildProcessInbound): void => {
@@ -21,4 +21,4 @@ process.on('message', bufferMessage);
 const { startWorkerProcess } = await import('./main.ts');
 process.off('message', bufferMessage);
 if (!process.connected) process.exit(1);
-startWorkerProcess(buffered);
+startWorkerProcess(buffered, releaseSignals);

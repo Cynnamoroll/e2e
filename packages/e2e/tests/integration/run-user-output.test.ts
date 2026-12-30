@@ -301,6 +301,34 @@ test('prints encoded', () => {
   });
 });
 
+describe('a worker that finished its work', () => {
+  const withExitHook = (hook: string): string => CONFIG.replace(AFTER_RUN, `if (process.send !== undefined) {
+  let cleanedUp = false;
+  process.once('beforeExit', () => setImmediate(() => {
+    cleanedUp = true;
+    console.error('worker cleaned up');
+  }));
+  process.once('exit', () => process.stderr.write(\`worker exit, cleaned up: \${cleanedUp}\`));
+  ${hook}
+}
+`);
+
+  it('lets async exit hooks the config registered finish', () => {
+    const cli = runCli({ 'e2e.config.ts': withExitHook(''), 'tests/print.e2e.ts': TEST });
+    expect(cli.status, cli.stdout + cli.stderr).toBe(0);
+    expect(cli.stdout.split('\n').filter((line) => line.startsWith('worker '))).toEqual(['worker cleaned up', 'worker exit, cleaned up: true']);
+  });
+
+  it.each([
+    ['a handle stays open', 'setInterval(() => undefined, 1_000);'],
+    ['an exit hook throws', "process.once('beforeExit', () => { throw new Error('late'); });"],
+  ])('still exits, and passes the run, when %s', (_, hook) => {
+    const cli = runCli({ 'e2e.config.ts': withExitHook(hook), 'tests/print.e2e.ts': TEST });
+    expect(cli.status, cli.stdout + cli.stderr).toBe(0);
+    expect(cli.stdout.split('\n')).toContain('worker exit, cleaned up: false');
+  });
+});
+
 it('keeps attached project tool output out of the run and report', async () => {
   const builtOutput = '../../dist/run/process-output.js';
   const { withProcessOutput }: typeof import('../../src/run/process-output.ts') = await import(builtOutput);

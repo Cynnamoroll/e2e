@@ -28,6 +28,7 @@ import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { claimRunCodeStray } from '../../session-tools/code-strays.ts';
 
 const FLUSH_GRACE_MS = 2_000;
+const DRAIN_GRACE_MS = 500;
 
 let pendingSends = 0;
 const flushWaiters: (() => void)[] = [];
@@ -73,10 +74,26 @@ function flushOutbox(): Promise<void> {
 
 const OUTPUT_HIGH_WATER = 64;
 
-function exitAfterFlush(code: 0 | 1): void {
-  const exit = (): void => process.exit(code);
+function failAfterFlush(): void {
+  const exit = (): void => process.exit(1);
   setTimeout(exit, FLUSH_GRACE_MS).unref();
   void flushOutbox().then(exit);
+}
+
+let draining = false;
+
+function exitWhenDrained(flushOutput: () => void, releaseSignals: () => void): void {
+  const exit = (): void => process.exit(0);
+  const flushTimer = setTimeout(exit, FLUSH_GRACE_MS).unref();
+  void flushOutbox().then(() => {
+    clearTimeout(flushTimer);
+    draining = true;
+    process.exitCode = 0;
+    process.once('exit', flushOutput);
+    process.channel?.unref();
+    setTimeout(exit, DRAIN_GRACE_MS).unref();
+    releaseSignals();
+  });
 }
 
 function captureOutput(pairInFlight: () => OutputMessage['pair']): () => void {
@@ -148,8 +165,9 @@ const reserveHost: ReserveHost = (engine, target) => {
 };
 
 function fatal(cause: unknown): void {
+  if (draining) process.exit(0);
   sendAsync({ type: 'fatal', error: serializeError(classifyError(cause)) });
-  exitAfterFlush(1);
+  failAfterFlush();
 }
 
 async function bootstrap(
@@ -227,7 +245,7 @@ async function bootstrap(
   };
 }
 
-export function startWorkerProcess(bufferedMessages: readonly ChildProcessInbound[]): void {
+export function startWorkerProcess(bufferedMessages: readonly ChildProcessInbound[], releaseSignals: () => void): void {
   const fromRunCode = (cause: unknown): boolean => claimRunCodeStray(cause, (message) => void process.stderr.write(`e2e: [warning] ${message}\n`));
   process.on('uncaughtException', (cause) => {
     if (!fromRunCode(cause)) fatal(cause);
@@ -278,7 +296,7 @@ export function startWorkerProcess(bufferedMessages: readonly ChildProcessInboun
           emit,
           emitCleanupError: (outbound) => Promise.race([send(outbound), disconnected]),
           fatal,
-          finished: () => exitAfterFlush(0),
+          finished: () => exitWhenDrained(flushOutput, releaseSignals),
         },
         async () => {
           if (message.bootstrap.aiTrace) {

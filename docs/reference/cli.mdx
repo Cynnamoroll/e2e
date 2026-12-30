@@ -1378,6 +1378,9 @@ Signals escalate.
    every `server()` the run started. A process attached through
    `reuseExisting` is left alone.
 
+On Node.js, signal listeners your config, tests, or their packages add run after
+this teardown, so a listener that exits the process cannot cut it short.
+
 #### `e2e explore`
 
 A run with no test file. The agent gets a goal, plans one exploration step at
