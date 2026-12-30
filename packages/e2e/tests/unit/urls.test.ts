@@ -318,6 +318,13 @@ describe('siteOf and sameSite', () => {
     expect(sameSite('https://evil.test/', 'tester.army')).toBe(false);
     expect(sameSite('null', 'tester.army')).toBe(false);
   });
+
+  it('puts a blob: URL on the site of the origin that made it', () => {
+    expect(sameSite('blob:https://app.tester.army/0b5e2f4c', 'tester.army')).toBe(true);
+    expect(sameSite('blob:http://127.0.0.1:4000/0b5e2f4c', '127.0.0.1')).toBe(true);
+    expect(sameSite('blob:https://evil.test/0b5e2f4c', 'tester.army')).toBe(false);
+    expect(sameSite('blob:null/0b5e2f4c', 'tester.army')).toBe(false);
+  });
 });
 
 describe('urlMatches', () => {

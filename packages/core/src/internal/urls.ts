@@ -256,13 +256,14 @@ export function siteOf(hostname: string): string {
 
 /**
  * True when a URL's host is on `site` as `siteOf` reads it: the rule for
- * which child frames an observation reads. An unparseable URL is off every
- * site.
+ * which child frames an observation reads. A `blob:` URL is on the site of
+ * the origin that made it. An unparseable URL is off every site.
  */
 export function sameSite(url: string | URL, site: string): boolean {
   try {
     const parsed = typeof url === 'string' ? new URL(url) : url;
-    return siteOf(parsed.hostname) === site;
+    const owner = parsed.protocol === 'blob:' ? new URL(parsed.origin) : parsed;
+    return siteOf(owner.hostname) === site;
   } catch {
     return false;
   }

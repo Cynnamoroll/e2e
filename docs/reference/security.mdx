@@ -160,6 +160,7 @@ the scheme, host, and port of `app.url`, plus the extras
 ### Site check
 
 Observations leave out child frames from other sites, and `data:` frames.
+A `blob:` frame belongs to the site of the page that made it.
 The browser engine compares hostnames without a public suffix list, so a
 shared hosting domain such as `vercel.app` counts as one site. On a target
 whose `app.url` is a file, which has no site, only frames the browser shows
