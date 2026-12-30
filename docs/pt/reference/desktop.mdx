@@ -730,6 +730,10 @@ de um menu. Os botões da janela (Fechar, Minimizar, Zoom) ficam de fora.
   [item de status](#status-items), é lido como vazio. Uma janela que não pode
   ser lida nunca é lida como vazia, então `not.toBeVisible()` não pode passar
   nessa janela.
+- O texto de uma linha, célula, tabela, lista, grupo, painel ou janela, que
+  `toHaveText()`, `toContainText()` e `textContent()` leem, é o texto mostrado
+  dentro do elemento: texto estático, títulos e valores de campos de texto, não
+  campos de senha nem nós ocultos.
 - Depois de [`app.close()`](#close), um
   localizador falha na hora com `APP_NOT_OPEN`, então uma asserção negativa não
   pode passar em um app que não está rodando.

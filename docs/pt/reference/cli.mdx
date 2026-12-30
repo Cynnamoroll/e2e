@@ -183,9 +183,12 @@ Em um app Next.js ou Vite, o alvo web inicia o app. Veja
 As duas perguntas sobre o modelo consultam a rede: a lista de provedores vem
 de `raw.githubusercontent.com`, então um provedor adicionado depois da sua
 release aparece entre as opções, e a lista de modelos vem de
-`ai-gateway.vercel.sh` ou `openrouter.ai`. Offline ou atrás de um firewall, o
-assistente oferece os provedores que vêm com ele e escreve o modelo padrão.
-`--gateway` pula a primeira consulta, `--model` a segunda, e `--yes` as duas.
+`ai-gateway.vercel.sh` ou `openrouter.ai`. Quando a lista de provedores traz um
+reporter de observabilidade, o assistente pergunta sobre ele depois do modelo e
+adiciona o que você escolher a [`reporters`](/reference/config#reporters).
+Offline ou atrás de um firewall, o assistente oferece os provedores que vêm com
+ele e escreve o modelo padrão. `--model` pula a segunda consulta, e `--yes`, as
+duas.
 
 Depois que você confirma as mudanças nos arquivos, o assistente pergunta se deve
 instalar as dependências selecionadas. O instalador segue o campo
@@ -894,7 +897,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | `--cache-dir <dir>` | O diretório do cache de replay desta execução, prevalecendo sobre [`E2E_CACHE_DIR`](/reference/environment#replay-cache) e [`cache.dir`](/reference/config#cache). Padrão: `E2E_CACHE_DIR`, depois `cache.dir`, depois `.e2e/cache`. É resolvido a partir da raiz do projeto; `~` ou um `~/` no início é o diretório home. O modo do cache continua como configurado. Com um `cache.store` personalizado, é `INVALID_CONFIG`. |
 | `--timings <file>` | O [histórico de tempos](/ci#cache-the-timings-history) a atualizar quando a execução termina, no lugar de `<output>/timings.json`. Com mais de um worker, os arquivos sem tempo registrado começam primeiro, depois os demais, dos mais longos para os mais curtos. É resolvido a partir da raiz do projeto. Um arquivo ausente ou inválido conta como sem histórico, nunca como erro. |
 | `--debug` | Tempos por fase e uma tabela de passos do agente no stderr depois da execução; veja [Saída de depuração](#debug-output). |
-| `--ai-trace` | Registra toda chamada ao modelo em `<output>/ai-trace.json`; veja [Saída](#output). |
+| `--ai-trace` | Registra toda chamada ao modelo, exceto as de um filtro de testes ou de uma revisão de [`toPassVideoReview`](/reference/expect#video-assertions-experimental), em `<output>/ai-trace.json`; veja [Saída](#output). |
 | `--trace [mode]` | Quais testes mantêm uma página de trace (`<output>/results/<test>/trace.md`): `off`, `on`, `retain-on-failure`, `on-first-retry` ou `on-all-retries`. Padrão: a configuração. `--trace off` não escreve nenhuma página para um teste sem `trace` próprio. Veja [trace](/reference/config#trace). |
 | `--video [mode]` | Quais tentativas gravam um vídeo (WebM em uma engine de navegador, MP4 em uma engine de dispositivo), com os modos de `--trace`. Padrão: a configuração. Só os alvos cuja engine consegue gravar ganham um vídeo; a execução imprime um aviso para cada um dos outros alvos. Veja [video](/reference/config#video). |
 

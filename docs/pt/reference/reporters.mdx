@@ -124,8 +124,7 @@ reporters: ['line'],
   conhecer os próprios testes. A linha não nomeia nenhum passo.
 - Um teste que falhou ou excedeu o tempo limite imprime os detalhes da falha
   na hora, não em `Failed Tests` no final. Esses detalhes não nomeiam nenhuma
-  página de trace, que é escrita quando a execução termina: as linhas
-  `Failed` do fim a nomeiam.
+  página de trace: as linhas `Failed` do fim a nomeiam.
 - O cabeçalho da execução, o resumo e os prompts dos passos usam o mesmo
   formato do `list`, assim como o que o seu código imprime.
 
@@ -911,7 +910,7 @@ não passou como uma falha do produto.
 
 Em uma fase `end`, o `cache` é o `mode` e o `reason` do
 [resultado `cache`](/reference/agent#agent-act) do passo: o
-[papel do cache de replay](/cache#why-a-step-was-not-replayed) em um passo de
+[papel do cache de replay](/reference/config#why-a-step-was-not-replayed) em um passo de
 `agent.act`. Ele fica ausente quando o cache não foi consultado.
 
 Toda fase de passo que o runner emite inclui `progress.identity`:

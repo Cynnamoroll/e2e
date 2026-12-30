@@ -14,6 +14,8 @@ o melhor esforço: ela evita vazamentos acidentais e tem
 
 ## Referência
 
+<Fold>
+
 | Seção | Cobre |
 | --- | --- |
 | [Entrada do modelo](#model-input) | O que o modelo lê em cada passo |
@@ -105,6 +107,7 @@ Estas chamadas falham com `POLICY_DENIED`.
 | Uma ferramenta do projeto que faz alterações e pede uma observação | Observe em uma chamada separada. |
 | `vision: 'only'` quando não há pixels | Não há nada a que recorrer. |
 | `context.setCookies` com uma URL de cookie que não é `http:` nem `https:` | Só uma origem web guarda cookies. |
+| `toPassVideoReview()` depois que o processo declarou ou descobriu um segredo do app, mesmo depois que a sessão desse segredo fecha | A gravação não tem máscara, então não dá para provar que ela está livre do segredo. |
 | Um `upload` do agente, de um executor ou do MCP de um arquivo fora da raiz do projeto, de um arquivo oculto ou de um arquivo sob um diretório oculto | Só os arquivos do projeto, e os arquivos de exemplo que o e2e traz (`sample:photo.png` e os demais), podem sair do computador por um formulário. |
 | Um `screenshot` do MCP cujo `path` fica fora da raiz do projeto, é oculto ou fica sob um diretório oculto | Uma sessão só escreve arquivos do projeto, e nunca sobre `.git` ou `.e2e`. |
 
@@ -276,7 +279,7 @@ objetivo de `e2e explore`.
 | Regra | Detalhe |
 | --- | --- |
 | Formas que correspondem | O valor inteiro: como escrito, com escape de JSON ou codificado em URL. A correspondência diferencia maiúsculas de minúsculas. |
-| Quando | O texto é ocultado uma vez, no momento da captura, com os valores conhecidos até então. Um valor que um provedor de segredos retorna depois não é mascarado em textos já gravados. |
+| Quando | O texto é ocultado uma vez, no momento da captura, com os valores conhecidos até então. Um valor que um provedor de segredos retorna depois não é mascarado em textos já registrados. |
 | Tela observada | Toda string (nomes, texto, valores, test ids, atributos, seletores, caminhos de frame) é ocultada uma vez, antes que o modelo, a árvore de um executor, um descritor do cache de replay ou uma verificação de replay a leia. |
 | Títulos | Ocultados quando o runner coleta o arquivo de teste. O id do teste, `--grep`, os reporters e os nomes de arquivo de artefatos e de páginas de falha veem `<secret:name>`. Dois títulos que diferem apenas pelo valor de um segredo são um caminho de título duplicado. |
 | Tags | `--tag` e `--exclude-tag` correspondem às tags originais. Listagens, relatórios, filtros de testes personalizados e diagnósticos de tags mascaram os valores registrados. Vírgulas no marcador aparecem como `%2C`. Se a tag resultante contiver um segredo registrado, a tag inteira é substituída por `…`. |
@@ -297,7 +300,7 @@ resultados de ferramentas, as respostas anteriores do modelo e o texto
 
 | Origem | Nome no marcador |
 | --- | --- |
-| A variável de chave de cada [provedor de modelo](/models), como `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY` e `OPENROUTER_API_KEY`, mais `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN` e `WINDSURF_API_KEY`, no ambiente da execução ou de um agente `acp()` | A variável |
+| A variável de chave de cada [provedor de modelo](/models), como `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY` e `OPENROUTER_API_KEY`, mais `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `E2E_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN` e `WINDSURF_API_KEY`, no ambiente da execução ou de um agente `acp()` | A variável |
 | Um [login de assinatura](/subscriptions) que a execução envia | `<provider>.access-token`, `<provider>.refresh-token` |
 | O login que `codex()` encontra em `auth.json` sob o `CODEX_HOME` do agente, ou em `.codex` no diretório home do agente | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | A chave de API em um `DEFAULT_AUTH_REQUEST` explícito que `codex()` envia ao próprio adaptador | `codex.api-key` |
@@ -351,7 +354,7 @@ A ocultação compara strings. Passam sem ocultação:
   `console.log` imprime dentro de um objeto,
 - um texto que altera os espaços em branco dentro do valor, exceto na tela
   observada, onde um campo cuja forma colapsada contém o valor é mascarado,
-- texto gravado antes de um provedor de segredos retornar o valor,
+- texto registrado antes de um provedor de segredos retornar o valor,
 - um valor espalhado por vários nós, como um caractere por célula em um
   teclado de PIN,
 - um sim ou não sobre um valor: no `e2e mcp`, uma contagem de `locate` diz se
@@ -378,8 +381,13 @@ A ocultação compara strings. Passam sem ocultação:
   então qualquer valor que o app exibe aparece na imagem. Ela recebe o rótulo
   `redaction: "incomplete"`,
 - vídeo: ele não mascara nada e recebe o rótulo `redaction: "incomplete"`. Uma
-  gravação que um serviço de navegadores ou dispositivos hospedados mantém
-  fica com esse serviço, e o relatório guarda apenas a URL dela,
+  gravação que um serviço de navegadores ou dispositivos hospedados mantém fica
+  com esse serviço, e o relatório guarda apenas a URL dela. O
+  [`toPassVideoReview`](/reference/expect#video-assertions-experimental)
+  experimental faz upload de vídeo sem máscara, deixa o `ffmpeg` e o `ffprobe`
+  lerem as gravações completas e coloca na falha o motivo do modelo, em uma
+  frase. Use esse matcher só em apps de teste com dados de teste, nunca em uma
+  execução que controla uma conta real,
 - em um briefing de `e2e explore --changed-since` e no diff que um
   [filtro de testes](/filters) lê, um valor de várias linhas, já que o git
   começa cada linha com `+`, `-` ou espaço,
@@ -484,7 +492,7 @@ caminho relativo ao projeto que você configurar.
 | `results/.../downloads/*` | Arquivos que o app serviu. Veja [Downloads](#downloads). | completa ou incompleta |
 | `results/.../screen-at-failure.txt` | A árvore ocultada no momento da falha. | completa |
 | `results/.../logs/*.jsonl` | O que [`app.logs`](/reference/app#logs) e [`app.errors`](/reference/app#errors) guardaram, para uma tentativa que mantém o trace. Ocultado conforme cada entrada chega. | completa |
-| `ai-trace.json` | Toda chamada ao modelo, exceto as de um filtro de testes. Ativado com `--ai-trace`. Os prompts são os prompts ocultados que o modelo viu. Os bytes de imagens inline, e os valores binários, como um `Buffer` ou um `Uint8Array` na saída de uma chamada ou em um resultado de ferramenta, são substituídos pelo tamanho deles. | como o prompt |
+| `ai-trace.json` | Toda chamada ao modelo, exceto as de um filtro de testes e as de uma revisão de `toPassVideoReview`. Ativado com `--ai-trace`. Os prompts são os prompts ocultados que o modelo viu. Os bytes de imagens inline, e os valores binários, como um `Buffer` ou um `Uint8Array` na saída de uma chamada ou em um resultado de ferramenta, são substituídos pelo tamanho deles. | como o prompt |
 | `sessions/<runId>/` | Sessões criptografadas, apagadas na limpeza. | criptografada |
 | `videos/<session>/*.webm`, `*.mp4` | Vídeos que uma sessão do `e2e mcp` gravou com `start_recording`, mantidos até você apagá-los. Nunca são entregues ao `artifacts.store`. | nenhuma |
 | `cache.dir` (padrão `.e2e/cache/`) | Entradas do cache de replay. | só os segredos conhecidos na gravação |
@@ -500,6 +508,7 @@ relatório registra.
 | --- | --- |
 | `eu.i.posthog.com` | Uma requisição de telemetria por invocação da CLI ou por `run()` ou `explore()` de `e2e/runner` que retorna um relatório, mais no máximo uma por sessão atendida pelo `e2e mcp` ou pelo daemon do `e2e session`, a menos que você desative ([Telemetria](/telemetry)). Uma requisição por relatório de `e2e feedback` enviado: nenhuma com `--dry-run` ou `E2E_TELEMETRY_DEBUG`, para um bug sem `--repro`, ou com `E2E_TELEMETRY_DISABLED` ou `DO_NOT_TRACK`. |
 | O seu provedor de modelo | Passos do agente que chamam um modelo. Testes determinísticos e passos reproduzidos por inteiro não fazem nenhuma chamada ao modelo. |
+| O seu provedor de revisão de vídeo | Só quando um teste importa `e2e/experimental/video-review` e chama [`toPassVideoReview`](/reference/expect#video-assertions-experimental) com `allowUnredactedUpload: true`. Só para apps de teste com dados de teste, não para contas reais. O provedor recebe o prompt e um único MP4 sem som com os dois trechos sem máscara lado a lado. Essa chamada pode gerar cobranças. O matcher pede `store: false`, a expiração do arquivo em uma hora e a exclusão depois da revisão, e deixa a chamada fora do `--ai-trace`. Um upload ou processo interrompido pode deixar um arquivo no provedor. |
 | Os endpoints de login e de lista de modelos de um provedor de assinatura | `e2e login` e `e2e models` ([Assinaturas](/subscriptions)). Uma requisição de token respondida com um redirecionamento falha em vez de segui-lo, e `opencodeConsole()` envia o próprio login só por `https:` para `opencode.ai` e os hosts sob esse domínio. |
 | A URL de prontidão de um serviço `server()` | Verificações de prontidão de um servidor que o runner inicia. |
 | `storage.googleapis.com` (downloads do Chrome for Testing) | Quando falta o build fixado do Chromium. A versão é fixada, mas o download não é verificado contra um hash. |
@@ -518,7 +527,7 @@ relatório registra.
 | `hub-cloud.browserstack.com` e `api-cloud.browserstack.com` (ou `BROWSERSTACK_API_ENDPOINT`) | Apenas a partir de [`browserstack()`](/integrations/browserstack). Ele se autentica com `BROWSERSTACK_USERNAME` e `BROWSERSTACK_ACCESS_KEY`. Um `app` local é enviado por upload, e a própria API baixa o build de uma URL `https` em `app`. |
 | `backend.revyl.ai` (ou `REVYL_API_URL`) | Apenas a partir de [`revyl()`](/integrations/revyl) e [`revylBrowsers()`](/integrations/revyl#run-web-targets-in-browsers). Os dois se autenticam com `REVYL_API_KEY`. O dispositivo Revyl baixa por conta própria o build da URL `https` em `app`. Para uma tentativa que grava vídeo, `revylBrowsers()` baixa a gravação pela URL de armazenamento assinada que a Revyl retorna. A URL CDP nunca vai para o log. |
 | `api.e2b.app` e os sandboxes dele (ou `E2B_DOMAIN`, `E2B_API_URL`, `E2B_SANDBOX_URL`) | Apenas a partir de [`e2b()`](/integrations/e2b#run-android-targets) e [`e2bBrowsers()`](/integrations/e2b#run-web-targets-in-browsers). Ele se autentica com `E2B_API_KEY`. A engine alcança o agent-device ou o Chromium de cada sandbox por um túnel em `127.0.0.1` ([Como os sandboxes ficam privados](/integrations/e2b#how-the-sandboxes-stay-private)), e `e2b()` envia o `.apk` por esse túnel. Cada sandbox Android baixa o Node de `nodejs.org` se o Node não estiver presente e instala o agent-device pelo npm. |
-| A API do Expo e os daemons do agent-device dos simuladores | Apenas a partir de [`expoSimulators()`](/integrations/eas), ou do alias descontinuado dele, `easSimulators()`. Ele se autentica com `EXPO_TOKEN`, ou recorre ao login do eas-cli em `~/.expo/state.json`. Em um runner de CI, defina `EXPO_TOKEN` ou mantenha esse login fora do diretório home do runner. |
+| A API do Expo e os daemons do agent-device dos simuladores | Apenas a partir de [`expoSimulators()`](/integrations/eas), ou do alias obsoleto dele, `easSimulators()`. Ele se autentica com `EXPO_TOKEN`, ou recorre ao login do eas-cli em `~/.expo/state.json`. Em um runner de CI, defina `EXPO_TOKEN` ou mantenha esse login fora do diretório home do runner. |
 | `mcr.microsoft.com` | Apenas a partir de [`smol()`](/integrations/smol), para baixar a imagem do Playwright. As máquinas então têm acesso irrestrito à rede e alcançam todas as portas do loopback do seu computador por `host.smolvm.internal`, não só as de `hostPorts` ([Configure o provedor](/integrations/smol#set-up-the-provider)). |
 | O registry de pacotes | Quando `e2e init` instala as dependências. |
 | O app em teste | Toda execução, mais o que quer que o próprio app carregue. |
@@ -551,3 +560,5 @@ sessão ou um teste controle uma cópia de um app do macOS que você iniciou.
 | Argumentos de inicialização | Uma cópia em execução não pode receber os `launchArguments` do alvo, então iniciar a cópia falha com `INVALID_STATE` em vez de controlar uma cópia configurada de outro jeito. |
 | Entrada do modelo | A mesma de um app iniciado pela engine: a árvore ocultada e capturas de tela. O que a cópia mostra, como as suas mensagens e documentos, chega ao seu provedor de modelo. |
 | Preenchimentos de segredo | Autorizados como em qualquer sessão. Veja [preenchimentos de segredo](#secret-fills). |
+
+</Fold>

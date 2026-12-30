@@ -40,10 +40,10 @@ test('applies a discount code', async ({ agent, screen }) => {
    tentativa, o runner salva a nova gravação, com `Redeem` no lugar de `Apply`.
 5. A próxima execução reproduz o passo inteiro sem chamada ao modelo.
 
-O replay nunca adivinha. Um controle gravado que não corresponde mais faz o agente
-assumir o passo, nunca leva a um toque no controle mais próximo. Veja
-[Como um replay funciona](/cache#how-a-replay-works) para saber como o
-replay faz a correspondência dos controles.
+O replay nunca adivinha. Um controle gravado que não corresponde mais faz o
+agente assumir o passo, nunca leva a um toque no controle mais próximo. Veja
+[Revise e edite gravações](/reference/config#review-and-edit-recordings) para
+saber como é feita a correspondência dos controles.
 
 ## O que o agente recebe
 
@@ -61,7 +61,7 @@ O prompt diz ao agente para não repetir essas ações, como um envio que já fo
 feito. Dois motivos de interrupção acrescentam um aviso:
 
 - `end-mismatch`: o resultado já aparecia antes de uma ação, um alerta
-  inesperado surgiu ou uma [verificação de replay](/cache#replay-checks) final
+  inesperado surgiu ou uma [verificação de replay](/reference/config#replay-checks) final
   falhou. Antes de o replay começar, uma gravação automática deixa o agente agir
   normalmente. Com uma gravação editada, ou depois de uma ação reproduzida, o
   agente só lê a tela para decidir se o passo teve efeito. Ele não pode enviar
@@ -71,19 +71,19 @@ feito. Dois motivos de interrupção acrescentam um aviso:
   algo parecido.
 
 As ações reproduzidas e a espera contam para os
-[orçamentos](/reference/agent#budgets) e o prazo do passo. A
-[página do cache](/cache#why-a-step-was-not-replayed) lista todos os motivos
-de interrupção. Quando o replay é interrompido antes da primeira ação, o
-passo é um cache miss, e o agente não assume no meio: ele o roda desde o
-início, sem nenhum aviso.
+[orçamentos](/reference/agent#budgets) e o prazo do passo. A [página do
+cache](/reference/config#why-a-step-was-not-replayed) lista todos os motivos de
+interrupção. Quando o replay é interrompido antes da primeira ação, o passo é um
+cache miss, e o agente não assume no meio: ele o roda desde o início, sem nenhum
+aviso.
 
 ## Como a gravação se repara sozinha
 
 No modo `read-write`, um passo corrigido salva uma gravação nova quando as
-[verificações de replay](/cache#replay-checks) dele passam e o teste passa. Caso
+[verificações de replay](/reference/config#replay-checks) dele passam e o teste passa. Caso
 contrário, a entrada desatualizada é removida, por exemplo se o passo falhou ou
 não tinha verificações válidas. Uma gravação que você [editou à
-mão](/cache#review-and-edit-recordings) nunca é sobrescrita nem removida.
+mão](/reference/config#review-and-edit-recordings) nunca é sobrescrita nem removida.
 
 Se a execução foi cancelada ou o modelo não pôde ser alcançado, a entrada
 existente fica intacta. Veja

@@ -416,10 +416,48 @@ inicialização.
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | o armazenamento em arquivos |
 
-[Reproduza passos gravados](/core#replay-recorded-steps) explica como a chave
-de uma gravação é formada e quando ela é salva.
+A chave de cada gravação é formada pelo `name` do contexto, pelo app, pelas
+configurações efetivas da engine, pelo nome do agente, pela instrução, pelos
+params e pela ocorrência dentro do contexto. Veja
+[Reproduza passos gravados](/core#replay-recorded-steps) para saber quando as
+entradas são salvas e como compartilhá-las entre hosts de preview.
 
 </Fold>
+
+## Várias inicializações em dispositivos
+
+Sem a opção `session`, cada `launch(mobile(...))` direto usa uma sessão própria
+do agent-device (`e2e-h<host>-p<pid>-<run id>-t<target>-0`) e nunca assume um
+dispositivo que outra inicialização ou um worker do `e2e run` detém.
+
+- Faça o boot de um dispositivo livre por inicialização, ou fixe cada
+  inicialização com `device`. Dentro de um teste do `e2e run`, deixe um
+  dispositivo livre com `--workers` localmente; na CI (`CI=true`), dispositivos
+  inicializados não fixados que sobram falham com `INVALID_CONFIG`, então defina
+  `device` em cada alvo e inicialização.
+- Uma inicialização fica com o dispositivo a partir do momento em que o app
+  dela abre. Para um app configurado só com `appPath`, chame
+  `context.app.install()` e `context.app.open()` antes de começar a próxima
+  inicialização, ou defina `device` em cada inicialização.
+- As sessões locais órfãs de processos encerrados à força são fechadas
+  automaticamente na próxima execução. Se `dispose()` não conseguir fechar uma
+  sessão em um processo que ainda está rodando, ele lança um erro que nomeia a
+  sessão; feche-a manualmente com
+  `agent-device close --session "SESSION"`:
+
+<CodeGroup>
+```bash npm
+npx agent-device close --session "SESSION"
+```
+
+```bash pnpm
+pnpm dlx agent-device close --session "SESSION"
+```
+
+```bash bun
+bunx agent-device close --session "SESSION"
+```
+</CodeGroup>
 
 ## Relacionados
 

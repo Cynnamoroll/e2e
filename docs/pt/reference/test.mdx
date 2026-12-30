@@ -1050,8 +1050,8 @@ describe('checkout', { serial: true }, () => {
   pulados em vez disso.
 - Se uma nova tentativa é interrompida ou nunca chega aos membros, eles mantêm
   os vereditos e as durações da última tentativa que os rodou.
-- Se um membro falha e `afterAll` também falha, o grupo para sem tentar
-  novamente. O relatório mantém a falha do membro e o erro do hook.
+- Se um membro falha e `afterAll` também falha, o grupo é interrompido sem
+  nova tentativa. O relatório mantém a falha do membro e o erro do hook.
 
 | Lança | Quando |
 | --- | --- |

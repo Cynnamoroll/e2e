@@ -77,6 +77,8 @@ export default {
 
 ## Referência
 
+<Fold>
+
 ### defineEngine
 
 Retorna a engine sem alterações, com os tipos `Resource`, `Platform`,
@@ -1052,8 +1054,8 @@ export interface EngineObserveOptions {
 Pixels de página inteira definem `ObservationPixels.scroll` como o quanto a
 página está rolada, em unidades lógicas, e `logicalWidth` como a largura da
 página, ou `scale` como os pixels de imagem por unidade lógica da página. O
-harness desloca o retângulo de cada nó por `scroll` para posicionar um `mask`
-de `toHaveScreenshot` na página.
+harness desloca o retângulo de cada nó por `scroll` para posicionar na página o
+que `toHaveScreenshot` recebe em `mask`.
 
 #### Árvores truncadas
 
@@ -2307,9 +2309,9 @@ provedor mantém.
 
 `screenshot` é obrigatório e retorna um PNG como um `Blob` do tipo
 `image/png`; o harness nomeia e escreve o arquivo. Capture a tela como está
-desenhada: o próprio harness pinta um `mask` de `toHaveScreenshot`.
-Com `options.fullPage`, capture a página inteira na
-densidade de uma captura de tela do viewport, e recorte-a em `options.clip`,
+desenhada: o próprio harness pinta por cima do que
+`toHaveScreenshot` recebe em `mask`. Com `options.fullPage`, capture a página
+inteira na densidade de uma captura de tela do viewport, e recorte-a em `options.clip`,
 em pixels CSS da página, quando um for passado. Um `clip` do viewport chega
 sem `fullPage`: o harness faz o recorte.
 
@@ -2669,6 +2671,8 @@ extend() {
   return { agentTools: { open_app: openAppTool(session) } };
 },
 ```
+
+</Fold>
 
 ## Relacionados
 

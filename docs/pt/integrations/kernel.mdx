@@ -11,6 +11,8 @@ description: "Rode testes web do e2e nos navegadores Chromium hospedados do Kern
 Cada slot de worker, ou cada tentativa, recebe o próprio Chromium hospedado.
 Os testes continuam iguais. Só o `browser` do alvo muda.
 
+<ExampleBanner slug="kernel" />
+
 ## Configuração
 
 Instale o provedor e o SDK do Kernel:
@@ -100,7 +102,7 @@ incluindo as sessões.
 ## Gravações
 
 Uma tentativa que grava [vídeo](/reference/config#video) recebe um replay do
-Kernel da tela do navegador, salvo como `video/replay.mp4` no diretório de
+Kernel da tela do navegador, salvo como `video/001.mp4` no diretório de
 artefatos da tentativa. O replay mostra a janela inteira, com as abas e a
 barra de endereços, no tamanho que o `viewport` do Kernel define.
 

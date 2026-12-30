@@ -1348,6 +1348,11 @@ trace: 'on', // default: 'retain-on-failure'
 - Funciona em toda engine.
   [O que uma página de trace contém](#what-a-trace-page-holds) lista as partes
   dela, e [Depurar uma execução](/debugging#traces) mostra uma.
+- O e2e escreve a página de um teste quando o teste termina, depois da última
+  nova tentativa dele, então você pode lê-la enquanto a execução continua. As
+  páginas de um grupo serial saem quando o grupo termina. Até a execução
+  terminar, a última linha da página diz que a execução ainda estava em
+  andamento, porque o `report.json` ainda não foi escrito.
 
 #### `video`
 
@@ -1382,9 +1387,9 @@ resolvem todos para `off`, ou para um modo de nova tentativa com
 
 | Gravador | Arquivos sob o diretório de artefatos da tentativa |
 | --- | --- |
-| Engine de navegador | `video/video.webm`, um segmento por página que a tentativa mostrou, os seguintes como `video/video-part<n>.webm`. [`web({ screencast })`](/reference/web#options) define o tamanho e a qualidade dos quadros |
-| Engine mobile, agent-device | `video/video.mp4` |
-| A gravação do próprio provedor ([`BrowserProvider.record`](/reference/web#recording-on-the-provider), [`DeviceProvider.record`](/mobile#hosted-devices)) | o arquivo que o provedor escreveu, como `video/<file>`: o do Kernel é `video/replay.mp4`. Ou um link para uma gravação que o serviço mantém, registrado com `url` no lugar de `path`; o runner nunca baixa essa gravação |
+| Engine de navegador | Arquivos numerados a partir de `video/001.webm`, um segmento por página que a tentativa mostrou. [`web({ screencast })`](/reference/web#options) define o tamanho e a qualidade dos quadros |
+| Engine mobile, agent-device | `video/001.mp4` |
+| A gravação do próprio provedor ([`BrowserProvider.record`](/reference/web#recording-on-the-provider), [`DeviceProvider.record`](/reference/mobile#hosted-devices)) | o arquivo que o provedor escreveu, salvo com o mesmo nome numerado, como `video/001.mp4`. Ou um link para uma gravação que o serviço mantém, registrado com `url` no lugar de `path`; o runner nunca baixa essa gravação |
 
 - Cada segmento traz `startedAt`, então `step.startedAt - artifact.startedAt`
   é o deslocamento de um passo dentro dele.
@@ -1803,17 +1808,22 @@ vez com o valor que quer que os testes recebam e encerra a dependência depois d
 `yield`. O código depois do `yield` roda quando os serviços não são mais
 necessários. `start` recebe
 `{ signal, services, projectRoot, env, notice, fail }`. `signal` é abortado
-quando a inicialização é cancelada, quando outro serviço falha enquanto este
-serviço ainda está iniciando, quando o serviço não faz yield dentro do
-`startupTimeout`, quando a limpeza depois do `yield` não termina dentro do
-`shutdownTimeout`, ou quando Ctrl+C é pressionado uma segunda vez no `e2e run`
-ou no `e2e explore` durante os testes ou enquanto os serviços estão sendo
-encerrados. Chame `notice(message)` para emitir uma linha de progresso, e chame
-`fail(cause)` para informar um crash inesperado depois do `yield`. No `e2e run`,
-`fail(cause)` faz os alvos dependentes com trabalho pendente falharem com
-`APP_UNREACHABLE` (ou com o código de erro da causa) e pula os testes deles na
-fila. No `e2e mcp` e no `e2e session`, a chamada registra um aviso, e a próxima
-sessão inicia o serviço de novo.
+quando a inicialização é cancelada (incluindo um `open_session` ou um
+`e2e session open` cancelado sem nenhuma outra sessão esperando), quando outro
+serviço falha enquanto este serviço ainda está iniciando, quando o serviço não
+faz yield dentro do `startupTimeout`, quando a limpeza depois do `yield` não
+termina dentro do `shutdownTimeout`, ou quando Ctrl+C é pressionado uma segunda
+vez no `e2e run` ou no `e2e explore` durante os testes ou enquanto os serviços
+estão sendo encerrados. Chame `notice(message)` para emitir uma linha de
+progresso (não inclua segredos nela), e chame `fail(cause)` para informar um
+crash inesperado depois do `yield`. No `e2e run`, `fail(cause)` faz os alvos
+dependentes com trabalho pendente falharem com `APP_UNREACHABLE` (ou com o
+código de erro do e2e da causa, quando não é um erro de teste) e pula os testes
+deles na fila. No `e2e mcp` e no `e2e session`, a chamada registra um aviso, e a
+próxima sessão inicia o serviço de novo. No `e2e run`, uma exceção não capturada
+ou uma rejeição não tratada em um serviço faz a execução falhar com
+`UNCAUGHT_ERROR`, interrompe todos os testes e serviços e faz o comando sair com
+código 3.
 
 Em um serviço, `startupTimeout` e `shutdownTimeout` são os tempos limite em
 milissegundos para iniciar (padrão 60000) e para encerrar (padrão 10000).
@@ -1844,7 +1854,8 @@ iniciados são encerrados na ordem inversa, antes dos serviços do `needs` deles
 - `e2e mcp` e `e2e session`: um serviço inicia quando a primeira sessão em um
   arquivo de configuração abre para um alvo que o usa, diretamente ou pelo
   `needs` de outro serviço, e é encerrado depois que toda sessão que o usa tiver
-  sido encerrada.
+  sido encerrada. Edições na configuração valem depois que a última sessão que
+  usa um serviço fecha e uma nova sessão abre.
 
 Se um serviço falha ao iniciar, o e2e cancela os serviços que ainda estão
 iniciando e encerra os que já iniciaram. No `e2e mcp` e no `e2e session`, os
@@ -1887,13 +1898,30 @@ completo.
 | `INVALID_CONFIG` | Ao carregar a configuração, `services` não é um objeto simples, uma entrada não é um objeto simples com uma função `start`, uma entrada tem uma chave desconhecida, `autoStart` não é um booleano, `needs` quebra as mesmas regras do `needs` de um alvo, um serviço é registrado sob dois nomes, os serviços precisam uns dos outros em um ciclo, ou o `app: { service }` de uma engine nomeia um serviço que não está em `services`. |
 | `UNSUPPORTED_CAPABILITY` | Um teste chama `launch()` em um alvo que precisa de um serviço com `autoStart: false` que esta execução não iniciou. |
 | `SERVICE_START_FAILED` | `start` lança um erro, termina sem fazer yield, não é um gerador assíncrono, ou não faz yield dentro do próprio `startupTimeout`. |
-| `INVALID_SERVICE_VALUE` | O valor do yield não é um objeto simples, contém um valor que não pode ser copiado, como uma instância de uma classe personalizada, ou contém uma função dentro de um map ou de um set. Veja [O que um serviço pode entregar pelo yield](/services#what-a-service-can-yield). |
+| `INVALID_SERVICE_VALUE` | O valor do yield não é um objeto simples, contém um valor que não pode ser copiado, como uma instância de uma classe personalizada, ou contém uma função dentro de um map ou de um set. Veja abaixo as regras do valor entregue pelo yield. |
 | `SERVICE_STOP_FAILED` | O código depois do `yield` lança um erro, faz yield uma segunda vez, ou não termina dentro do `shutdownTimeout` do serviço. |
 
 `defineService` retorna o serviço sem mudanças. Fazer yield de um valor que
 não pode ser copiado para os testes é um erro de tipo. Defina um serviço com
 `defineService` em vez de escrevê-lo direto em `services`, para que `services`
 em `start` seja tipado a partir de `needs`.
+
+**O que um serviço pode entregar pelo yield.** Faça yield de um objeto simples,
+que é copiado com
+[`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue):
+
+- Objetos simples, arrays, `Map` e `Set` podem se aninhar em qualquer
+  profundidade.
+- Strings, números, booleanos, bigints, `null`, `undefined`, `Date`, `RegExp`,
+  erros embutidos (como `TypeError`), `ArrayBuffer` e arrays tipados (como
+  `Buffer`) mantêm o tipo.
+- Funções funcionam em qualquer profundidade em objetos simples e arrays, mas
+  não dentro de um `Map` ou de um `Set`. Elas rodam com `this` definido como
+  `undefined` (envolva em uma arrow function os métodos que usam `this`), e os
+  argumentos e valores de retorno delas não podem conter funções.
+- Instâncias de classes personalizadas (incluindo subclasses personalizadas de
+  `Error`) passam nas verificações estruturais do TypeScript, mas falham na
+  inicialização com `INVALID_SERVICE_VALUE`.
 
 </Fold>
 
@@ -2200,8 +2228,8 @@ export default defineConfig({
 
 O modo ou as opções do cache de replay. No modo `read-write`, o cache de
 replay grava um `agent.act()` cujas
-[verificações de replay](/cache#replay-checks) passaram, assim que o teste
-passa.
+[verificações de replay](/reference/config#replay-checks) passaram, assim que o
+teste passa.
 
 ```ts
 cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },
@@ -2507,3 +2535,234 @@ desses é resolvido da mesma forma que o TypeScript o resolve:
   conteúdo já interpretado como export padrão.
 - Stack traces e locais de falha apontam para o código-fonte TypeScript, também
   através do source map de outro loader (`NODE_OPTIONS=--import tsx`).
+
+## Cache de replay
+
+Esta seção cobre os motivos de interrupção, os campos do relatório, os limites e
+o formato `.replay.yaml` do cache de replay. Para o uso no dia a dia e a
+configuração da CI, veja [Cache](/cache).
+
+### Por que um passo não foi reproduzido
+
+Cada passo `act` traz os detalhes do cache na
+[página de trace](/debugging#traces) e em `result.cache`.
+
+| Resumo da execução | `step.cache.mode` | Significado |
+| --- | --- | --- |
+| `replayed` | `self-finalized` | Reproduzido por completo sem chamada ao modelo. |
+| `handed off` | `agent-concluded` | O replay começou e depois o agente assumiu. |
+| `missed` | `missed` | Chamou o modelo desde o início, ou falhou com [`--strict-cache`](/cache#fail-on-a-stale-recording). |
+
+Quando um passo dá cache miss ou é passado para o agente, o trace mostra o
+motivo e em qual ação o replay foi interrompido. Uma gravação `truncated`
+nunca é reproduzida, então o reporter padrão também avisa isso na linha do
+passo até o passo mudar:
+
+```text
+   ✓ adds a note > agent.act "Add a note to the first row" 9.41s · 3 model calls · not replayed: truncated
+```
+
+| Motivo | O que aconteceu | O que fazer |
+| --- | --- | --- |
+| `no-entry` | Nenhuma gravação corresponde a este passo e aos parâmetros dele. | A próxima execução verificada que passar vai gravá-lo. |
+| `retry` | Novas tentativas pulam o replay e chamam o modelo (a menos que `--strict-cache` esteja ligado). | Nada. |
+| `invalid-entry` | A gravação está ilegível, é incompatível ou não pode usar os valores de entrada atuais com segurança. | Confira o detalhe do passo. Para um conflito de `unique()`, use valores de campo distintos e parâmetros comuns para os alvos. Limpe gravações ilegíveis com `npx e2e cache clear`. |
+| `truncated` | A gravação atingiu um limite de tamanho ou de ações ([Limites e lacunas](#limits-and-gaps)). | Divida o passo em objetivos menores, ou passe os segredos como referências `Secret`. |
+| `wrong-context` | O app começou em uma rota diferente da gravada. | Abra a mesma tela antes do passo. |
+| `target-not-found` | Um controle gravado não apareceu em 15 segundos (incluindo um toque, hover ou arrasto em um ponto cujo controle continuou oculto ou fora da área visível). | Se a UI mudou, a próxima execução que passar atualiza o cache. Dê rótulos aos controles sem nome ou coloque-os em contêineres com nome. |
+| `target-ambiguous` | Vários controles corresponderam onde a gravação esperava um (ou o número de controles correspondentes mudou). | Dê nomes distintos aos controles repetidos ou use dados de teste únicos. |
+| `gap` | Uma ação não pode ser reproduzida com segurança ([Limites e lacunas](#limits-and-gaps)). | Deixe o agente cuidar dela, ou passe valores estáveis por `params`. |
+| `action-failed` | Uma ação falhou, ou o replay não conseguiu ler a tela inteira antes da próxima ação. | Confira o trace. Em uma execução normal, o agente pode terminar as ações restantes. |
+| `action-uncertain` | Uma ação reproduzida falhou e pode ter tido efeito; o agente verifica a tela antes de agir. | Verifique o app. |
+| `viewport-changed` | Um toque, hover ou arrasto por coordenadas foi gravado com um viewport de outro tamanho. | Mantenha o tamanho do viewport constante. |
+| `end-mismatch` | O resultado já estava presente, um alerta inesperado apareceu ou as verificações finais falharam. Quando o resultado está visível antes de o replay começar, uma gravação automática deixa o agente agir normalmente. Depois de uma ação reproduzida ou com uma gravação editada, o agente só pode inspecionar o resultado. | Procure dados que sobraram, banners instáveis ou uma regressão real. |
+
+No relatório JSON, `step.cache.write` registra o que aconteceu com a entrada:
+
+| `step.cache.write` | Significado |
+| --- | --- |
+| `saved` | Gravada para as próximas execuções. |
+| `kept` | Entrada existente mantida como está, incluindo qualquer arquivo [que você editou](#review-and-edit-recordings). |
+| `unconfirmed` | Não salva porque o teste falhou antes que uma verificação posterior confirmasse o passo (incluindo um [`expect.soft`](/reference/expect#soft-assertions) que falhou). |
+| `evicted` | Apagada porque o replay falhou, precisou de reparo ou não foi confirmado antes de uma falha. Arquivos editados nunca são removidos, e uma execução em que não foi possível alcançar o modelo não remove nada; falhas do fluxo (`MODEL_OUTPUT_INVALID`, `CONTEXT_OVERFLOW`, `MODEL_REFUSED`, `STEP_TIMEOUT` ou uma falha em `afterEach`) removem entradas mesmo assim. |
+| `no-change` | Não salva porque o passo não tinha verificações de replay válidas, todas já eram verdadeiras antes do passo (incluindo passos que só mexem em um [iframe de origem cruzada](/reference/web#framelocator)), a engine não conseguiu confirmar que uma ação aconteceu, ou um alerta inesperado apareceu. |
+| `not-written` | Não salva porque o armazenamento do cache rejeitou a entrada ou não conseguiu escrevê-la (por exemplo, por passar do limite de tamanho). |
+
+### Limites e lacunas
+
+Uma gravação é marcada como `truncated` se um passo realizou mais de 50 ações,
+digitou uma string com mais de 4.096 caracteres (ou um segredo registrado
+diretamente), interagiu com um controle sem uma descrição utilizável ou agiu
+dentro de um contêiner cujo rótulo de identificação passa de 300 caracteres ou
+inclui um segredo que a execução passou a conhecer depois de ler a tela. Se a
+engine corta a árvore de acessibilidade, o e2e não grava o passo; reduza o que a
+tela mostra (por exemplo, filtrando uma tabela grande) antes de gravar de novo.
+
+O executor de decisão só grava um passo quando um único texto visível prova o
+resultado (uma mensagem de status, de alerta ou de log, um título ou um texto
+curto em um elemento com test ID).
+
+Algumas ações não podem ser reproduzidas com segurança e são marcadas como
+`gap`. A gravação termina na primeira lacuna, e é ali que o agente assume o
+passo durante o replay:
+
+- uma [ferramenta do projeto](/tools) que altera o estado, uma ferramenta do
+  projeto somente leitura cuja chamada não pode ser reproduzida
+  ([Execuções em cache](/tools#cached-runs)) ou uma ferramenta que um
+  [executor personalizado](/executors#replay-cache) traz por conta própria,
+- digitar um valor que o agente leu da tela (como um código de uso único ou
+  token recém-gerado) ou leu de uma captura de tela.
+
+Valores na instrução, em `params` ou compostos pelo agente (como uma data
+calculada a partir de “amanhã”) são reproduzidos sem alterações, então calcule
+datas relativas no teste e passe-as em `params`. Em um campo de código de uso
+único, ou no campo em foco em um passo que mostrou um campo assim, só é
+reproduzido um valor inteiro de dois ou mais caracteres que aparece literalmente
+na instrução ou em `params`; códigos digitados em caixas de dígitos separadas ou
+caracteres individuais inseridos com `press`/`pressKey` são uma lacuna.
+
+Com `--strict-cache`, qualquer gravação `truncated`, `gap`, passo não salvo ou
+ferramenta somente leitura que lançou um erro ou mudou a saída falha com
+`REPLAY_MISSING`. Divida o passo, passe os valores digitados em `params` ou
+controle essa parte com chamadas a `screen`. Só o armazenamento em arquivos
+embutido distingue uma chave do cache que mudou (`REPLAY_STALE`) de uma entrada
+ausente (`REPLAY_MISSING`).
+
+### Verificações de replay
+
+Cada entrada é um arquivo YAML em `.e2e/cache/`, com o nome formado pelo arquivo
+e pelo título do teste e por um hash curto, como
+`cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml`. As gravações contêm `prompt`,
+`verify`, os passos, as descrições dos alvos, o texto digitado, um resumo curto,
+as verificações de rota, as chamadas a ferramentas somente leitura (o nome, a
+entrada em texto puro e um hash da saída, não a própria saída), `metadata` e um
+checksum. Elas nunca armazenam prompts de sistema, transcrições, capturas de
+tela, árvores DOM nem os valores de segredos registrados.
+
+```yaml title=".e2e/cache/cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml (excerpt)"
+prompt: Add one item to the cart
+
+verify:
+  - role: status
+    check: exact
+    expected: 1 item
+
+  - testId: cart-row
+    withinTestId: cart-panel
+    check: count
+    expected: "1"
+
+  - role: button
+    name: Checkout
+    withinTestId: cart-panel
+    check: visible
+```
+
+| Campo | Significado |
+| --- | --- |
+| `testId`, `role` ou `text` | Como encontrar o elemento. Use exatamente um. |
+| `name` | Nome acessível, só junto com `role`. Obrigatório para uma verificação `visible` por papel. |
+| `withinTestId` | Test ID de um elemento pai dentro do qual buscar. |
+| `withinLabel` | Texto de identificação desse elemento pai (exige `withinTestId`). Protege resultados em linhas cujos IDs são reutilizados. |
+| `beforeLabel` | A mesma linha antes de o botão dela mudar (exige `withinLabel`), usada para detectar um resultado que já aconteceu. |
+| `check` | `visible`, `hidden`, `checked`, `unchecked`, `exact`, `contains`, `value` ou `count`. Em um elemento `testId` com texto ou um valor, `visible` não pode ser a única verificação do resultado. Gravações de asserções usam só `exact`, `checked` e `unchecked`. |
+| `expected` | O texto para `exact`/`contains`, o valor do campo para `value` ou um número inteiro entre aspas para `count`. |
+
+- Use `exact` para mensagens de resultado e combine `contains`, `hidden` ou um
+  `count` de zero com uma mudança positiva, para que uma tela vazia ou
+  `"Not paid"` não passe por engano.
+- Uma verificação que corresponde a mais de um elemento falha, exceto com
+  `hidden` e `count` (limite o escopo das contagens com `withinTestId`).
+
+### Revise e edite gravações
+
+Você pode editar `verify` e `steps` em um arquivo `.replay.yaml` à mão. Mudar
+qualquer valor gravado (não espaços em branco, comentários nem formatação)
+invalida o checksum no fim do arquivo e marca o arquivo como editado. O e2e
+continua reproduzindo o arquivo, nunca o sobrescreve nem o remove, e recorre ao
+modelo (ou falha com `--strict-cache`) se ele deixa de corresponder ao app.
+Apague o arquivo ou rode `e2e cache clear` para gravar o passo de novo. Não
+altere `metadata` nem o checksum.
+
+- **Correspondência de rotas:** as rotas comparam a origem, o caminho e os
+  parâmetros de consulta, ignorando IDs dinâmicos, tokens, timestamps e
+  fragmentos. Páginas na própria origem do seu app são comparadas só pelo
+  caminho, para que URLs de preview com `appIdentity` e `environment` em comum
+  correspondam.
+- **Correspondência de alvos:** o e2e prefere um test ID estável e único e
+  também verifica `actionLabel` (o nome acessível ou o texto visível), o
+  placeholder e o escopo de linha ou de diálogo (`withinTestId`, `within`). Para
+  diálogos do sistema cujo título muda entre versões do sistema operacional,
+  defina `alertText` no alvo para exigir o texto exato do diálogo.
+- **Caminhos intermediários (`onPath`):** o replay espera os caminhos
+  intermediários gravados antes de agir. Se o seu app gera uma nova URL em toda
+  execução (como um novo ID de pedido), divida a criação e a próxima ação em
+  passos `agent.act` separados.
+- **Tempos limite:** o replay espera até 15 segundos por ação. As verificações
+  finais compartilham o [`assertionTimeout`](#assertiontimeout) (5 segundos por
+  padrão), limitado pelo tempo restante do passo. Fora do modo estrito, o replay
+  reserva metade do tempo restante do passo (até 20 segundos) para o agente
+  inspecionar uma divergência.
+
+### Compartilhe o cache entre checkouts
+
+Aponte vários checkouts ou worktrees para uma única pasta compartilhada com
+`E2E_CACHE_DIR` ou `--cache-dir`, e defina o mesmo `projectId` (ou, no
+`package.json`, o `name`) em cada checkout:
+
+<CodeGroup>
+```bash npm
+E2E_CACHE_DIR=~/.cache/my-app/e2e npx e2e run
+```
+
+```bash pnpm
+E2E_CACHE_DIR=~/.cache/my-app/e2e pnpm exec e2e run
+```
+
+```bash bun
+E2E_CACHE_DIR=~/.cache/my-app/e2e bunx e2e run
+```
+</CodeGroup>
+
+- As escritas são atômicas, então execuções em paralelo podem compartilhar o
+  diretório. Uma execução que falha em qualquer checkout remove a entrada
+  compartilhada, e branches diferentes com a mesma identidade de app sobrescrevem
+  as entradas umas das outras.
+- Enquanto a substituição estiver definida, um cache commitado em `cache.dir`
+  não é lido. Mantenha um diretório por projeto para que o `--strict-cache` não
+  misture entradas de repositórios diferentes.
+
+### Substitua gravações em JSON
+
+Versões anteriores do `e2e` salvavam gravações em `.json`, que não são mais
+reproduzidas. Para migrar:
+
+1. Rode a sua suíte uma vez no modo `read-write` com um modelo.
+2. Faça commit dos novos arquivos `.replay.yaml`.
+3. Apague os arquivos `.json` antigos (não rode `e2e cache clear`, que apaga
+   tanto os arquivos `.json` quanto os `.replay.yaml`).
+
+### Verifique pagamentos durante o replay
+
+Use [`onAction`](/reference/agent#agent-act) para consultar uma API de teste
+tanto nas execuções sem cache quanto nas execuções em cache. Dê a cada tentativa
+uma finalização de compra isolada:
+
+```ts
+let paid = false;
+await agent.act('Pay invoice INV-731 in full', {
+  onBeforeAction() {
+    if (paid) throw new Error('Payment already settled');
+  },
+  async onAction() {
+    const charges = await checkout.settledCharges();
+    if (charges === null) return;
+    expect(charges).toEqual([{ invoice: 'INV-731', cents: 2500, status: 'paid' }]);
+    paid = true;
+  },
+});
+expect(paid).toBe(true);
+```
+
+Uma falha no hook interrompe o passo, e a verificação final detecta um passo que
+nunca enviou um pagamento.

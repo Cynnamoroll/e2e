@@ -31,6 +31,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, mais os [matchers de janela e de navegador](#browser-matchers) |
+| [`expect(candidate).toPassVideoReview(options)`](#video-assertions-experimental) | `Promise<void>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -43,6 +44,9 @@ test('checkout summary', async ({ app, screen }) => {
   (desktop, Electron e navegadores) também recebem `toHaveTitle`, e as telas
   com uma URL (web e Electron) também recebem `toHaveURL`
   ([matchers de janela e de navegador](#browser-matchers)).
+- Um trecho gravado também recebe
+  [`toPassVideoReview`](#video-assertions-experimental), depois que o arquivo de
+  teste importa `e2e/experimental/video-review`.
 - Qualquer outro argumento recebe os matchers de valor, inclusive uma promise.
   Aguarde a promise antes de passar o resultado dela para `expect`, ou
   verifique o resultado dela, valor ou rejeição, por meio de
@@ -167,7 +171,9 @@ estado que o navegador aplica, não apenas o atributo, como no Playwright:
 - Um controle dentro de um `<fieldset disabled>` está desabilitado, a menos
   que esteja no primeiro `<legend>` desse fieldset.
 - `aria-disabled="true"` em um ancestral desabilita os widgets abaixo desse
-  ancestral até que um `aria-disabled="false"` interrompa a cadeia.
+  ancestral até que um `aria-disabled="false"` interrompa a cadeia. Ao contrário
+  do Playwright, a cadeia segue os slots, então um controle inserido em um slot
+  dentro do wrapper `aria-disabled` de um componente também está desabilitado.
 - `aria-disabled` só conta em um papel que dá suporte a ele, como `button`,
   `link`, `textbox` ou `option`. Um `<div>`, um `<li>` ou um `<a>` sem `href`
   continua habilitado.
@@ -307,7 +313,9 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 - Sem normalização: quebras de linha e espaços no fim contam, e a mensagem de
   falha imprime o valor desse jeito.
 - O valor de um editor `contenteditable` é o texto renderizado dele, mantido
-  da mesma forma. Um editor vazio é lido como `''`.
+  da mesma forma. Um editor vazio é lido como `''`. No Chromium, uma linha em
+  branco digitada em um editor com `white-space: pre-wrap` pode ser lida como
+  duas quebras de linha.
 - Um controle que a plataforma informa sem valor, como um campo limpo em um
   dispositivo, é lido como `''`.
 - Na web, um `slider`, `spinbutton`, `progressbar`, `meter` ou `scrollbar`
@@ -325,9 +333,9 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 - Em um dispositivo, um nó lê o valor de acessibilidade que a plataforma
   informa. O Android descarta o valor de um nó não editável quando esse valor
   repete o rótulo do nó.
-- Qualquer outro nó sem valor, como um título ou um link, nunca satisfaz
-  `toHaveValue`, negado ou não. A mensagem diz
-  `no value (not a form control)`.
+- Qualquer outro nó sem valor, como um título, um link ou o rótulo de um campo
+  seguro, nunca satisfaz `toHaveValue`, negado ou não. A mensagem diz
+  `no value (not a form control, or a label of a secure field whose value is withheld)`.
 
 #### `toHaveAttribute`
 
@@ -435,7 +443,8 @@ As duas formas aceitam as [Opções de captura de tela](#screenshot-options).
 caixa da correspondência dele. Uma correspondência maior que o viewport é
 comparada inteira em uma engine que captura `fullPage`, e só a parte dentro do
 viewport nas outras engines ou quando a página passa do tamanho que o navegador
-captura em uma única captura de tela (16.384 pixels de lado no Electron).
+captura em uma única captura de tela (16.384 pixels de lado no Electron,
+16.777.216 pixels no total ou 32.768 de lado no Firefox e no WebKit).
 
 | Propriedade | Valor |
 | --- | --- |
@@ -447,13 +456,14 @@ captura em uma única captura de tela (16.384 pixels de lado no Electron).
 | `--update-snapshots`, `-u` | Uma captura de tela armazenada ausente ou diferente é escrita a partir de uma tela que fica parada, e o matcher passa |
 | `.not` | Passa assim que a tela difere; sem nada armazenado, é `ASSERTION_FAILED` |
 | Tolerância | Com `maxDiffPixels` e `maxDiffPixelRatio` definidos, o menor prevalece |
+| Correspondência ou máscara animada | Na web, a captura congela as animações, mas o e2e lê a caixa da correspondência e a caixa de cada `mask` na página em execução. Por isso, ele não consegue recortar nem mascarar um elemento que uma animação move. Uma correspondência que nunca fica parada à vista falha com `ASSERTION_FAILED`. Quando as capturas de tela nunca correspondem à armazenada nem entre si, a falha indica a correspondência ou a máscara que se moveu entre as duas últimas. Compare um contêiner que fica parado, cubra a área do elemento com `maskRegions` ou interrompa a animação antes |
 | [`ignoreSnapshots`](/reference/config#ignoresnapshots), `--ignore-snapshots` | O matcher e o `.not` dele verificam os argumentos e passam, sem ler a tela nem uma captura de tela armazenada |
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | Antes de a tela ser lida: um nome com separador de caminho, uma opção que o matcher não aceita (`animations`, `caret` do Playwright), `fullPage` ou `clip` em um localizador, ou um valor fora da faixa. Depois da primeira leitura: um `clip` sem nenhuma parte do viewport dentro dele |
 | `UNSUPPORTED_CAPABILITY` | `fullPage` em uma engine que não consegue capturar além do viewport, como a mobile e a desktop |
-| `ASSERTION_FAILED` | Uma captura de tela armazenada ausente, diferente ou da mesma execução, como na tabela acima |
+| `ASSERTION_FAILED` | Uma captura de tela armazenada ausente, diferente ou da mesma execução, uma tela que nunca fica parada ou uma correspondência animada, como na tabela acima |
 
 #### Opções de captura de tela
 
@@ -525,6 +535,139 @@ O tipo das opções é `ScreenshotOptions`.
   armazenado como o app o desenha.
 
 </Fold>
+
+### Asserções de vídeo (experimental)
+
+`await expect(candidate).toPassVideoReview({ reference, duration, native })`
+pergunta a um modelo da OpenAI que lê vídeo se uma ação gravada atende a um
+prompt. O matcher funciona com gravações da engine web (Chromium, Firefox e
+WebKit). Ele não funciona com gravações do Electron ou mobile, nem com uma
+gravação de navegador hospedado que é só um link.
+
+Importe `e2e/experimental/video-review` em cada arquivo de teste que usa o
+matcher. Sem esse import, o TypeScript rejeita a chamada, e rodá-la lança
+`UNSUPPORTED_CAPABILITY`. O import também exporta os tipos `VideoWindow`,
+`VideoAssertionOptions` e `VideoExpectation`. Uma release pode mudar ou remover
+este import.
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect } from 'e2e';
+import 'e2e/experimental/video-review';
+
+await expect(candidate).toPassVideoReview({
+  reference,
+  duration: 2800,
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'The checkout panel stays visible throughout the transition.',
+    allowUnredactedUpload: true,
+  },
+});
+```
+
+| Opção | Valor |
+| --- | --- |
+| `candidate`, `reference` | `{ videos, start }`. `videos` é o array que [`screen.stopRecording()`](/reference/screen#screen-stoprecording) retornou neste processo, sem alterações. `start` é onde a ação começa nessa gravação, em milissegundos inteiros |
+| `duration` | Quanto das duas gravações comparar, em milissegundos: de 200 a 10.000, em incrementos de 40 |
+| `native.provider` | O provedor de `@ai-sdk/openai` |
+| `native.model` | Um modelo que lê vídeo, como `gpt-6.3-astra` |
+| `native.prompt` | O que a versão candidata precisa fazer |
+| `native.allowUnredactedUpload` | Precisa ser `true` |
+
+<Warning>
+O provedor recebe o prompt e os dois trechos sem máscara, e a chamada pode gerar
+cobranças. Use este matcher só em um app de teste com dados de teste. Não o use
+em uma execução que controla uma conta real, como uma sessão MCP no seu próprio
+login: uma gravação pode mostrar dados reais de usuários que o e2e não consegue
+reconhecer. Veja
+[o que sai da sua máquina](/reference/security#outbound-connections).
+</Warning>
+
+| Veredito | `toPassVideoReview` | `not.toPassVideoReview` |
+| --- | --- | --- |
+| Sem defeito | Passa | `ASSERTION_FAILED` |
+| Defeito | `ASSERTION_FAILED` com o momento ou o intervalo de tempo depois de `start` | Passa |
+| Incerto | `ASSERTION_INCONCLUSIVE` | `ASSERTION_INCONCLUSIVE` |
+
+Cada falha inclui o motivo do modelo, em uma frase.
+
+Antes da primeira execução:
+
+- Instale `@ai-sdk/openai` 4.0.134 ou mais recente e `ai` 7.0.89 ou mais
+  recente, e defina `OPENAI_API_KEY`.
+- Defina `E2E_FFMPEG_PATH` com o caminho absoluto de um `ffmpeg` confiável com
+  `libx264` e `libvpx-vp9`, já que o gravador também o usa. Coloque o `ffprobe`
+  no mesmo diretório. O matcher nunca procura no `PATH`. Os dois programas leem
+  as gravações completas, sem máscara.
+- Rode o teste em um processo próprio, com uma configuração sem `secrets` nem
+  senha do app: `e2e run --config video.config.ts tests/motion.e2e.ts`. Depois
+  que uma configuração declara um segredo do app ou que o e2e descobre um, usado
+  ou não, o e2e recusa uploads até o processo terminar. Um valor passado só a
+  um `server()` por `env`, ou só por `app.headers`, não conta como segredo do
+  app. Declare-o também em `secrets`.
+
+<Accordion title="Limites, erros e limpeza das asserções de vídeo">
+
+**Limites**
+
+- Cada trecho precisa terminar até o momento em que você chama
+  `screen.stopRecording()` ou fecha a página gravada. O matcher não percebe uma
+  página que se fecha sozinha.
+- Cada gravação é um único WebM local de um app HTTP ou HTTPS, de até 1280 por
+  720 e 32 MiB. Para um viewport maior ou mais alto, grave em um tamanho menor
+  com `web({ screencast: { size } })`. As duas gravações precisam ter dimensões
+  iguais.
+- Cada gravação tem até 500 quadros, cerca de 19 segundos, incluindo o tempo
+  fora do trecho.
+- Cada trecho precisa de exatamente um quadro gravado a cada 40 ms, que é como a
+  engine web grava. O matcher recusa uma gravação com quadros faltando ou
+  sobrando ali, como a de um navegador hospedado com outra taxa de quadros,
+  antes de fazer qualquer upload.
+- O trecho começa no primeiro quadro gravado em `start` ou depois, então um
+  tempo informado pode estar até 39 ms adiantado.
+- Quando o navegador não envia uma imagem nova, o gravador repete a última. O
+  matcher não consegue distinguir essa parada da gravação de um congelamento do
+  app. Ele não gerencia nenhuma baseline.
+- Um veredito só conta quando o modelo leu um quadro sem recorte a cada 40 ms ao
+  longo do trecho.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | Uma opção ou gravação está fora dos limites, ou a chamada está dentro de um callback de `toPass` ou `expect.poll`, o que interrompe as novas tentativas |
+| `UNSUPPORTED_CAPABILITY` | Falta o import `e2e/experimental/video-review`, `E2E_FFMPEG_PATH` ou `ffprobe` |
+| `ACTION_FAILED` | O `ffmpeg` ou o `ffprobe` falhou ou rodou por mais de 15 segundos |
+| `POLICY_DENIED` | O processo declarou ou descobriu um segredo do app |
+| `MODEL_UNAVAILABLE` | O SDK ou o modelo não dá suporte a vídeo, ou a chave de API não está definida |
+| `MODEL_PROVIDER_FAILED` | O upload ou a revisão falhou, ou o provedor não confirmou a exclusão |
+| `MODEL_OUTPUT_INVALID`, `MODEL_REFUSED` | O modelo pulou quadros, não deu um veredito válido ou recusou |
+
+`expect.soft` guarda só um `ASSERTION_FAILED` até o teste terminar.
+
+**Execução**
+
+- Reserve tempo no teste para a preparação da mídia, mais até 15 segundos para o
+  upload, 60 para a revisão e 15 para a exclusão.
+- Uma nova tentativa do teste pode repetir o upload e a cobrança. Defina
+  `--retries 0` para evitar isso.
+
+**Limpeza**
+
+- O matcher exclui o arquivo enviado depois da revisão. Quando o teste atinge o
+  tempo limite ou é cancelado, o runner espera a exclusão. Se a exclusão falha,
+  o runner adiciona essa falha aos erros do teste no relatório. Um `e2e mcp` ou
+  `e2e session` cancelado informa essa falha quando a sessão fecha. Um processo
+  encerrado à força não consegue excluir o arquivo. O matcher pede ao provedor
+  que o arquivo expire depois de uma hora.
+- Se um upload falha sem uma resposta utilizável, o erro informa o nome do
+  arquivo enviado, caso o provedor o tenha salvado.
+- Se uma exclusão não é confirmada, o erro também traz o hash SHA-256 do ID do
+  arquivo enviado. Os provedores podem renomear arquivos, então calcule o hash
+  de cada ID de arquivo possível em UTF-8, sem quebra de linha no fim, para
+  encontrar o clipe.
+
+</Accordion>
 
 ### Matchers de navegador
 

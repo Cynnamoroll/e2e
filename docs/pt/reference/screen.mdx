@@ -172,8 +172,10 @@ Os nomes seguem as mesmas regras:
   `group` filho de um item de árvore, um `img`) acrescenta só o próprio rótulo
   ou `title`: uma aba que contém `Inbox <span role="status">3</span>` é
   `Inbox`.
-- Um `<input type="submit">` ou `type="reset"` sem `value` é lido como
-  `Submit` ou `Reset`.
+- Um `<input>` de tipo submit, reset ou button recebe o nome do
+  `aria-labelledby` ou do `aria-label`; senão, do `value`, nunca do `<label>`.
+  Sem `value`, um input submit ou reset é lido como `Submit` ou `Reset`, e um
+  input button recebe o nome do `title`.
 
 ##### Papéis em um dispositivo
 
@@ -188,10 +190,13 @@ não corresponde a nada em um celular.
 Um host de edição `contenteditable`, a raiz em que um editor TipTap,
 ProseMirror, Lexical ou Slate é renderizado, é um `textbox`.
 
-- O valor do host é o texto como renderizado. Enquanto o host tem o foco, a
-  `selection` dele é o texto selecionado dentro dele. O valor mantém espaços e
-  quebras de linha, então `toHaveValue` e `inputValue()` leem um editor com
-  `white-space: pre-wrap` como uma textarea.
+- O valor do host é o texto como renderizado (`innerText`). Enquanto o host tem
+  o foco, a `selection` dele é o texto selecionado dentro dele. O valor mantém
+  espaços e quebras de linha, então `toHaveValue` e `inputValue()` leem um
+  editor com `white-space: pre-wrap` quase como uma textarea.
+- No Chromium, uma linha em branco que `fill()` digita em um editor `pre-wrap`
+  pode ser lida como duas quebras de linha, então `toHaveValue` pode não
+  corresponder ao texto digitado.
 - Um editor vazio é lido como `''`: um editor que contém só o `<p><br></p>` ou
   o espaço sem quebra de largura zero com que o editor preenche uma linha
   vazia. Esse padding nunca faz parte de um valor.
@@ -314,9 +319,10 @@ screen.getByTestId(/total-budgeted$/);
 
 - Na web, `testId` é o valor do atributo de test id da engine
   (`web({ testIdAttribute })`, padrão `data-testid`).
-- Em um dispositivo, é o accessibility identifier ou o resource id. Sobre o
-  namespace, veja os
-  [resource ids do Android](/reference/mobile#capabilities) da engine mobile.
+- Em um dispositivo, é o accessibility identifier ou o resource id. Veja [Test
+  ids por framework](/reference/mobile#test-ids-by-framework) para saber como
+  cada framework de UI o define, e [Resource ids do
+  Android](/reference/mobile#capabilities) sobre o namespace.
 - Uma string corresponde ao id inteiro, diferenciando maiúsculas de
   minúsculas; uma `RegExp` testa o id.
 - `visible` é a única opção.
@@ -574,11 +580,17 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 - `label` dá nome ao passo e entra no nome do arquivo.
 - Uma captura de tela feita enquanto a página navega registra o documento
   exibido no momento.
+- Na web, uma captura de tela, inclusive `locator.screenshot()`, leva cada
+  animação finita baseada em tempo direto para o fim e a deixa ali. Uma animação
+  CSS dispara `animationend`, uma Web Animation dispara `finish`, e `finished` é
+  resolvida, então um toast que se remove quando a própria animação termina já
+  sumiu depois da captura. Animações controladas pela rolagem e animações com
+  velocidade zero ficam onde estão.
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | Uma opção desconhecida, um `clip` que não é um retângulo de tamanho positivo, ou um `clip` sem nada dentro do viewport ou da página. |
-| `UNSUPPORTED_CAPABILITY` | A engine não faz capturas de tela, `fullPage` em uma engine que não consegue capturar além do viewport, `clip` em uma engine sem `observe` ou cuja captura de tela não é PNG, ou, no Electron, uma página inteira com mais de 16.384 pixels de imagem em um dos lados (recorte a captura). |
+| `UNSUPPORTED_CAPABILITY` | A engine não faz capturas de tela, `fullPage` em uma engine que não consegue capturar além do viewport, `clip` em uma engine sem `observe` ou cuja captura de tela não é PNG, no Electron, uma página inteira com mais de 16.384 pixels de imagem em um dos lados, ou, no Firefox e no WebKit, uma página inteira com mais de 16.777.216 pixels de imagem ou mais de 32.768 em um dos lados (recorte a captura). |
 | `ACTION_FAILED` | No Chromium, a página ficou ocupada demais para ser capturada, como durante um script longo ou um widget de terceiros que nunca responde, até o tempo limite de ação. |
 | `POLICY_DENIED` | No Electron, a janela carregou outro documento enquanto a captura de tela era feita. |
 | `ENGINE_FAILURE` | A captura falhou. |
@@ -764,9 +776,9 @@ await screen.swipe({
 await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
 ```
 
-Passe `{ direction, distance?, duration? }` para rolar. Na web e no mobile,
-rola o contêiner sob o centro da tela, ou a tela inteira se não houver nenhum
-ali.
+Passe `{ direction, distance?, duration? }` para rolar. Na web, no Electron e no
+mobile, rola o contêiner sob o centro da tela, ou a tela inteira se não houver
+nenhum ali.
 
 - `direction` define para que lado o conteúdo se move, não o dedo. `'down'`
   revela o conteúdo abaixo.
@@ -780,16 +792,16 @@ valores maiores de `distance` se dividem em arrastos iguais. O conteúdo
 segue por inércia depois que o dedo sai da tela e pode ir além de
 `distance`, e uma `duration` mais curta o lança mais longe.
 
-Na web, o gesto de deslizar move o ponteiro para o centro da tela, envia um
-evento de roda do mouse para `distance` do contêiner e ignora `duration`.
-Mover o ponteiro pode acionar estados de hover. Dentro de um iframe,
-`distance` usa o tamanho do viewport, então chame
-[`locator.swipe()`](#swipe) no painel para rolar pelo tamanho do próprio
-painel. Com a emulação de tela sensível ao toque ativada
-([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)),
-envia arrastos por toque em vez de um evento de roda, sem mover o
-ponteiro, seguindo as regras de dispositivo acima (dentro de um iframe na web,
-`distance` continua usando o tamanho do viewport).
+Na web e no Electron, o gesto de deslizar move o ponteiro para o centro da tela,
+envia um evento de roda do mouse para `distance` do contêiner e ignora
+`duration`. Mover o ponteiro pode acionar estados de hover. Dentro de um iframe
+na web, `distance` usa o tamanho do viewport, então chame
+[`locator.swipe()`](#swipe) no painel para rolar pelo tamanho do próprio painel.
+Com a emulação de tela sensível ao toque ativada
+([web](/reference/web#touchscreen),
+[Electron](/reference/electron#touchscreen)), envia arrastos por toque em vez de
+um evento de roda, sem mover o ponteiro, seguindo as regras de dispositivo acima
+(dentro de um iframe na web, `distance` continua usando o tamanho do viewport).
 
 Passe `{ from, to, duration? }` para deslizar entre dois pontos do viewport,
 por exemplo para revelar as ações de uma linha ou fechar uma sheet. Ele roda
@@ -1331,6 +1343,9 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
   uma pausa é interrompida quando o prazo chega, e nenhum caractere é enviado
   depois dele.
 - O passo registra o localizador, não o texto, como em `fill`.
+- Na web e no Electron, um campo que já tem o foco recebe o texto na posição do
+  cursor de texto. Um input `email` ou `number` não tem uma posição de cursor
+  que possa ser definida, então o navegador decide onde o texto entra.
 
 | Lança | Quando |
 | --- | --- |
@@ -1446,6 +1461,11 @@ focus(options?: ActionOptions): Promise<void>;
 await screen.getByLabel('Email').focus();
 ```
 
+Na web e no Electron, um campo de texto, uma textarea ou um elemento
+contenteditable que não tinha o foco recebe o cursor de texto no fim do
+conteúdo. Um handler de foco da página que seleciona o conteúdo continua
+valendo.
+
 #### `blur`
 
 ```ts
@@ -1483,19 +1503,22 @@ await screen.getByLabel('Receipt').setInputFiles([]);
 ```
 
 Só na web. Um caminho é resolvido a partir da raiz do projeto. Passe um objeto
-simples só com os campos de `FilePayload`: `name: string`, `mimeType: string`
-e `buffer: Buffer`. Passe um payload ou um array de payloads; não misture
-caminhos e payloads em um array. O tamanho somado dos payloads precisa ser
-menor que 50 MiB. Para arquivos maiores, use um caminho se o alvo suportar a
-transferência de arquivos desse tamanho. Um array vazio limpa o campo e
-dispara `input` e `change`. Um botão que abre um seletor de arquivos aceita as
-mesmas entradas.
+simples só com os campos de `FilePayload`: `name: string`, `mimeType: string` e
+`buffer: Buffer`. Passe um payload ou um array de payloads; não misture caminhos
+e payloads em um array. O tamanho somado dos payloads precisa ser menor que 50
+MiB. Para arquivos maiores, use um caminho se o alvo suportar a transferência de
+arquivos desse tamanho. Um array vazio limpa o campo e dispara `input` e
+`change`. Um botão que abre um diálogo de escolha de arquivos aceita as mesmas
+entradas. A ação espera até que um input de arquivo esteja habilitado e não
+esteja inerte, e falha com `ACTION_FAILED` quando o tempo limite acaba.
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | Um caminho vazio ou ausente, um caminho sob um diretório que o runner não consegue percorrer, um payload inválido, caminhos e payloads misturados, ou payloads que somam 50 MiB ou mais. Passar vários arquivos para um input sem `multiple` também falha com esse código. |
 | `UNSUPPORTED_CAPABILITY` | Em um dispositivo, ou para payloads em uma engine que não declara `setInputFilePayloads`. |
-| `ACTION_FAILED` | Um botão que não abre nenhum seletor de arquivos. |
+| `ACTION_FAILED` | Um botão que não abre nenhum diálogo de escolha de arquivos, ou que abre um seletor da File System Access API (`showOpenFilePicker()`) no lugar de um input de arquivo. |
+
+<ExampleBanner slug="file-upload" />
 
 #### `dragTo`
 
@@ -1511,6 +1534,12 @@ Com a emulação de tela sensível ao toque ativada
 ([web](/reference/web#touchscreen),
 [Electron](/reference/electron#touchscreen)), `dragTo` envia eventos de toque
 e não inicia o arrastar e soltar do HTML (`draggable="true"`).
+
+Se o alvo da soltura está na página, mas fica oculto até a origem ser
+pressionada, localize-o com `getByTestId()` ou `screen.locator()`: uma consulta
+por papel pula elementos ocultos, então `dragTo` falha com `LOCATOR_NOT_FOUND`
+antes de pressionar. Um alvo que só entra na página quando a origem é
+pressionada não pode ser encontrado de nenhum dos dois jeitos.
 
 | Lança | Quando |
 | --- | --- |

@@ -5,25 +5,22 @@ description: "Rode agent.act e agent.assert por um modelo de decisão e um model
 "twitter:image": "https://e2e.com/docs/images/og/decision-models.png?v=bc0d69c206"
 ---
 
-`@e2e-dev/decision` roda `agent.act` e `agent.assert` por meio de um modelo
-de decisão em vez de um agente LLM. Para cada ação, o modelo de decisão
-escolhe uma operação e depois um elemento, a partir do objetivo, das ações
-recentes e da árvore semântica mais recente. Ele nunca escreve texto livre:
-um modelo de texto pequeno escreve os valores dos campos. O runner continua
-autorizando cada ação.
+`@e2e-dev/decision` roda `agent.act` e `agent.assert` com um modelo de decisão
+em vez de um agente LLM completo. Em cada passo, o modelo de decisão escolhe uma
+ação e um elemento de destino na árvore da tela, enquanto um modelo de texto
+pequeno escolhe o texto a digitar.
 
 Qualquer modelo de decisão do AI SDK que responda a perguntas `choice` com
-probabilidades funciona, como TypeSafe Jev ou OpenAI `gpt-6-luna` (incluindo
-instâncias de `evaluationModel()`). Passar uma string simples ou um modelo de
-linguagem padrão faz a validação da configuração falhar.
+probabilidades funciona (como TypeSafe Jev ou OpenAI `gpt-6-luna`). O mesmo
+pacote também oferece `decisionFilter()` para rodar somente os testes afetados
+em pull requests ([Filtros de testes](/filters)).
 
-O `decisionFilter()` do mesmo pacote roda somente os testes que um pull
-request pode afetar. Veja [Filtros de testes](/filters).
+<ExampleBanner slug="system-one" />
 
 ## Instale e configure
 
-Instale o pacote, um provedor de modelo de decisão e um provedor de modelo de
-texto. Modelos de decisão precisam do `ai` 7.0.134 ou posterior.
+Instale `@e2e-dev/decision` junto com um provedor de modelo de decisão e um
+provedor de modelo de texto (exige o `ai` 7.0.134 ou posterior):
 
 <CodeGroup>
 ```bash npm
@@ -39,16 +36,16 @@ bun add -d @e2e-dev/decision @ai-sdk/typesafe-ai @openrouter/ai-sdk-provider
 ```
 </CodeGroup>
 
-Defina o executor na entrada do agente:
+Configure `decisionExecutor` em `e2e.config.ts`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { decisionExecutor } from '@e2e-dev/decision';
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
 import { openrouter } from '@openrouter/ai-sdk-provider';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
@@ -58,10 +55,10 @@ export default {
       }),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-Os testes são chamadas comuns de `agent.act` e `agent.assert`:
+Os testes continuam sendo chamadas comuns de `agent.act` e `agent.assert`:
 
 ```ts title="tests/todos.e2e.ts"
 import { test } from '@e2e-dev/web';
@@ -77,8 +74,7 @@ test('adds a todo', async ({ screen, agent }) => {
 
 <Accordion title="Use o gpt-6-luna da OpenAI">
 
-Use o `@ai-sdk/openai` 4.0.90 ou posterior, que aceita a captura de tela de
-[visão](#vision). Defina `OPENAI_API_KEY`.
+Use o `@ai-sdk/openai` 4.0.90 ou posterior com `OPENAI_API_KEY`:
 
 <CodeGroup>
 ```bash npm
@@ -106,96 +102,50 @@ const executor = decisionExecutor({
 
 </Accordion>
 
-## O que o modelo pode fazer
+## Como ele roda os passos
 
-Cada turno oferece as operações que a engine suporta sobre os elementos da tela
-mais recente: `tap`, `type`, `typeSecret`, `submit`, `select`, `check`,
-`upload`, `hover`, `secondary_tap` (um clique com o botão direito),
-`double_tap`, `long_press`, `drag`, `scroll_to`, `scroll_up`, `scroll_down` e
-`back`. Hover, clique com o botão direito, arraste e rolagem até o elemento
-também alcançam nós rotulados que não são controles, como um card que abre um
-menu no hover, e um arraste pode ter qualquer um deles como destino. `tap`
-também alcança campos de texto, para abrir um seletor de data ou uma lista de
-sugestões. `upload` também alcança botões e links, para um botão de envio que
-abre um diálogo de escolha de arquivos. Enquanto um teclado virtual aparece em
-uma engine que consegue
-fechá-lo, como a engine mobile, o executor também oferece `dismiss_keyboard`,
-mesmo quando o teclado não está na árvore. Se uma tentativa de fechar o teclado,
-feita pelo agente ou reproduzida, pode ter movido a tela antes de falhar, o
-executor não oferece outra tentativa naquele passo até a engine informar que o
-teclado fechou e ele aparecer de novo.
+- **Ações:** cada turno escolhe entre as operações que a engine suporta (`tap`,
+  `type`, `typeSecret`, `submit`, `select`, `check`, `upload`, `hover`,
+  `secondary_tap`, `double_tap`, `long_press`, `drag`, rolagem, `back` e
+  `dismiss_keyboard` no mobile).
+- **Texto e segredos:** `textModel` (ou `agents.<name>.model`) fornece os
+  valores para `type`, os caminhos para `upload` e as respostas de `waitFor` e
+  `extract`. Isso inclui os valores de entrada novos de
+  [`unique()`](/reference/agent#unique). O ponto final que encerra uma instrução
+  não é digitado; coloque o valor entre aspas ou passe-o em `params` quando a
+  pontuação importar. Segredos só são preenchidos
+  por `typeSecret`, a partir de uma referência `Secret`, e campos de senha nunca
+  chegam ao modelo de texto, a menos que um script da página os esconda
+  ([onde a ocultação termina](/reference/security#where-redaction-stops)).
+- **Verificações de conclusão:** antes de encerrar um passo como `done` ou
+  `failed`, o executor faz uma única conferência extra na tela atualizada para
+  confirmar o resultado.
 
-Toda operação que age sobre um elemento pergunta pelo alvo dela, mesmo quando
-só um elemento se encaixa.
-Toda pergunta de alvo tem uma opção `none`, então um provedor sem um alvo
-adequado responde `none` em vez de recusar. `none` bloqueia o passo.
+## Limiares de confiança
 
-## Como o texto é digitado
-
-Quando o modelo de decisão escolhe `type`, o modelo de texto usa o objetivo, os
-parâmetros, o rótulo do campo e o texto da página para escolher o que digitar.
-Ele pode retornar uma string literal ou apontar para um [valor de entrada
-novo](/reference/agent#unique), para que o replay preencha o campo com o valor
-atual. Se o objetivo não fornecer nenhum valor, o modelo de decisão escolhe de
-novo.
-
-O ponto final que encerra uma instrução não é digitado, então
-`Add a todo named Buy coffee.` digita `Buy coffee`. Para digitar um valor que
-termina com ponto, coloque-o entre aspas, como em
-`Type "Done." into the note field`, coloque-o depois de dois-pontos e um espaço,
-como em `Type exactly: Done.`, ou passe-o em `params`. Dois-pontos de largura
-total (`：`) não precisam de espaço.
-
-Para `upload`, o modelo de texto lista os caminhos relativos ao projeto que o
-objetivo ou os parâmetros citam, e o runner autoriza cada um. A saída do modelo
-nunca vira um seletor, uma URL ou uma tecla.
-
-Campos de senha nunca chegam ao modelo de texto, a menos que um script da
-página esconda um deles do e2e. Nesse caso, o modelo de texto vê o valor do
-campo, e `type` pode preenchê-lo
-([onde a ocultação termina](/reference/security#where-redaction-stops)).
-Somente `typeSecret` preenche um segredo configurado, a partir da referência
-declarada dele.
-
-O modelo de texto também responde a `waitFor` e `extract`. Em vez de
-`textModel`, você pode definir `model` na entrada do agente. Sem nenhum dos
-dois, o executor nunca oferece `type`, `upload`, `tap_at` ou `type_at`.
-
-## Conclusão de um passo
-
-Quando o modelo de decisão diz `done` ou `failed`, o executor confere de novo,
-em uma tela atualizada, se a tarefa está de fato concluída (sem ver o
-raciocínio do modelo nem segredos). Resultados confirmados encerram o passo;
-uma alegação não confirmada volta ao modelo uma vez antes de o passo falhar ou
-ser bloqueado.
-
-## Limiares
-
-Os dois limiares ficam desligados por padrão, então o executor segue a escolha
-mais provável. Defina `minProbability` ou `minConfidence` para bloquear ações
-mais fracas, rejeitar verificações de conclusão mais fracas e fazer asserções
-mais fracas falharem como inconclusivas:
+Por padrão, o executor segue a escolha mais provável. Defina `minProbability`
+ou `minConfidence` para bloquear ações incertas e marcar asserções fracas como
+inconclusivas:
 
 ```ts title="Executor setup"
 const executor = decisionExecutor({ model, minProbability: 0.9, minConfidence: 0.8 });
 ```
 
-A probabilidade é a parcela da opção escolhida na distribuição das respostas.
-A confiança é a estatística do próprio provedor, 0 quando ele não informa
-nenhuma. A OpenAI arredonda as duas para duas casas decimais. Meça a acurácia
-nos seus próprios testes antes de definir um limiar.
+Meça a acurácia na sua suíte antes de aumentar os limiares (`confidence` é
+informada pelo provedor e assume `0` quando omitida).
 
 ## Visão
 
-`vision: true` adiciona uma captura de tela a cada observação. As
-asserções e as verificações de conclusão a veem, então o modelo pode avaliar
-conteúdo desenhado que a árvore não mostra. As perguntas de operação e de alvo
-leem somente a árvore. `agent.assert(..., { vision: true })` e
+Defina `vision: true` para incluir uma captura de tela nas asserções, nas
+verificações de conclusão e nas ações por pixel (`tap_at` / `type_at` para
+controles ausentes da árvore). `agent.assert(..., { vision: true })` e
 `vision: 'only'` também funcionam.
 
-O modelo precisa aceitar imagens e responder a perguntas `score`. O TypeSafe
-Jev faz isso com o `@ai-sdk/typesafe-ai` 3.0.19 ou posterior e uma chave de
-API da TypeSafe em `TYPESAFE_AI_API_KEY`:
+A visão exige um modelo de decisão que aceite imagens e perguntas `score` (como
+o TypeSafe Jev com o `@ai-sdk/typesafe-ai` 3.0.19 ou posterior e
+`TYPESAFE_AI_API_KEY`, ou `openai.decisionModel('gpt-6-luna')`). Mantenha
+`vision` desligado no Vercel AI Gateway, que rejeita capturas de tela para
+modelos de decisão.
 
 ```ts title="e2e.config.ts"
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
@@ -208,39 +158,12 @@ const executor = decisionExecutor({
 });
 ```
 
-`openai.decisionModel('gpt-6-luna')` também aceita imagens. O Vercel AI
-Gateway rejeita a captura de tela para todo modelo de decisão, então mantenha
-`vision` desligado nele.
-
-Com um modelo de texto, a visão também oferece `tap_at` para um controle que a
-árvore não lista. O modelo de texto nomeia o controle, como “a tecla 3 do
-teclado numérico”, e o modelo de decisão o encontra na captura de tela e depois
-em dois recortes ampliados. Um toque em um ponto custa quatro chamadas de
-decisão e uma chamada de texto, ou uma de cada para repetir um toque na mesma
-página.
-
-Se o teclado bloquear um toque por id e nem fechá-lo nem rolar a tela conseguir
-descobrir o controle, o executor pode mirar uma parte claramente visível do
-controle. Enquanto o teclado está visível, o executor localiza cada ponto na
-captura de tela atual. Ele descarta os pontos salvos, porque os controles podem
-se mover quando o teclado abre ou fecha. Se uma ação em um ponto falhar, o
-executor localiza aquele alvo de novo antes de tentar outra vez, mesmo que a
-captura de tela tenha mudado.
-
-Quando a engine consegue digitar no elemento que estiver em foco, a visão também
-oferece `type_at` para um campo desenhado. O modelo de texto nomeia o campo e o
-valor a partir do objetivo, o modelo de decisão encontra o campo na captura de
-tela, e o executor toca nele e digita o valor na posição do cursor de texto,
-depois de qualquer texto que já esteja ali. Isso custa duas chamadas de decisão
-e uma chamada de texto. Um toque que deu certo não consegue confirmar qual campo
-desenhado tem o foco. Se o layout puder se deslocar, prefira um campo listado e
-`type` por id.
-
 ## Opções do provedor
 
-Os `providerOptions` do executor vão em toda chamada de decisão, incluindo as
-verificações de conclusão, e chegam somente ao modelo de decisão. Use-os para
-opções como retenção zero de dados no Vercel AI Gateway:
+`decisionExecutor({ providerOptions })` se aplica somente às chamadas de decisão
+(por exemplo, retenção zero de dados ou fallbacks condicionais de modelo no
+Vercel AI Gateway), enquanto `agents.<name>.providerOptions` se aplica ao modelo
+de texto:
 
 ```ts title="Executor setup"
 import { gateway } from 'ai';
@@ -248,48 +171,30 @@ import { gateway } from 'ai';
 const executor = decisionExecutor({
   model: gateway.decisionModel('typesafe-ai/jev'),
   textModel: gateway('openai/gpt-6-luna-fast'),
-  providerOptions: { gateway: { zeroDataRetention: true } },
-});
-```
-
-O modelo de texto usa os `providerOptions` da entrada do agente, então uma
-configuração para um modelo, como uma lista de fallback do gateway, nunca
-chega ao outro.
-
-O AI Gateway pode rodar de novo uma decisão incerta em outro modelo. Adicione
-a entrada condicional a `gateway.models`; ela chega a toda chamada de decisão,
-e um fallback acionado gera cobrança pelos dois modelos:
-
-```ts title="Executor setup"
-const executor = decisionExecutor({
-  model: gateway.decisionModel('typesafe-ai/jev'),
-  textModel: gateway('openai/gpt-6-luna-fast'),
   providerOptions: {
-    gateway: { models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }] },
+    gateway: {
+      zeroDataRetention: true,
+      models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }],
+    },
   },
 });
 ```
 
-Quando o fallback é um modelo de decisão, os limiares continuam valendo: o
-executor lê as probabilidades e a confiança do modelo de fallback. Quando o
-fallback é um modelo de linguagem, como `openai/gpt-6-luna-fast`, ele responde
-com uma escolha e nenhuma distribuição. O executor aceita essa escolha com
-probabilidade 1 e confiança 0, então um limiar de `minConfidence` bloqueia
-toda resposta vinda do fallback.
+Um fallback para um modelo de linguagem retorna confiança `0`, então um limiar
+de `minConfidence` bloqueia as respostas encaminhadas a um fallback que não seja
+um modelo de decisão.
 
 ## Limites
 
-- Sem a ferramenta `navigate`: clique nos links dentro do app e coloque as URLs
-  no código do teste (`screen.navigate`).
-- Sem `listbox` de seleção múltipla nem `scrollUntil`, e `type_at` nunca limpa
-  um campo desenhado antes (serve para campos vazios).
+- Sem a ferramenta `navigate`: navegue com `screen.navigate()` no código do
+  teste ou clique nos links dentro do app.
+- Sem `listbox` de seleção múltipla nem `scrollUntil`, e `type_at` acrescenta o
+  texto sem limpar o que já existe em um campo desenhado.
 - O modelo de texto não vê capturas de tela, então não consegue ler instruções
-  que só existem como pixels desenhados (como uma instrução desenhada em um canvas).
-- Toda chamada de decisão e toda chamada de texto contam para `maxModelCalls`.
-- Três ações seguidas que falham ou não mudam nada bloqueiam o passo.
-- Cada pergunta tem no máximo 255 opções (o limite da TypeSafe); em páginas
-  enormes, os elementos visíveis vêm primeiro, para que o modelo possa rolar
-  até alcançar o resto.
+  que só existem em um canvas.
+- Toda chamada de decisão e toda chamada de texto contam para `maxModelCalls`, e
+  três ações seguidas que falham ou não mudam nada bloqueiam o passo.
+- As perguntas têm no máximo 255 opções (os elementos visíveis vêm primeiro).
 
 ## Próximos passos
 

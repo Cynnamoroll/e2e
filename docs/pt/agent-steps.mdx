@@ -1,167 +1,96 @@
 ---
 title: Como funcionam os passos do agente
-description: "Entenda como um passo do agente roda no e2e, do que o modelo de IA vê e de quais ações ele pode realizar até como um passo termina e quanto ele custa em chamadas ao modelo."
+description: "Entenda como um passo do agente roda no e2e, desde o que o modelo de IA vê e quais ações ele pode realizar até como um passo termina e quanto ele custa em chamadas ao modelo."
 "og:image": "https://e2e.com/docs/images/og/agent-steps.png?v=321767dc3b"
 "twitter:image": "https://e2e.com/docs/images/og/agent-steps.png?v=321767dc3b"
 ---
 
 Um passo do agente é uma chamada a `agent.act`, `agent.assert`,
-`agent.waitFor` ou `agent.extract`. O modelo lê a tela, pede ações e termina
-o passo com um veredito. Todo passo tem um prazo e um orçamento de chamadas
-ao modelo.
-
-## Quem faz o quê
-
-O executor escolhe as ações e retorna o veredito. O runner oculta os dados
-sensíveis da tela, autoriza e realiza cada ação, aplica os orçamentos,
-preenche os segredos e escreve o relatório. O agente embutido é o executor,
-a menos que a entrada do agente na configuração defina um
-[executor personalizado](/executors).
+`agent.waitFor` ou `agent.extract`. O modelo lê a tela com os dados sensíveis
+ocultados, pede ações que o runner autoriza e realiza, e termina com um veredito
+dentro do tempo limite e do orçamento de chamadas ao modelo do passo.
 
 ## O que o modelo vê
 
-Para `act`, o primeiro prompt traz a instrução, os parâmetros, os passos
-concluídos e um snapshot em texto da tela com os dados sensíveis ocultados:
-papéis, nomes, textos e estados. Ele não traz HTML bruto, cookies,
-cabeçalhos nem valores do ambiente. O valor de um campo de senha fica de fora,
-a menos que um script da página esconda o campo do e2e
-([onde a ocultação termina](/reference/security#where-redaction-stops)).
-Um valor de segredo configurado que aparece na tela vira `<secret:name>`.
-
-Depois de uma ação, o modelo recebe as mudanças na tela, ou um novo
-snapshot completo quando a maior parte da tela mudou. O id de um nó continua
-o mesmo enquanto o elemento dele existir. Uma ação que falha também retorna
-a tela atual, para que o modelo possa escolher a próxima ação.
-
-Os julgamentos padrão de `assert`, `waitFor` e `extract` veem a instrução,
-a tela atual e a localização da tela, e o `context` do agente, nunca os
-passos concluídos nem os resumos do agente que realiza as ações. Eles podem
-usar um [modelo juiz](/models#a-judge-of-its-own) separado. As asserções
-embutidas com exploração usam `agents.<name>.model`, mesmo quando `judge`
-está definido.
-
-`vision: true` adiciona uma captura de tela, e `vision: 'only'` avalia
-apenas a captura de tela. Veja a
-[referência do agente](/reference/agent#vision) para os modos. As capturas de
-tela mostram a tela como ela está, incluindo senhas quando o app as exibe
-([depois de um preenchimento de segredo](/reference/security#screenshots-after-a-secret-fill)).
+- **`agent.act`** vê a instrução, os parâmetros, os passos concluídos e um
+  snapshot em texto da tela com os dados sensíveis ocultados (papéis, nomes,
+  textos, estados; sem HTML bruto, cookies, cabeçalhos nem variáveis de
+  ambiente). Depois de cada ação, ele recebe o que mudou.
+- **`agent.assert`, `agent.waitFor` e `agent.extract`** veem só a instrução, a
+  tela atual e a localização dela, e o `context` do agente (não os passos
+  anteriores). Eles podem usar um [modelo juiz](/models#a-judge-of-its-own)
+  separado; as asserções com exploração (`explore: true`) usam o modelo
+  principal para poderem rolar a tela.
+- **Segredos e visão:** os valores de segredos configurados aparecem como
+  `<secret:name>`, e os valores de campos de senha são omitidos (a menos que um
+  script da página esconda o campo; veja
+  [onde a ocultação termina](/reference/security#where-redaction-stops)). Passar
+  `vision: true` ou `vision: 'only'` envia capturas de tela, que mostram a tela
+  como ela foi desenhada
+  ([depois de um preenchimento de segredo](/reference/security#screenshots-after-a-secret-fill)).
 
 ## O que o modelo pode fazer
 
-O agente recebe as ferramentas de ação que a engine do alvo suporta (`tap`,
-`type`, `press`, `select`, `scroll`, `navigate`, entrada de teclado no
-elemento em foco e ações de pixel por coordenadas quando a árvore de
-acessibilidade não basta). Veja a
-[referência das ferramentas](/reference/agent#pixel-tools-screenshot-and-the-point-verbs).
+O agente recebe as ferramentas de ação que a sua engine suporta (`tap`, `type`,
+`press`, `select`, `scroll`, `navigate`, entrada de teclado e ações de pixel
+quando a árvore não basta; veja as
+[ferramentas](/reference/agent#pixel-tools-screenshot-and-the-point-verbs)), além
+das [ferramentas do projeto](/tools) que você adicionar. Ações sobre um elemento
+têm tempo limite de 15 segundos.
 
-Para um parâmetro `Secret`, o modelo chama `type_secret` usando apenas o
-nome e a finalidade do segredo. O e2e valida o campo e digita ele mesmo o
-valor real, para que esse valor nunca entre em prompts, transcrições,
-relatórios ou traces de IA.
-
-Uma ação sobre um elemento tem tempo limite de 15 segundos. Você também pode
-expor operações personalizadas com [ferramentas do projeto](/tools).
-
-Para evitar envios duplicados, o agente embutido só clica uma vez em botões
-Save/Submit, a menos que a tela mostre claramente que o envio não deu certo
-(como um erro de validação) ou que o toque só fechou o teclado. Um
-salvamento silencioso, sem confirmação visível, pode terminar o passo como
-`failed`, então diga ao agente como confirmar o salvamento, por exemplo
-`"save the product, then
-confirm it appears in the product list"`.
-
-Uma proteção contra loops embutida detecta falhas repetidas, ciclos ou longas
-paradas em uma tela que não muda, e leva o agente a encerrar com um veredito
-antes de gastar o orçamento ou atingir o prazo.
-
-<Accordion title="Limites da proteção contra loops e vereditos no mesmo turno">
-- **Ações que falham:** o loop avisa depois de 3 ações seguidas que falharam e
-  pede um veredito depois de 5.
-- **Ações repetidas:** a mesma chamada gera um aviso depois de 3 vezes seguidas
-  sem resultado novo e um pedido de veredito depois de 5. Enquanto cada chamada
-  traz um resultado novo, como um contador que sobe, o agente recebe um único
-  aviso na 5ª vez, e o veredito é pedido depois de 12. Um relógio ou uma data
-  que mudam sozinhos não são resultados novos.
-- **Observações repetidas:** chamadas a `observe` ou `screenshot` geram um
-  aviso depois de 6 consultas à tela sem mudança na listagem, na localização
-  ou nas abas (veredito em 10), ou depois de 12 consultas seguidas no total,
-  mesmo quando a tela muda (veredito em 20).
-- **Vereditos no mesmo turno:** quando um passo só pede ações, o agente pode
-  enviar o veredito no mesmo turno da última ação para economizar uma chamada ao
-  modelo. O runner recusa esse veredito se uma ação anterior falhou ou se a
-  última ação não mudou nada. Durante a gravação, o agente é instruído a ler o
-  resultado antes de retornar um veredito. Um veredito enviado junto com a ação
-  pode fazer o passo passar, mas não pode fornecer [verificações de
-  replay](/cache).
-</Accordion>
-
-## Exploração em asserções
-
-Com `explore: true`, `agent.assert` pode rolar a tela e combinar evidências
-de vários viewports usando ferramentas somente leitura. O viewport fica onde
-a exploração termina. Use para conteúdo em outra parte da tela atual, e use
-`waitFor` para mudanças ao longo do tempo. Veja
-[exploração em asserções](/reference/agent#agent-assert) para as
-ferramentas, os orçamentos e os vereditos.
+- **Segredos:** para um parâmetro `Secret`, o modelo chama `type_secret` só pelo
+  nome, e o próprio runner valida o campo e digita o valor real.
+- **Botões de envio:** para evitar envios duplicados, o agente embutido toca em
+  Save/Submit só uma vez, a menos que a tela mostre claramente que o envio não
+  deu certo. Para um salvamento silencioso, sem banner, diga ao agente como
+  verificar o salvamento (por exemplo, `"save the
+  product, then confirm it appears in the list"`).
+- **Proteção contra loops:** se o agente fica parado ou repete ações que falham,
+  o e2e pede que ele termine com um veredito antes de gastar todo o orçamento.
 
 ## Como um passo termina
 
-Um passo termina com um de três vereditos:
+Todo passo termina com um de três vereditos:
 
-- `passed`: a tela mostra que o passo deu certo.
-- `failed`: a condição exigida é falsa ou não pode ser demonstrada.
-  Evidência insuficiente resulta em `ASSERTION_INCONCLUSIVE`.
-- `blocked`: um pré-requisito, o ambiente ou um limite interrompeu o passo
-  antes de um veredito sobre o produto. O código de erro define o código de
-  saída.
-
-Só `failed` e `blocked` trazem um código de erro.
+- `passed`: a tela prova que o passo deu certo.
+- `failed`: a condição é falsa ou faltam evidências (`ASSERTION_INCONCLUSIVE`).
+- `blocked`: um problema no ambiente, um pré-requisito ausente ou um limite de
+  orçamento interrompeu o passo.
 
 | Bloqueado por | Códigos | Saída |
 | --- | --- | ---: |
-| Uma credencial que o app rejeitou, ou uma que não está configurada | `AUTH_CREDENTIAL_INVALID`, `AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
-| Um ambiente fora do ar | `ENVIRONMENT_UNAVAILABLE` | 3 |
-| Dados pré-carregados ou um pré-requisito fora do produto que não existem | `SEED_DATA_MISSING`, `TEST_SETUP_FAILED` | 2 |
-| Um orçamento ou o relógio | `STEP_BUDGET_EXHAUSTED`, `STEP_TIMEOUT` | 1 |
-| Uma interação que o conjunto de ferramentas não consegue realizar | `AUTOMATION_UNSUPPORTED` | 1 |
+| Credencial inválida ou ausente | `AUTH_CREDENTIAL_INVALID`, `AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
+| Ambiente fora do ar | `ENVIRONMENT_UNAVAILABLE` | 3 |
+| Dados pré-carregados ou preparação ausentes | `SEED_DATA_MISSING`, `TEST_SETUP_FAILED` | 2 |
+| Orçamento ou tempo limite | `STEP_BUDGET_EXHAUSTED`, `STEP_TIMEOUT` | 1 |
+| Interação não suportada | `AUTOMATION_UNSUPPORTED` | 1 |
 
-A [referência de erros](/reference/errors#agenterror) lista todos os códigos
-que um veredito pode trazer.
+Veja [AgentError](/reference/errors#agenterror) para todos os códigos de erro de
+um veredito.
 
 ## Quanto custa um passo
 
-Cada chamada tem um orçamento de chamadas ao modelo e um tempo limite
-padrão. Veja [orçamentos](/reference/agent#budgets).
+Cada chamada tem um tempo limite e um orçamento de chamadas ao modelo
+([orçamentos](/reference/agent#budgets)):
 
-- `assert` sem exploração e `extract` fazem um julgamento, mais uma chamada
-  de reparo se a resposta vier malformada. Quando os dados não estão na
-  tela, `extract` falha com `ASSERTION_INCONCLUSIVE` e não retorna nenhum
-  placeholder.
-- `waitFor` não faz chamada ao modelo enquanto a tela e a localização da
-  tela continuam iguais.
-- Uma captura de tela adiciona tokens de entrada a cada chamada que a leva.
-  `act` pede uma captura apenas quando o snapshot em texto não basta.
-- O [cache de replay](/cache) reproduz os passos `act` que passaram, sem
-  chamadas ao modelo.
-- Com um [executor personalizado](/executors#what-the-executor-handles),
-  `assert` usa os orçamentos de `act`.
-
-Use `expect` para verificações exatas, e dê a cada `act` os passos rumo a um
-único [objetivo](/core-concepts#goals). Quando o provedor faz cache dos
-prompts, `--debug` mostra, por passo, a parcela dos tokens de entrada que
-veio do cache.
+- `assert` (sem `explore: true`) e `extract` fazem uma chamada ao modelo, mais
+  uma chamada de reparo se a saída vier malformada. Verificações de `assert` em
+  cache podem reutilizar a gravação delas em uma tela que não mudou, sem nenhuma
+  chamada ao modelo.
+- `waitFor` não chama o modelo enquanto a tela não muda.
+- Capturas de tela adicionam tokens de entrada; `act` só pede uma quando a
+  árvore em texto não basta.
+- O [cache de replay](/cache) reproduz, sem nenhuma chamada ao modelo, os
+  passos `agent.act` que passaram. Use `expect()` para verificações exatas.
 
 ## Divida um fluxo longo em objetivos
 
-Comece com uma chamada a `agent.act` para o comportamento em teste. Divida a
-chamada no ponto de uma transição significativa quando o próximo passo
-precisar de um estado conhecido (como a página de pagamento de uma
-finalização de compra longa), quando um fluxo longo arriscar estourar os
-orçamentos `maxSteps` ou `maxModelCalls`, ou quando uma falha no meio
-precisar de uma fronteira de passo própria. Explique por que a divisão é
-necessária e espere pelo estado de tela intermediário antes de continuar.
-Cada chamada tem seus próprios [orçamentos](/reference/agent#budgets) e pode
-ser reproduzida a partir da sua própria gravação.
+Comece com uma chamada a `agent.act` por comportamento. Divida em uma transição
+clara quando o próximo passo precisar de um estado de tela conhecido, quando um
+fluxo longo se aproximar de `maxSteps` ou `maxModelCalls`, ou quando você quiser
+uma fronteira de falha mais clara. Espere pelo estado intermediário entre as
+chamadas para que cada objetivo possa ser reproduzido a partir da própria
+gravação:
 
 ```ts title="Complete one checkout across two screens"
 import { expect, test } from 'e2e';
@@ -180,18 +109,13 @@ test('places an order with a saved card', async ({ agent, screen }) => {
 });
 ```
 
-- **Espere depois da preparação e faça as asserções no fim.** Quando a
-  preparação usa `agent.act`, termine a preparação com uma espera pelo estado
-  inicial e verifique o resultado final no bloco de asserções. Se o teste falhar
-  depois, essa espera também permite que o [cache de
-  replay](/cache#when-a-recording-is-written) mantenha os objetivos da
-  preparação.
-- **Siga o texto da UI.** Use os nomes de campos e botões mostrados na tela e
-  indique a ordem quando ela importar, como preencher os dados de envio,
-  escolher uma opção de entrega e depois fazer o pedido.
-- **Quando um objetivo falhar, torne a instrução mais precisa.** Termos que
-  todos os objetivos compartilham vão, em vez disso, para o
-  [`context`](/agents) do agente.
+- **Espere depois da preparação e faça as asserções no fim:** esperar pelo
+  estado inicial permite que o
+  [cache de replay](/cache#when-a-recording-is-written) mantenha os objetivos da
+  preparação mesmo que uma asserção posterior falhe.
+- **Use os rótulos da tela:** siga o texto exato dos campos e botões que os seus
+  usuários veem, e mova o vocabulário compartilhado do app para
+  [`agents.<name>.context`](/agents).
 
 ## Próximos passos
 

@@ -103,7 +103,7 @@ ferramentas configuradas em [execuções em cache](#cached-runs).
 ## Execuções em cache
 
 Um passo que chama uma ferramenta somente leitura (`mutates: false`) pode ser
-reproduzido do [cache](/cache#limits-and-gaps) sem chamar o modelo.
+reproduzido do [cache](/reference/config#limits-and-gaps) sem chamar o modelo.
 
 No replay, o e2e roda a ferramenta de novo com a entrada gravada e compara a
 nova saída com a gravada. Se a saída corresponde, o replay continua, inclusive
@@ -169,9 +169,8 @@ Para manter uma ferramenta somente leitura reproduzível:
   ferramentas do projeto não vão para o cache e chamam o modelo em toda
   execução. A entrada precisa ser JSON simples de no máximo 16 KB, com cada
   string de no máximo 4.096 caracteres, sem instâncias de classe (como um
-  `Date`) e sem valores lidos da tela, de uma captura de tela ou da data atual.
-  Caso contrário, o e2e grava a chamada como uma lacuna e encerra a gravação
-  ali.
+  `Date`) e sem valores lidos da tela ou de uma captura de tela. Caso
+  contrário, o e2e grava a chamada como uma lacuna e encerra a gravação ali.
 - **Retorne saídas estáveis em JSON simples.** Deixe de fora campos que mudam em
   toda execução e não importam para o passo, como timestamps ou ids gerados. Uma
   saída que contém um segredo configurado, ou valores que o JSON não comporta

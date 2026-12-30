@@ -14,10 +14,11 @@ de API direta, um servidor local ou sua [assinatura](/subscriptions). Na
 primeira vez, o `e2e init` escreve a configuração. Veja o
 [Início rápido](/quickstart#use-a-subscription-or-api-key).
 
-Testes sem passos do agente não precisam de modelo. O agente embutido precisa
-de um modelo com suporte a chamadas de ferramenta e a imagens.
-[Modelos de decisão](/decision-models) como Clef ou Jev rodam, em vez disso,
-em um executor personalizado.
+Testes sem passos do agente não precisam de modelo, exceto com o
+[`toPassVideoReview`](/reference/expect#video-assertions-experimental)
+experimental. O agente embutido precisa de um modelo com suporte a chamadas de
+ferramenta e a imagens. [Modelos de decisão](/decision-models) como Clef ou Jev
+rodam, em vez disso, em um executor personalizado.
 
 ## Escolha um gateway ou um provedor
 
@@ -49,14 +50,14 @@ e o valor de `model`. Onde um trecho de código define `agent`, use-o como
 [token OIDC da Vercel](#vercel-oidc-instead-of-a-key), sem chave.
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-} satisfies E2EConfig;
+});
 ```
   </Tab>
   <Tab title="OpenRouter">

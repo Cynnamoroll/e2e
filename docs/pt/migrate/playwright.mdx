@@ -185,6 +185,7 @@ chamadas declara `platforms: ['web']` e os outros alvos pulam esse teste.
 | Playwright | e2e |
 | --- | --- |
 | `page.goto(path)` | `screen.navigate(path)`, ou `screen.navigate(url, { timeout })` |
+| `page.goto('file://...')` | uma URL `file:` como `app.url`, depois `screen.navigate('about.html')` para um arquivo na mesma pasta. Veja [um arquivo como app](/reference/config#a-file-as-the-app) |
 | `page.goBack()`, `goForward()`, `reload()`, `url()`, `title()`, `setViewportSize()` | `screen.back()`, `forward()`, `reload()`, `url()`, `title()`; `context.setViewport()` |
 | `page.waitForURL(url)` | `screen.waitForURL(url)` com um glob, uma `RegExp` ou uma URL exata |
 | `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, anexada ao relatório; `fullPage` só na web e no Electron |
@@ -376,7 +377,7 @@ Playwright.
 | `--only-changed` | `--changed-since <ref>` com um [filtro de testes](/filters) em `filters` |
 | `page.$()`, `$eval()`, `elementHandle()`, valores de `evaluate` que não são JSON, `locator.page()` | Localizadores, e `screen.evaluate` com JSON na entrada e na saída, que o relatório registra e oculta. Passe `screen` para um page object |
 | Um diálogo sem handler, descartado silenciosamente | `context.onDialog('dismiss')`. Um `alert`, `confirm` ou `prompt` não tratado faz o próximo passo falhar |
-| `page.goto('data:...')`, `'file://...'` | `route.fulfill({ body, contentType: 'text/html' })` em uma URL do app. Só `http` e `https` abrem |
+| `page.goto('data:...')` | `route.fulfill({ body, contentType: 'text/html' })` em uma URL do app. Uma URL `data:` não abre |
 | `getByRole(role, { includeHidden })` | `screen.locator('role=button[include-hidden=true]')`. Uma consulta por papel segue a árvore de acessibilidade |
 | `--grep @smoke` para uma tag, uma regex posicional, `file:line:column` | `--tag smoke`; um glob ou um nome simples; `file:line` |
 | `getByTitle()` | `screen.locator('[title="Close"]')`. Um título é um atributo do DOM, então não tem consulta em `screen` |

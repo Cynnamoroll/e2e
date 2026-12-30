@@ -253,8 +253,11 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   `E2E_FFMPEG_PATH`, depois no build fixado que guardou em cache, depois no
   `ffmpeg` do `PATH`; se não encontra nenhum, a primeira gravação baixa do
   GitHub Releases um build fixado e verificado por SHA-256. Um download que
-  falha faz a gravação falhar com `BROWSER_INSTALL_FAILED`. Em máquinas offline
-  ou em plataformas sem um build fixado, defina `E2E_FFMPEG_PATH` ou coloque um
+  falha, ou que leva mais de 5 minutos, faz a gravação falhar com
+  `BROWSER_INSTALL_FAILED`, e a próxima gravação tenta de novo. Com o
+  [`launchTimeout`](/reference/config#launchtimeout) padrão de 60 segundos, o
+  início da gravação desiste de esperar antes disso. Em máquinas offline ou em
+  plataformas sem um build fixado, defina `E2E_FFMPEG_PATH` ou coloque um
   `ffmpeg` com suporte a VP9 no `PATH`.
 
 ```ts
@@ -551,13 +554,17 @@ web({ touchscreen: true }); // default: false
   arrasto, o gesto de deslizar termina ali, sem os arrastos restantes.
 - Um `dragTo()` por toque envia eventos de toque e não aciona o arrastar e
   soltar do HTML em elementos `draggable="true"`.
+- Um `longPress()` por toque põe um dedo na tela, espera `duration` e o levanta.
+  O Chromium headless não aciona o próprio gesto de toque longo nesse caso,
+  então o gesto termina como um toque: a página recebe `click` e nenhum
+  `contextmenu`, e um toque longo em um link abre o link.
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_CONFIG` | `touchscreen` não é um booleano, ou `touchscreen: true` está definido em um contexto persistente, como `connect.reconnectEndpoint` ou um provedor com `scope: 'attempt'`. |
 | `UNSUPPORTED_CAPABILITY` | `touchscreen: true` no Firefox ou no WebKit. |
 | `ACTION_FAILED` | Um gesto de deslizar por toque é curto demais para rolar, não tem espaço visível ou, em um gesto de deslizar sobre um elemento, começa sob outro elemento. Um gesto de deslizar entre dois pontos verifica só a distância. |
-| `ACTION_FAILED` | Um `dragTo()` por toque cujo alvo está fora da tela ou coberto quando a origem já está visível, já que `dragTo()` não rola até o alvo. |
+| `ACTION_FAILED` | Um `dragTo()` por toque cujo alvo está coberto ou não cabe na tela junto com a origem, já que `dragTo()` não rola depois que o dedo está na tela. |
 | `ACTION_FAILED` | Um toque, toque longo, arrasto ou gesto de deslizar interrompido pelo `timeout` da ação. O toque ativo é cancelado antes de a ação falhar. |
 
 #### `userAgent`
@@ -598,6 +605,8 @@ alias como `US/Pacific` roda como o fuso canônico correspondente.
 `web({ browser: 'webkit', timezoneId })` falha com `UNSUPPORTED_CAPABILITY` até
 que o WebKit do `e2e-browser` ofereça suporte à emulação completa de fuso
 horário.
+
+<ExampleBanner slug="calendar" />
 
 #### Emulação de mídia
 
@@ -855,6 +864,8 @@ Os erros são os mesmos na página e dentro de um frame:
 | `LOCATOR_NOT_FOUND` | Nenhum frame corresponde. |
 | `LOCATOR_AMBIGUOUS` | Vários elementos correspondem, mesmo que só um seja um iframe. |
 
+<ExampleBanner slug="iframes" />
+
 <a id="goto" />
 
 #### `navigate`
@@ -982,10 +993,13 @@ uma aba aberta em uma URL com `target="_blank"` ou `window.open(url)`.
 Quando o renderer de uma aba cai, as chamadas na aba falham de imediato com
 `ENGINE_FAILURE` até que `screen.reload()` ou `screen.navigate()` carregue uma
 nova página nela. Uma ação cuja entrada já foi enviada falha com
-`ACTION_FAILED`, pois a entrada pode ter chegado ao app. Chamadas via
-`frameLocator()` em um iframe de origem cruzada cujo renderer caiu também falham
-de imediato com `ENGINE_FAILURE`, até que o frame ou a página carregue um novo
-documento.
+`ACTION_FAILED`, pois a entrada pode ter chegado ao app. Enquanto houver uma aba
+cujo renderer caiu, `context.route()`, `context.unroute()`,
+`context.unrouteAll()`, `context.emulateMedia()`, `context.addInitScript()`,
+`context.clock`, `context.setNetwork()` e `context.storage.get()` falham do
+mesmo jeito. Chamadas via `frameLocator()` em um iframe de origem cruzada cujo
+renderer caiu também falham de imediato com `ENGINE_FAILURE`, até que o frame ou
+a página carregue um novo documento.
 
 | Lança | Quando |
 | --- | --- |
@@ -1153,7 +1167,8 @@ O `context` de um alvo web traz as operações que as abas dele compartilham. Us
 - `setViewport` dimensiona a aba ativa e toda aba aberta depois da chamada.
 - [`emulateMedia`](#media-emulation) muda a mídia em todas as abas abertas e
   futuras.
-- [`setNetwork`](#setnetwork) deixa offline toda aba e todo service worker.
+- [`setNetwork`](#setnetwork) deixa offline toda aba, todo shared worker e todo
+  service worker.
 - Uma aba que o app abre fica em segundo plano até que `activate` na tela
   dela a torne ativa. Veja [Abas](#tabs).
 - Toda chamada é um passo `context.<method>` registrado, como `context.route`.
@@ -1359,7 +1374,7 @@ export interface WebRoute {
 | --- | --- |
 | `method` | Como a página o enviou. |
 | `headers` | Nomes em minúsculas. Os cabeçalhos de cookie que o navegador adiciona por conta própria só aparecem quando uma rota intercepta a requisição, então sempre aparecem em `route.request`. |
-| `postData` | O corpo como texto. Ausente quando a requisição não tem corpo. |
+| `postData` | O corpo como texto. Ausente quando a requisição não tem corpo. No Chromium, o conteúdo de um arquivo lido do disco, como um definido com `setInputFiles()`, fica de fora de um corpo multipart, e um corpo que é só esse arquivo fica ausente, a menos que uma rota intercepte a requisição. |
 
 #### `unroute`
 
@@ -1705,6 +1720,10 @@ await screen.navigate('/');
 - O tamanho vale pelo resto da tentativa, inclusive depois de
   `app.open({ restart: true })` e `context.storage.clear()`.
 
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | Um tamanho que não é `{ width, height }` em pixels inteiros e não negativos. |
+
 #### `setNetwork`
 
 Deixa o navegador offline, ou de volta online, pelo resto da tentativa.
@@ -1719,9 +1738,10 @@ await context.setNetwork('online');
 
 - Offline, uma requisição que chega à rede falha como falharia sem conexão, e
   `navigator.onLine` é `false`. A página aberta recebe um evento `offline`.
-- Vale para todas as abas, para todas as abas abertas depois e para os service
-  workers da página. Mesmo assim, um service worker pode responder do próprio
-  cache, então `screen.reload()` carrega uma página que ele guardou em cache.
+- Vale para todas as abas, para todas as abas abertas depois e para os shared
+  workers e service workers da página. Mesmo assim, um service worker pode
+  responder do próprio cache, então `screen.reload()` carrega uma página que ele
+  guardou em cache.
 - O cache HTTP do navegador também continua respondendo, com uma resposta que
   ainda está válida. Uma navegação para uma página que nenhum cache guarda
   falha.
@@ -1863,6 +1883,8 @@ expect(csv).toContain('Invoice');
 Um gatilho que ainda está rodando quando o tempo limite chega falha com o tempo
 limite do passo. Um gatilho que lança um erro falha com o próprio erro.
 
+<ExampleBanner slug="file-upload" />
+
 #### `waitForDownloads`
 
 `waitForDownloads(trigger, { count })` chama o gatilho uma vez e retorna `count`
@@ -1905,6 +1927,9 @@ await context.clock.fastForward('30:00'); // jumps 30 minutes, firing each due t
 - O relógio cobre todas as abas e todos os frames, inclusive os que o app abre.
   Ele se mantém depois de navegações, de `app.open({ restart: true })` e de
   `context.storage.clear()`, e termina com a tentativa.
+- Depois de `setFixedTime`, `pauseAt` mantém a hora fixa nas páginas já abertas,
+  mas uma página carregada depois abandona essa hora e mostra a do relógio
+  pausado, como no Playwright.
 - Depois de `context.storage.clear()` ou de uma restauração de sessão, um relógio
   pausado ou fixo volta como estava. Um relógio em andamento perde o tempo
   real que passou antes da limpeza.
@@ -2266,9 +2291,9 @@ abas e a barra de endereços.
 `record` retorna um `ProviderRecording`. Quando a tentativa coleta o vídeo, o
 `stop` da gravação faz uma de duas coisas:
 
-- Escreve um arquivo no diretório recebido e retorna `{ file }`. O e2e
-  guarda o arquivo como `video/<file>` ao lado dos outros artefatos da
-  tentativa.
+- Escreve um arquivo no diretório recebido e retorna `{ file }`. O e2e guarda o
+  arquivo com um nome numerado, como `video/001.mp4`, ao lado dos outros
+  artefatos da tentativa.
 - Retorna `{ url, mediaType }` para uma gravação que o serviço guarda. O
   relatório tem um link para ela.
 

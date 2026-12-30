@@ -18,6 +18,8 @@ navegador configurado na primeira execução. Veja [Instalar
 navegadores](/reference/web#installing-browsers) para as plataformas, as origens
 dos downloads e a configuração na CI.
 
+<ExampleBanner slug="stripe" />
+
 ## Iniciar seu app
 
 Passe a URL do seu app para `web()` em `app.url`. `screen.navigate('/path')` é
@@ -129,10 +131,10 @@ senha é uma string simples, e o próprio `web()` a mantém fora dos relatórios
 dos logs e da entrada do modelo:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -143,7 +145,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewports
@@ -158,18 +160,18 @@ ferramenta [`resize_viewport`](/reference/agent#action-tools).
 1280 por 720. Adicione um alvo para cada tamanho:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Cada teste roda em cada alvo, com um resultado separado por nome de alvo, a

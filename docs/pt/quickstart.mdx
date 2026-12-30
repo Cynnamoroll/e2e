@@ -257,7 +257,7 @@ test('the agent opens General', async ({ app, agent, screen }) => {
 
   Cada teste inicia o app do zero antes do primeiro passo, então começa
   limpo, em vez de continuar de onde o anterior parou. `screen.locator` aceita
-  [seletores do agent-device](/mobile#control-the-device).
+  [seletores do agent-device](/reference/mobile#locator).
   </Tab>
 </Tabs>
 
@@ -299,11 +299,11 @@ tempos limite, novas tentativas, workers, gravação e reporters.
 
 <Accordion title="Exemplo de configuração com opções comuns">
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   // One dev server for both targets, reused when one already runs on the port.
   services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
@@ -315,7 +315,7 @@ export default {
   workers: 4,
   reporters: ['list', 'junit'],
   video: 'retain-on-failure',
-} satisfies E2EConfig;
+});
 ```
 
 `--target phone` roda um único alvo. Os dois alvos abrem o mesmo serviço `app`,

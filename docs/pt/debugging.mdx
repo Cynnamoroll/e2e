@@ -44,7 +44,8 @@ ou se mostrou instável ganha uma página de trace, `trace.md`, no diretório
 dele em `.e2e/results/`. Abra-a na pré-visualização de markdown de um editor
 para que os links dela funcionem. Ela lista cada passo com o que ele fez e,
 depois, o log do app, os últimos turnos do agente e a tela no momento da
-falha.
+falha. O e2e escreve a página assim que o teste termina, então você não precisa
+esperar o fim de uma execução longa.
 
 <Accordion title="Exemplo de página de trace">
 
@@ -245,14 +246,43 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 chamadas ao modelo, tokens, parcela do cache de prompt e custo, quando o
 provedor informa um. Veja [Saída de depuração](/reference/cli#debug-output).
 
-`--ai-trace` escreve cada chamada ao modelo em `.e2e/ai-trace.json` como um
-span do OpenTelemetry. Envie o arquivo para um backend do OpenTelemetry, como
-mostra [Saída](/reference/cli#output), para ver os prompts e as chamadas de
+`--ai-trace` escreve cada chamada ao modelo, exceto as de um filtro de testes ou
+de uma revisão de `toPassVideoReview`, em `.e2e/ai-trace.json` como um span do
+OpenTelemetry. Envie o arquivo para um backend do OpenTelemetry, como mostra
+[Saída](/reference/cli#output), para ver os prompts e as chamadas de
 ferramenta. Um passo reproduzido não faz
 chamada ao modelo e não deixa trace de IA, então `--no-cache` captura o fluxo
 inteiro no trace e descarta a hipótese de uma [gravação](/cache)
 desatualizada. [Como funcionam os passos do agente](/agent-steps) explica o
 que o modelo vê e o que ele pode fazer.
+
+## Testes instáveis
+
+Um teste que falha e depois passa em uma nova tentativa é marcado como `flaky`.
+Na CI, por padrão, o e2e tenta novamente os testes que falharam, então um teste
+pode passar no job e continuar não sendo confiável.
+
+Para reproduzir a instabilidade localmente, rode o teste várias vezes seguidas:
+
+<CodeGroup>
+```bash npm
+npx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash pnpm
+pnpm exec e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash bun
+bunx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+</CodeGroup>
+
+Adicione `--no-cache` se o teste tiver passos `agent.act` e você quiser que o
+modelo rode em cada repetição em vez de reproduzir a primeira, e `--video on`
+para gravar cada repetição e poder comparar uma execução que falhou com uma que
+passou. Na CI, `video: 'on-first-retry'` grava as novas tentativas sem gravar as
+primeiras execuções que passam.
 
 ## Próximos passos
 

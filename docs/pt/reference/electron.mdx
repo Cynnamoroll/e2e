@@ -268,6 +268,9 @@ export default {
   termina com o app encerrado. [`app.open({ restart: true })`](#open)
   reinicia o app com os mesmos dados, e `context.storage.clear()` esvazia o
   diretório e deixa o app fechado.
+- No macOS e no Linux, a engine finaliza a instância que o app inicia com o
+  `app.relaunch()` do Electron quando a instância antiga se encerra. Chame
+  `app.open()` para iniciar o app de novo.
 - [`screen.back()`](/reference/screen#screen-back) espera a página anterior
   no histórico dessa janela. Ele falha com `ACTION_FAILED` se não houver
   página anterior ou se a página não carregar. `screen.navigate()` rejeita com
@@ -278,7 +281,7 @@ export default {
 | `INVALID_CONFIG` | Ao carregar a configuração: um `app.url`, um `app.bundleId` ou `app.permissions`; nem `app.appPath` nem `executablePath`; ou uma entrada de `app.launchArguments` que pertence à engine (veja [Argumentos de inicialização](#launch-arguments)). |
 | `INVALID_CONFIG` | Quando o worker inicia: `app.appPath` não indica um app que o binário consiga rodar. A mensagem diz o que está errado com o caminho. |
 | `APP_NOT_OPEN` | O app se encerrou antes de abrir uma janela, ou logo depois de abrir a primeira. A mensagem cita as últimas linhas que o app escreveu no stderr; uma linha com mais de 500 caracteres mostra só o tamanho dela, e o mesmo vale para uma última linha sem quebra de linha no fim enquanto outro processo ainda mantém o stderr aberto. |
-| `APP_NOT_OPEN` | Nenhuma janela carregou uma página dentro do tempo da inicialização: o app não abriu nenhuma, as janelas dele não carregaram nada, ou o Electron nunca ficou pronto. A mensagem diz qual foi o caso e, no macOS, sugere `--use-mock-keychain` para um app que espera um prompt do keychain. |
+| `APP_NOT_OPEN` | Nenhuma janela carregou uma página dentro do tempo da inicialização: o app não abriu nenhuma, as janelas dele não carregaram nada ou não conseguiram carregar a página delas, ou o Electron nunca ficou pronto. A mensagem diz qual foi o caso, nomeia uma página que não carregou e, no macOS, sugere `--use-mock-keychain` para um app que espera um prompt do keychain. |
 | `ENGINE_FAILURE` | O sistema operacional se recusou a iniciar o binário. |
 
 #### Argumentos de inicialização
@@ -335,7 +338,7 @@ Nenhuma das duas camadas pode definir `ELECTRON_RUN_AS_NODE` nem
 | `locate` | Toda consulta de `screen`, e seletores CSS por [`screen.locator()`](/reference/context#screen-locator). |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `back`, `openApp`, `closeApp`, `reset` | `app.open()` inicia o app. `app.open({ restart: true })` inicia o app do zero. `app.close()` encerra o app. O agente pode alternar entre janelas e fechar todas menos a última. |
-| `artifacts` | Capturas de tela da janela, ou, com `fullPage`, da página inteira, e vídeo como `video/video.webm`. Uma gravação que um teste inicia depois, na mesma tentativa, é `video/video-part<n>.webm`. |
+| `artifacts` | Capturas de tela da janela, ou, com `fullPage`, da página inteira, e vídeo como `video/001.webm`. As gravações feitas com [`screen.startRecording()`](/reference/screen#screen-startrecording) vão para `recordings/001-<name>.webm`, `recordings/002-<name>.webm` e assim por diante. Quando um vídeo passa para uma janela muito maior, a parte seguinte recebe o próximo número ou, em uma gravação, termina em `-part<n>.webm`. |
 | `storage` | Não declarado. `test.setup` e `session:` não estão disponíveis. |
 
 </Fold>
@@ -495,16 +498,21 @@ await app.evaluate(({ dialog }, filePath) => {
   e arrays e objetos simples deles. Uma propriedade `undefined`, um número não
   finito, uma função, um `Date` ou uma instância de classe é recusado em vez
   de alterado no caminho, como no `evaluate` da engine web.
-- Uma promise é aguardada. O resultado volta como dados simples: uma função
-  ou um símbolo fica de fora, assim como uma referência de volta a um objeto
-  que contém essa referência e qualquer coisa aninhada a mais de 32 níveis de
-  profundidade. Um `bigint` volta como string, e um `Date` como a string JSON
-  dele.
+- Uma promise é aguardada. O resultado volta como dados simples: uma função ou
+  um símbolo fica de fora, assim como uma referência de volta a um objeto que
+  contém essa referência e qualquer coisa aninhada a mais de 32 níveis de
+  profundidade. Um `bigint` volta como string. Um valor com um método
+  `toJSON()`, como um `Date`, uma `URL` ou um `DOMRect`, volta como o que
+  `toJSON()` retorna. Um `Map`, um `Set`, um `Error` ou outra instância de
+  classe que voltaria sem nenhum campo, como um elemento do DOM ou uma
+  `NodeList`, é recusado: copie os campos de que você precisa para um objeto
+  simples, ou não retorne nada. Qualquer outra instância de classe volta como os
+  próprios campos enumeráveis, sem os valores entre eles que seriam recusados.
 
 | Lança | Quando |
 | --- | --- |
 | `POLICY_DENIED` | `arg` é ou contém um segredo. |
-| `INVALID_ARGUMENT` | `arg` não é JSON, `fn` não é uma função, ou `fn` não pode ser enviada como código-fonte. Passe uma arrow function ou uma expressão de função. |
+| `INVALID_ARGUMENT` | `arg` não é JSON, o resultado contém um `Map`, `Set`, `Error` ou instância de classe sem campos e sem `toJSON()`, `fn` não é uma função, ou `fn` não pode ser enviada como código-fonte. Passe uma arrow function ou uma expressão de função. |
 | `EVALUATE_FAILED` | `fn` lançou um erro. O erro traz a mensagem do erro lançado. |
 | `UNSUPPORTED_CAPABILITY` | O processo principal não abriu nenhum inspector, como acontece em um app empacotado com o fuse `EnableNodeCliInspectArguments` desativado. |
 | `APP_NOT_OPEN` | O app não está rodando, ou se encerrou enquanto `fn` rodava. |
@@ -616,8 +624,8 @@ expect(file.suggestedFilename).toBe('report.csv');
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` não é uma função. |
-| `ACTION_FAILED` | Nenhum download terminou a tempo. A mensagem é `no download finished within <n>ms; the trigger resolved after <m>ms`, `context.waitForDownload exceeded its timeout of <n>ms while its trigger ran` ou `no download finished within <n>ms: the app's main process did not answer` quando o processo principal está ocupado demais para responder. |
-| `ENGINE_FAILURE` | O download terminou sem ser concluído, como um que o app cancelou. |
+| `ACTION_FAILED` | Nenhum download terminou a tempo. A mensagem é `no download finished within <n>ms; the trigger resolved after <m>ms`, `context.waitForDownload exceeded its timeout of <n>ms while its trigger ran` ou `no download finished within <n>ms: the app's main process did not answer` quando o processo principal está ocupado demais para responder. Também quando o Electron interrompe o download, como faz quando o servidor responde com um status de erro: `download failed: Electron interrupted the download of <name> before it finished`. |
+| `ENGINE_FAILURE` | O app cancelou o download. |
 | `UNSUPPORTED_CAPABILITY` | O processo principal não abriu nenhum inspector, como acontece em um app empacotado com o fuse `EnableNodeCliInspectArguments` desativado: é ali que a engine lê os downloads do app. |
 
 #### `onDialog`
@@ -947,7 +955,7 @@ await settings.reload();
 | --- | --- |
 | `ACTION_FAILED` | `activate`, `evaluate` ou `reload` em uma janela que fechou, ou um `reload` cuja página não carrega. |
 | `POLICY_DENIED` | `evaluate` com um `arg` que é ou contém um segredo. |
-| `INVALID_ARGUMENT` | `evaluate` com um `arg` que não é JSON, ou com uma `fn` que não é uma função ou não pode ser enviada como código-fonte. |
+| `INVALID_ARGUMENT` | `evaluate` com um `arg` que não é JSON, um resultado que contém um `Map`, `Set`, `Error` ou instância de classe sem campos e sem `toJSON()`, ou uma `fn` que não é uma função ou não pode ser enviada como código-fonte. |
 | `EVALUATE_FAILED` | A função que `evaluate` rodou lançou um erro. |
 
 </Fold>
@@ -965,9 +973,12 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
 | Tema e idioma | `prefers-color-scheme` segue `nativeTheme` e o sistema operacional. Os textos da UI do Chromium seguem o idioma do sistema operacional; adicione `--lang=en-US` a `app.launchArguments` para fixar o inglês. |
 | Toque longo | Segura por 800 ms por padrão, em vez dos 500 ms da web. |
 | Upload | `setInputFiles` anexa arquivos por caminho, resolvido a partir da raiz do projeto, ou direto da memória, onde um arquivo mantém o `name` e o `mimeType` que você passa. Um arquivo da memória não tem caminho em disco, então `webUtils.getPathForFile()` retorna uma string vazia para ele: use um caminho de arquivo quando o app Electron precisar de um arquivo em disco. Funciona em um `<input>` de arquivo e em um botão que abre um diálogo de escolha de arquivos, e `[]` limpa um campo. Um campo com `webkitdirectory` recebe um diretório, sozinho, e fica com os arquivos dentro dele. Um caminho que não indica nenhum arquivo, um diretório para qualquer outro campo ou ao lado de outros caminhos, arquivos para um campo com `webkitdirectory`, ou um caminho que o sistema de arquivos não consegue consultar (um nome longo demais, um loop de links) é `INVALID_ARGUMENT`, assim como vários arquivos para um diálogo que aceita só um. |
+| Scripts de preload | O script `webPreferences.preload` de cada janela também roda uma vez na primeira página `about:blank` da janela, antes da página que a janela carrega, então os efeitos colaterais e as linhas de `app.logs` dele acontecem duas vezes. Pule os efeitos colaterais do script quando `location.href` for `'about:blank'`, a menos que a janela carregue `about:blank` de propósito. |
 | Renderers que caíram | Uma janela cujo renderer caiu faz as leituras e a entrada falharem com `APP_NOT_OPEN` até você recarregar essa janela com `screen.reload()` ou reiniciar o app. Uma queda também adiciona um erro a `app.errors` e ao `screen.errors` dessa janela. Veja [Logs do console e erros](#console-logs-and-errors). |
-| Vídeo | A gravação acompanha a janela ativa, inclusive depois de `app.open({ restart: true })`, e é salva como um único `.webm`. A codificação precisa do ffmpeg com VP9: o que `E2E_FFMPEG_PATH` indica; senão, o que a engine baixou antes e guarda no cache do e2e; senão, o que estiver no seu `PATH`; senão, um que a engine baixa na primeira gravação. Um download que falha, ou que leva mais de 5 minutos, faz a gravação falhar com `ELECTRON_INSTALL_FAILED`, e a próxima gravação tenta de novo. Em uma plataforma sem build para baixar, a gravação falha com `UNSUPPORTED_CAPABILITY` até você definir `E2E_FFMPEG_PATH`. |
+| Vídeo | A gravação acompanha a janela ativa, inclusive depois de `app.open({ restart: true })`, e é salva como um único `.webm`. Quando passa para uma janela mais de um quarto mais larga ou mais alta que o vídeo, a gravação continua em um novo `.webm` com tamanho suficiente para as duas janelas, então uma tela de abertura não encolhe a janela principal. A codificação precisa do ffmpeg com VP9: o que `E2E_FFMPEG_PATH` indica; senão, o que a engine baixou antes e guarda no cache do e2e; senão, o que estiver no seu `PATH`; senão, um que a engine baixa na primeira gravação. Um download que falha, ou que leva mais de 5 minutos, faz a gravação falhar com `ELECTRON_INSTALL_FAILED`, e a próxima gravação tenta de novo. Em uma plataforma sem build para baixar, a gravação falha com `UNSUPPORTED_CAPABILITY` até você definir `E2E_FFMPEG_PATH`. |
 | Modo headless | O Electron sempre abre janelas, a menos que o seu app as esconda, e `--headed` não tem efeito. Na CI no Linux, rode com `xvfb-run`. |
+| Janelas ocultas | A engine mantém todas as janelas desenhando, então capturas de tela e vídeo continuam funcionando depois que o seu app esconde uma janela. Por isso, a página de uma janela oculta continua informando `document.visibilityState` como `'visible'` e não recebe nenhum evento `visibilitychange`. Para testar o que acontece quando uma janela é escondida, verifique a janela a partir do processo principal, por exemplo com o `isVisible()` da janela em [`app.evaluate()`](#evaluate). Em um build com o fuse `EnableNodeCliInspectArguments` desativado, a engine não consegue manter as janelas desenhando, então, no Windows e no Linux, uma captura de tela ou um vídeo de uma janela oculta falha, a menos que o seu app defina `backgroundThrottling: false` para essa janela. |
+| Páginas muito longas | Uma captura de tela `fullPage` com mais de 16.384 pixels de imagem em um dos lados é recusada, porque o Chromium repete o topo da página além desse tamanho. Em vez disso, capture um `clip`. |
 
 ### Ainda não suportado
 
@@ -979,7 +990,9 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
   elemento não consegue receber foco. Em um app empacotado gerado com o fuse
   `EnableNodeCliInspectArguments` desativado, a engine encontra o elemento pela
   URL da página convidada, então a entrada também falha quando dois elementos
-  `<webview>` em uma mesma janela mostram a mesma URL.
+  `<webview>` em uma mesma janela mostram a mesma URL. A entrada de teclado para
+  a janela hospedeira enquanto o `<webview>` dela tem o foco, como depois de um
+  `tapAt()` dentro da página convidada, vai para a página convidada.
 - Rotas e cookies. Use `session.defaultSession` em
   [`app.evaluate()`](#evaluate) em vez disso.
 - Salvar e restaurar sessões.
