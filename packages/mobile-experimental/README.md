@@ -129,13 +129,32 @@ language of the device. The engine knows the English descriptions only. In
 another language a Compose tab or switch is a `group` that takes no name from
 its content, so find it by test ID or text there.
 
+### Values of Android sliders
+
+A `SeekBar`, a Compose `Slider`, or a progress bar whose app wrote no state has
+its position as its value: `30`, where Android says `30%`, `30.0`, or
+`30 percent.`. A state the app wrote stays the value as written: `4 of 5`,
+`0 seconds`, `30 dB`, `$120`.
+
+The engine tells the two apart by the form of the text, so two cases read
+wrong. A state of the app that ends in a full stop and holds the same number as
+the percentage reads as the position: `30 dB.` on a range of 0 to 100 reads
+`30`. And Compose writes its percentage in the language of the device: in
+Finnish, Japanese, Russian, and others where it does not end in a full stop or
+holds another sign, it stays the value as written (`30 prosenttia`).
+
 ### Android app launch
 
-Unlock the Android device before opening an app or deep link. The engine
-reports a locked screen before launching or restarting the app.
+Before it opens an app or deep link on Android, the engine turns on a display
+that is off and leaves a lock screen that takes only a swipe. It never enters a
+PIN, pattern, or password: unlock that device first. The engine reports its
+locked screen before launching or restarting the app.
 
 An emulator that the engine boots leaves its lock screen by itself, unless the
 lock has a PIN, pattern, or password.
+
+A session that opens while Android is still starting, as after the device or
+its system restarted, waits for it for up to 30 seconds.
 
 ### Swipes on a simulator and on Android
 
@@ -239,8 +258,10 @@ covers them. These parts differ:
   content](#names-of-android-controls), and the tabs and switches of Jetpack
   Compose have the `tab` and `switch` roles on a device set to English.
 - **Values, images, and toasts on Android:** a `SeekBar` or a Compose `Slider`
-  has its position as its value (`30`), an image that takes taps has the role
-  `button`, and the message of a toast is on the screen for as long as it shows.
+  has [its position as its value](#values-of-android-sliders) (`30`), an image
+  that takes taps has the role `button`, and the message of a toast is on the
+  screen for as long as it shows. A toast takes no touches, so a tap on its
+  message is refused as covered.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to

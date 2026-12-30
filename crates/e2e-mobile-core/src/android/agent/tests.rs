@@ -83,6 +83,9 @@ fn a_device_that_refuses_the_dex_runs_the_apk() {
     let services = adb.services();
     // The other version is removed first, since it cannot be replaced when it is newer.
     let steps: Vec<_> = services.iter().map(|service| service.split(['\0', ' ']).take(2).collect::<Vec<_>>().join(" ")).collect();
+    // In between it asks whether Android has started, which this device does not say.
+    let steps: Vec<_> =
+        steps.iter().filter(|step| *step != "abb_exec:activity get-current-user" && *step != "abb_exec:activity get-started-user-state").collect();
     assert_eq!(steps[..5], ["sync:", "abb_exec:package list", "abb_exec:package uninstall", "abb_exec:package install", "shell,v2,raw:am instrument"]);
 }
 
@@ -121,7 +124,11 @@ fn a_start_that_was_slow_or_lost_its_connection_installs_nothing() {
 fn a_server_that_came_up_and_cannot_be_reached_installs_nothing() {
     let adb = FakeAdb::refusing(
         |service| service.starts_with("localabstract:").then_some("closed"),
-        |service, stream| if service == "sync:" { take_push(stream) } else { host_until_closed(stream) },
+        |service, stream| match service {
+            "sync:" => take_push(stream),
+            shell if shell.starts_with("shell") => host_until_closed(stream),
+            _ => {}
+        },
     );
     let failure = Agent::start(adb.device(), &call(5000)).err().unwrap();
     assert_eq!((failure.code, failure.message.as_str()), (DriverErrorCode::EngineFailure, "test: ADB refused: closed"));
@@ -140,13 +147,58 @@ fn a_taken_uiautomation_place_is_waited_for() {
                 host_until_closed(stream);
             }
         }
-        _ => {
+        other if other.starts_with("localabstract:") => {
             while let Some((id, ..)) = request(stream) {
                 answer(stream, id, 0, false, &hello());
             }
         }
+        _ => {}
     });
     assert_eq!(Agent::start(adb.device(), &call(5000)).unwrap().0.hosting, Hosting::AppProcess);
+}
+
+/// A device that says of its user in front what `says` gives for each look, and whose server starts.
+fn starting(says: impl Fn(usize) -> &'static str + Send + Sync + 'static) -> FakeAdb {
+    let looks = AtomicUsize::new(0);
+    FakeAdb::new(move |service, stream| match service.replace('\0', " ").as_str() {
+        "sync:" => take_push(stream),
+        "abb_exec:activity get-current-user" => drop(stream.write_all(b"0")),
+        "abb_exec:activity get-started-user-state 0" => drop(stream.write_all(says(looks.fetch_add(1, Ordering::SeqCst)).as_bytes())),
+        shell if shell.starts_with("shell") => host_until_closed(stream),
+        other if other.starts_with("localabstract:") => {
+            while let Some((id, ..)) = request(stream) {
+                answer(stream, id, 0, false, &hello());
+            }
+        }
+        _ => {}
+    })
+}
+
+/// Its system server ended, as one that ran out of memory does, and Android takes some seconds to be back. Until then it
+/// turns the server down, or starts it and has no app to open.
+#[test]
+fn a_server_is_started_only_once_android_has() {
+    let adb = starting(|look| ["cmd: Can't find service: activity", "BOOTING", "RUNNING_LOCKED", "RUNNING_UNLOCKED"][look.min(3)]);
+    assert_eq!(Agent::start(adb.device(), &call(5000)).unwrap().0.hosting, Hosting::AppProcess);
+    let services = adb.services();
+    let looks = services.iter().take_while(|service| !service.contains("app_process")).filter(|service| service.contains("get-started-user-state"));
+    assert_eq!(looks.count(), 4, "{services:?}");
+    assert_eq!(services.iter().filter(|service| service.contains("app_process")).count(), 1, "{services:?}");
+}
+
+#[test]
+fn a_user_who_stays_locked_is_waited_for_a_moment_and_android_for_its_limit() {
+    let (moment, limit) = (Duration::from_millis(300), Duration::from_secs(5));
+    let adb = starting(|_| "RUNNING_LOCKED");
+    let agent = Agent { device: adb.device(), hosting: Hosting::AppProcess, link: None, requests: 0 };
+    let started = Instant::now();
+    agent.wait_for_android(limit, moment, &call(5000)).unwrap();
+    assert!((moment..limit).contains(&started.elapsed()), "a PIN holds no session up: {:?}", started.elapsed());
+
+    let adb = starting(|_| "BOOTING");
+    let agent = Agent { device: adb.device(), hosting: Hosting::AppProcess, link: None, requests: 0 };
+    let failure = agent.wait_for_android(moment, limit, &call(5000)).unwrap_err();
+    assert!(failure.retryable && failure.message.contains("still starting"), "{}", failure.message);
 }
 
 #[test]

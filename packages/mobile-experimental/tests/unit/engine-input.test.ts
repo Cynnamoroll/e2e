@@ -979,8 +979,13 @@ describe('deterministic actions', () => {
     return settingsWith(...ids, ...content);
   }
 
+  const TOAST: NodeFixture = { depth: 0, role: 'android.widget.Toast', viewId: 50, rect: { x: 125, y: 760, width: 140, height: 40 } };
+
+  const TOAST_TEXT: NodeFixture = { ...TOAST, depth: 1, role: 'android.widget.TextView', label: 'Saved to drafts', viewId: 51 };
+
   it.each([
     ['150 ms after content was added to the same screen', androidStage({ 1: LIST, 2: SHEET_BUTTON.rect!, 3: SHEET_BUTTON.rect! }), 350],
+    ['150 ms after a toast came up, whose nodes name no window', androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }, 'app', TOAST, TOAST_TEXT), 350],
     ['300 ms after another page took the place of the one before it', androidStage({ 7: LIST, 8: { ...LIST, y: 60 } }), 650],
     ['300 ms after a page came in over one that stays', androidStage({ 1: LIST, 2: SHEET_BUTTON.rect!, 9: LIST }), 650],
     ['300 ms after a page that waited off the screen moved in', androidStage({ 1: { ...LIST, x: -390 }, 2: SHEET_BUTTON.rect! }), 650],

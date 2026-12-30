@@ -184,7 +184,7 @@ fn front(package: &str, pid: i32, home: bool) -> Vec<u8> {
     Wire::default().text(package).text(package).int(pid).byte(home.into()).0
 }
 
-/// A phone on which every app starts, and which then has `shown` in front.
+/// A phone on which every app starts, and which then has `shown` in front. Its lock screen, when it has one, asks for a PIN.
 fn shows_after_a_start(locked: bool, shown: impl Fn(usize) -> Vec<u8> + Send + Sync + 'static) -> (FakeAdb, AndroidSession) {
     let looks = AtomicUsize::new(0);
     let service = |asked: &str, stream: &mut TcpStream| {
@@ -197,7 +197,7 @@ fn shows_after_a_start(locked: bool, shown: impl Fn(usize) -> Vec<u8> + Send + S
     };
     phone(service, move |operation, _| match operation {
         value if value == Operation::Foreground as u8 => shown(looks.fetch_add(1, Ordering::SeqCst)),
-        value if value == Operation::LockState as u8 => vec![locked.into(), 1, 0],
+        value if value == Operation::LockState as u8 => vec![locked.into(), 1, locked.into()],
         _ => Vec::new(),
     })
 }
@@ -226,6 +226,41 @@ fn a_locked_screen_refuses_an_app_relaunch_before_stopping_the_app() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, false));
     assert!(failure.hint.is_some_and(|hint| hint.contains("unlock")));
     assert!(commands(&adb).iter().all(|command| !command.starts_with("activity force-stop ") && !command.starts_with("activity start-activity ")));
+}
+
+/// A phone comes up with such a lock screen after its system server started again, and with a display that is off after a
+/// while by itself.
+#[test]
+fn a_lock_screen_that_asks_for_nothing_and_a_display_that_is_off_make_way_for_an_app() {
+    for asleep_only in [false, true] {
+        let dismissals = Arc::new(AtomicUsize::new(0));
+        let (sent, seen) = (dismissals.clone(), dismissals.clone());
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            let answer: &[u8] = match words(asked).as_deref() {
+                Some("window dismiss-keyguard") => {
+                    sent.fetch_add(1, Ordering::SeqCst);
+                    b""
+                }
+                Some(command) if command.starts_with("package resolve-activity") => b"dev.app/.Main",
+                _ => return false,
+            };
+            stream.write_all(answer).is_ok()
+        };
+        let (adb, mut session) = phone(service, move |operation, _| match operation {
+            value if value == Operation::LockState as u8 => {
+                // Android drops the first dismissal of a lock screen, which comes while the display still turns on.
+                let dismissed = seen.load(Ordering::SeqCst);
+                vec![(!asleep_only && dismissed < 2).into(), (dismissed > 0).into(), 0]
+            }
+            value if value == Operation::Foreground as u8 => front("dev.app", 7, false),
+            _ => Vec::new(),
+        });
+        session.open_app(&relaunch(), &call(5000)).unwrap();
+        assert_eq!(dismissals.load(Ordering::SeqCst), if asleep_only { 1 } else { 2 });
+        let ran = commands(&adb);
+        let at = |start: &str| ran.iter().position(|command| command.starts_with(start)).unwrap_or_else(|| panic!("no {start} in {ran:?}"));
+        assert!(at("window dismiss-keyguard") < at("activity force-stop "), "the app is ended only once it can open: {ran:?}");
+    }
 }
 
 #[test]

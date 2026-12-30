@@ -11,6 +11,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 
 /** Runs the server as the shell user under `app_process`, with a `UiAutomation` connected the way the `uiautomator` command does it. */
 public final class AppProcessMain {
@@ -24,6 +25,7 @@ public final class AppProcessMain {
       // The accessibility client makes a handler on the main looper: without one, the first event ends the process.
       Looper.prepareMainLooper();
       LocalServerSocket server = new LocalServerSocket(args[0]);
+      holdWindowManager();
       Core core = new Core(connect(), new ShellHost());
       System.out.println("e2e-ready");
       System.out.flush();
@@ -35,6 +37,23 @@ public final class AppProcessMain {
     System.out.flush();
     // The system frees the UiAutomation place of a process that is gone.
     System.exit(code);
+  }
+
+  /**
+   * Hands `WindowManagerGlobal` the window manager before a framework class asks it for one, as a `KeyguardManager` does when
+   * it is made. Left to look for itself, it reads the animator scale from `ApplicationSharedMemory` from Android 17 on, and
+   * throws in a process that was not started as an app.
+   */
+  private static void holdWindowManager() throws ReflectiveOperationException {
+    Field held;
+    try {
+      held = Class.forName("android.view.WindowManagerGlobal").getDeclaredField("sWindowManagerService");
+    } catch (NoSuchFieldException elsewhere) {
+      // An Android that keeps it under another name is left to its own look.
+      return;
+    }
+    held.setAccessible(true);
+    held.set(null, Screen.windowManager());
   }
 
   private static UiAutomation connect() throws Exception {

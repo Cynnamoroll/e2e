@@ -110,7 +110,10 @@ fn a_toast_is_read_over_the_app_and_takes_nothing_from_it() {
     toast.touchable = Bounds::default();
     let read = read(&tree(vec![toast, app]), false);
     assert_eq!(read.nodes.iter().map(|node| node.label.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("Saved to drafts")]);
-    assert_eq!(read.nodes.iter().map(|node| node.hittable).collect::<Vec<_>>(), [true; 4], "the button under the toast takes the tap");
+    let reached: Vec<_> = read.nodes.iter().map(|node| node.hittable).collect();
+    assert_eq!(reached, [true, true, false, false], "a tap on the toast goes through it to the button, which takes it");
+    let windows: Vec<_> = read.nodes.iter().map(|node| node.window_id.as_deref()).collect();
+    assert_eq!(windows, [Some("1"), Some("1"), None, None], "a toast is over the screen, and no window that takes its place");
     assert_eq!((read.app_bundle_id.as_deref(), read.truncated), (Some("dev.app"), false));
 }
 
@@ -130,6 +133,11 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
         (read.nodes[0].value.clone(), read.nodes[0].secure)
     });
     assert_eq!(values, [(Some("a@b.c".into()), false), (None, false), (None, true)]);
+
+    // The text of a field is its value and no name, so a description that reads the same is not dropped as a repeat of it.
+    let described = Node { description: Some("Name field".into()), ..field(0, "Name field") };
+    let named = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![described])]), false).nodes.remove(0);
+    assert_eq!((named.content_description.as_deref(), named.placeholder.as_deref()), (Some("Name field"), Some("Email")));
 
     // Android calls a field that is disabled or read-only not editable.
     let locked = |class: &str| Node { class: Some(class.into()), text: Some("Locked".into()), ..node(0, 0, [0, 0, 100, 100]) };
@@ -156,6 +164,10 @@ fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
         ("a Compose slider just off its start, which says 1 and not 0", slider([0.0, 1.0, 0.004], Some("1 percent."), None), None, "0.004"),
         ("a state its app wrote", slider([1.0, 5.0, 3.0], Some("3 stars"), Some("Rating")), Some("Rating"), "3 stars"),
         ("the same at the start of its range", slider([1.0, 5.0, 1.0], Some("1 star"), Some("Rating")), Some("Rating"), "1 star"),
+        ("a Compose slider at its start, in German", slider([0.0, 10.0, 0.0], Some("0\u{a0}Prozent."), None), None, "0"),
+        ("a unit at the start, where the number is the share too", slider([0.0, 60.0, 0.0], Some("0 seconds"), None), None, "0 seconds"),
+        ("the same a step on, where the share rounds to 2", slider([0.0, 60.0, 1.0], Some("1 seconds"), None), None, "1 seconds"),
+        ("a unit on a range of 0 to 100", slider([0.0, 100.0, 30.0], Some("30 dB"), None), None, "30 dB"),
         ("a state with a sign for its unit", slider([0.0, 500.0, 120.0], Some("$120"), None), None, "$120"),
         ("the same where the number is also the share", slider([0.0, 100.0, 50.0], Some("$50"), None), None, "$50"),
         ("a range far smaller than one", slider([0.0, 0.00001, 0.000004], None, None), None, "0.000004"),
@@ -197,11 +209,15 @@ fn what_a_disabled_control_holds_is_disabled_with_it() {
         node(2, bits::CHECKABLE, [300, 0, 400, 100]),
         node(1, bits::CLICKABLE, [0, 100, 500, 200]),
         node(2, 0, [0, 100, 500, 200]),
+        // A layout that turned off a gesture of its own, as a `SwipeRefreshLayout` does to stop a pull to refresh.
+        off(node(1, 0, [0, 200, 500, 600])),
+        node(2, 0, [0, 200, 500, 300]),
     ];
     let read = read(&disable_contents(tree(vec![window(APPLICATION, 1, "android", WHOLE, nodes)])), false);
     let enabled: Vec<bool> = read.nodes.iter().map(|node| node.enabled).collect();
-    assert_eq!(enabled, [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
-    assert!(!read.nodes[3].hittable && read.nodes[5].hittable);
+    assert_eq!(enabled[..9], [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
+    assert_eq!(enabled[9..], [false, true], "what a disabled layout holds is as live as before");
+    assert!(!read.nodes[3].hittable && read.nodes[5].hittable && read.nodes[10].hittable);
 }
 
 /// The tabs of react-native-tab-view, which draws each label twice and fades one of them out, and the page beside the open one.

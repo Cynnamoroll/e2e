@@ -148,16 +148,21 @@ pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
 /// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
 /// and its title is not, though both are grey and a tap on either does nothing. What takes a touch of its own, can be checked,
 /// or scrolls says so for itself, since a disabled group still passes touches on to what is in it.
+///
+/// Only a control hands its state down: a view that takes touches or can be checked, as a disabled menu row and a disabled
+/// `Pressable` of React Native both still say they do. A layout that is disabled and takes none has turned off a gesture of
+/// its own, as a `SwipeRefreshLayout` does to stop a pull to refresh, and what it holds is as live as before.
 pub fn disable_contents(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let parents = parents(&window.nodes);
-        let mut disabled: Vec<bool> = Vec::with_capacity(window.nodes.len());
+        let mut handed_down: Vec<bool> = Vec::with_capacity(window.nodes.len());
         for (node, parent) in window.nodes.iter_mut().zip(parents) {
-            let acts = takes_touches(node) || node.has(bits::CHECKABLE | bits::SCROLLABLE);
-            if !acts && parent.is_some_and(|parent| disabled[parent]) {
+            let is_control = takes_touches(node) || node.has(bits::CHECKABLE);
+            let inherits = !is_control && !node.has(bits::SCROLLABLE) && parent.is_some_and(|parent| handed_down[parent]);
+            if inherits {
                 node.bits &= !bits::ENABLED;
             }
-            disabled.push(!node.has(bits::ENABLED));
+            handed_down.push(inherits || is_control && !node.has(bits::ENABLED));
         }
     }
     tree
@@ -261,9 +266,17 @@ fn numbers(text: &str) -> Vec<f64> {
 
 impl Range {
     /// How far along the range the control stands, in hundredths.
-    fn percent(self) -> Option<f64> {
-        let span = f64::from(self.max) - f64::from(self.min);
-        (span > 0.0).then(|| (f64::from(self.current) - f64::from(self.min)) / span * 100.0)
+    fn share(self) -> Option<f32> {
+        let span = self.max - self.min;
+        (span > 0.0).then(|| ((self.current - self.min) / span).clamp(0.0, 1.0) * 100.0)
+    }
+
+    /// The percentage Compose says for where the control stands: 0 and 100 at the two ends alone, and from 1 to 99 anywhere
+    /// between them.
+    fn compose_percent(self) -> Option<f64> {
+        let share = self.share()?;
+        let is_at_an_end = share <= 0.0 || share >= 100.0;
+        Some(f64::from(if is_at_an_end { share } else { share.round().clamp(1.0, 99.0) }))
     }
 
     /// Whether `number` is where the control stands, give or take the few steps of a float that arithmetic on a range of
@@ -285,17 +298,29 @@ impl Range {
 
     /// Whether a state says no more than the range does, as the ones do that a toolkit writes when the app wrote none:
     /// "30%" of a `SeekBar`, "30 percent." of Compose, "30.0" of a Material 3 `Slider`. Words an app wrote stay its value:
-    /// "4 of 5", "Loud", "3 stars", "$120".
+    /// "4 of 5", "Loud", "3 stars", "$120", "0 seconds".
     ///
-    /// A percentage is told by its number, since Compose writes the word in the language of the device. It is less than one
-    /// off the share: a `SeekBar` rounds it, and Compose keeps it from 1 to 99 anywhere between the two ends. Beside the
-    /// number it holds words, a percent sign, and the marks of a right-to-left script, and no other sign. So "1 star" at the
-    /// start of a range of 1 to 5 and "$50" are no percentage, and "30 dB" on a range of 0 to 100 cannot be told from one.
+    /// A percentage is told by its number and its form, since Compose writes the word in the language of the device. A
+    /// `SeekBar` writes the share rounded, with a percent sign and no word. Compose writes the number of
+    /// [`Range::compose_percent`] in a sentence, which in most of its languages ends in a full stop ("30 percent.",
+    /// "30 Prozent."), and in three is the number with a percent sign. Beside the number a percentage holds words, a
+    /// percent sign, and the marks of a right-to-left script, and no other sign.
+    ///
+    /// So "0 seconds" at the start of a range and "30 dB" on a range of 0 to 100 stay the words of their app, as "$50"
+    /// does. What cannot be told from a percentage is a sentence of an app with the same number in it: "30 dB." on a range
+    /// of 0 to 100, "0 sec." at the start of any. And Compose keeps its words in a language whose sentence ends otherwise
+    /// or holds another sign: "30 prosenttia" in Finnish, "30パーセント。" in Japanese, "Процентов: 30." in Russian.
     fn is_restated_by(self, state: &str) -> bool {
+        const MARKS: [char; 3] = ['\u{200e}', '\u{200f}', '\u{61c}'];
         let [number] = numbers(state)[..] else { return false };
         let is_bare = state.trim().chars().all(|letter| letter.is_ascii_digit() || ['.', ',', '-', '\u{2212}'].contains(&letter));
-        let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,\u{200e}\u{200f}\u{61c}".contains(letter);
-        let is_percentage = state.chars().all(writes_percent) && self.percent().is_some_and(|percent| (number - percent).abs() < 1.0);
+        let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,".contains(letter) || MARKS.contains(&letter);
+        let has_sign = state.contains(['%', '\u{66a}']);
+        let is_sentence = state.trim_end_matches(|letter: char| letter.is_whitespace() || MARKS.contains(&letter)).ends_with('.');
+        let is_rounded = self.share().is_some_and(|share| (number - f64::from(share)).abs() <= 0.5);
+        let is_of_seek_bar = has_sign && !state.chars().any(char::is_alphabetic) && is_rounded;
+        let is_of_compose = (has_sign || is_sentence) && self.compose_percent() == Some(number);
+        let is_percentage = state.chars().all(writes_percent) && (is_of_seek_bar || is_of_compose);
         is_percentage || is_bare && self.is_at(number)
     }
 
@@ -330,15 +355,18 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
     let hint_showing = node.has(bits::HINT_SHOWING);
     let (description, state) = spoken(node);
     let label = node.text.clone().or_else(|| description.clone());
+    let is_field = editable || node.class.as_deref().is_some_and(is_field);
     let value = match () {
         () if secure => None,
-        () if editable || node.class.as_deref().is_some_and(is_field) => node.text.clone().filter(|_| !hint_showing),
+        () if is_field => node.text.clone().filter(|_| !hint_showing),
         () => state,
     };
+    // The text of a field is its value and no name, so a description that reads the same still names it, and its hint does not.
+    let is_repeat = |description: &String| label.as_ref() == Some(description) && !(is_field && node.text.is_some());
     let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };
     RawNode {
         role_description: node.role_description.clone(),
-        content_description: description.filter(|description| label.as_ref() != Some(description)),
+        content_description: description.filter(|description| !is_repeat(description)),
         label,
         value,
         identifier: node.resource_id.clone(),
@@ -360,12 +388,19 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         invisible: !node.has(bits::VISIBLE),
         actions: node.actions.clone(),
         view_id: Some(node.view),
-        window_id: Some(window.id.to_string()),
+        window_id: stands_for_the_screen(window).then(|| window.id.to_string()),
         window_title: window.title.clone(),
         bundle_id: node.package.clone().filter(|package| Some(package.as_str()) != app),
         on_keyboard: window.kind == INPUT_METHOD,
         ..RawNode::new(index, node.depth, node.class.clone().unwrap_or_else(|| "android.view.View".into()))
     }
+}
+
+/// Whether a window can take the place of the screen, which the engine tells by the windows its nodes name. A toast takes
+/// no touch anywhere: it is over the screen for a moment, and the screen under it is the one that was there.
+fn stands_for_the_screen(window: &Window) -> bool {
+    let Bounds { left, top, right, bottom } = window.touchable;
+    left < right && top < bottom
 }
 
 /// Whether a window holds an app or what took its place, and is no bar around one.
@@ -442,7 +477,8 @@ fn keyboard(tree: &Tree, geometry: &Geometry) -> KeyboardInfo {
     }
 }
 
-/// Whether a tap at each node's center reaches it, in the order of `nodes`.
+/// Whether a tap at each node's center reaches it, in the order of `nodes`. A window takes a touch only where it says it
+/// does, and a toast does nowhere: a tap on its text goes through to the app under it.
 fn hittable(tree: &Tree) -> Vec<bool> {
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let mut answers = Vec::new();
@@ -451,7 +487,7 @@ fn hittable(tree: &Tree) -> Vec<bool> {
         for (at, node) in window.nodes.iter().enumerate() {
             let center = center(&node.bounds);
             let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, center) && contains(&screen, center);
-            answers.push(is_shown && !front.covers(at));
+            answers.push(is_shown && contains(&window.touchable, center) && !front.covers(at));
         }
     }
     answers

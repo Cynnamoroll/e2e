@@ -46,4 +46,15 @@ mod tests {
         }
         assert_eq!(format!("{hash:016x}"), super::stamp(), "run `node crates/e2e-mobile-core/android-server/build.ts`");
     }
+
+    /// `WindowManagerGlobal` holds the window manager for an app. From Android 17 on its first look also reads memory that
+    /// only a process started as an app is handed, and throws under `app_process`.
+    #[test]
+    fn the_server_asks_the_service_manager_for_the_window_manager() {
+        let java = Path::new(env!("CARGO_MANIFEST_DIR")).join("android-server/java/dev/e2e/android");
+        for source in std::fs::read_dir(java).unwrap().map(|entry| entry.unwrap().path()) {
+            let asks = std::fs::read_to_string(&source).unwrap().contains("getWindowManagerService");
+            assert!(!asks, "{} asks WindowManagerGlobal for it", source.display());
+        }
+    }
 }
