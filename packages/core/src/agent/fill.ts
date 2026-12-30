@@ -22,6 +22,7 @@ export async function fillWithKeyboardRecovery(
 function isNotFillable(cause: unknown): boolean {
   return hasCause(
     cause,
-    ({ code, message }) => code === 'NOT_ACTIONABLE' && typeof message === 'string' && /not an? <?(input|textarea)|not editable/i.test(message),
+    ({ code, message }) =>
+      code === 'NOT_ACTIONABLE' && typeof message === 'string' && /not an? <?(input|textarea)|not editable/i.test(message) && !message.includes('it is a <select>'),
   );
 }

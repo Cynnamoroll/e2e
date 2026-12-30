@@ -233,13 +233,20 @@ describe('grammar type tool replace contract', () => {
     ]);
   });
 
-  it('rethrows the original not-fillable error without calling tap when the engine lacks tap', async () => {
+  it.each([
+    ['the engine lacks tap', ['type', 'typeText'] as const, 'the node is not an input'],
+    [
+      'the node is a native select',
+      ['tap', 'type', 'typeText'] as const,
+      'Element is not an <input>, <textarea> or [contenteditable] element: it is a <select>, so select one of its options instead',
+    ],
+  ])('rethrows the original not-fillable error without calling tap when %s', async (_case, verbs, refusal) => {
     const { context, calls } = makeContext({
-      verbs: ['type', 'typeText'],
+      verbs,
       actions: {
         type: vi.fn(async () => {
           throw new TestError('ACTION_FAILED', 'fill failed', {
-            cause: Object.assign(new Error('the node is not an input'), { code: 'NOT_ACTIONABLE' }),
+            cause: Object.assign(new Error(refusal), { code: 'NOT_ACTIONABLE' }),
           });
         }),
       },

@@ -1215,7 +1215,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (field !== undefined ? readOnlyOf(field) : readOnly(element)) return { ok: false, reason: 'it is read-only' };
       if (!visible(element)) return { ok: false, reason: 'it is not visible' };
       if (isInput(element) && field === undefined) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
-      if (field === undefined && !isEditableEl(element)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
+      if (field === undefined && !isEditableEl(element)) {
+        const notText = 'Element is not an <input>, <textarea> or [contenteditable] element';
+        return { ok: false, reason: isSelect(element) ? `${notText}: it is a <select>, so select one of its options instead` : notText, final: true };
+      }
       return { ok: true };
     },
     selectContents(allowUnfocusable) {
