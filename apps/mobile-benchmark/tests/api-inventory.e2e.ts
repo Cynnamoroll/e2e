@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { QUICK, expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, experimentalEngine, openScenario, test } from './fixtures.ts';
 
 async function refusal(run: () => Promise<unknown>): Promise<string | undefined> {
   return run().then(
@@ -56,10 +56,11 @@ test.describe('api inventory', () => {
     expect(existsSync(video.path)).toBe(true);
   });
 
-  test('actions and reads a device cannot do are refused, not ignored', async ({ app, screen }) => {
+  test('actions and reads a device cannot do are refused, not ignored', async ({ app, platform, screen }) => {
     const name = screen.getByTestId('name-input');
     await expect(name).toBeVisible();
-    expect(await refusal(() => name.hover())).toBe('UNSUPPORTED_CAPABILITY');
+    const hovers = experimentalEngine() && platform === 'android';
+    expect(await refusal(() => name.hover())).toBe(hovers ? undefined : 'UNSUPPORTED_CAPABILITY');
     expect(await refusal(() => name.blur())).toBe('UNSUPPORTED_CAPABILITY');
     expect(await refusal(() => expect(name).toHaveClass('TextField', { timeout: 2_000 }))).toBe('UNSUPPORTED_CAPABILITY');
     expect(await refusal(() => app.logs.snapshot())).toBe('UNSUPPORTED_CAPABILITY');

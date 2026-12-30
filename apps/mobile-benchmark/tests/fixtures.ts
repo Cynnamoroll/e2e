@@ -50,8 +50,12 @@ function reasonHere(context: MobileContext, reasons: GapReasons): string | undef
   return (ios ? reasons.ios : reasons.android) ?? (physical(context) ? onDevice : onVirtual);
 }
 
+export function experimentalEngine(): boolean {
+  return process.env.E2E_MOBILE_BENCHMARK_ENGINE === 'experimental';
+}
+
 function gapReason(context: MobileContext, reasons: GapReasons): string | undefined {
-  return process.env.E2E_MOBILE_BENCHMARK_ENGINE === 'experimental' ? undefined : reasonHere(context, reasons);
+  return experimentalEngine() ? undefined : reasonHere(context, reasons);
 }
 
 export function knownGap(context: MobileContext, reasons: GapReasons): void {

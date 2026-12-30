@@ -131,9 +131,6 @@ cd apps/mobile-benchmark
 node node_modules/e2e/dist/cli/bin.js run --config e2e.experimental.config.ts --target ios-simulator
 ```
 
-The `unstable_raw` test in `tests/device-fixture.e2e.ts` fails there: it reads
-`client`, which the experimental engine replaces with `driver`.
-
 The configs pin the app by bundle id (`dev.e2e.benchmark`) and expect it
 installed. With several Android devices attached, `E2E_MOBILE_BENCHMARK_ANDROID_DEVICE`
 picks one by serial. To install a build first, point `E2E_MOBILE_BENCHMARK_IOS_APP` at
