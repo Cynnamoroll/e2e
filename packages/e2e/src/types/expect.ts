@@ -172,13 +172,13 @@ export interface ValueExpectation<T> {
   /** Requires a string or regexp match. */
   toMatch(expected: string | RegExp): void;
   /** Requires a numeric lower bound. */
-  toBeGreaterThan(expected: number): void;
+  toBeGreaterThan(expected: number | bigint): void;
   /** Requires a numeric lower bound, inclusive. */
-  toBeGreaterThanOrEqual(expected: number): void;
+  toBeGreaterThanOrEqual(expected: number | bigint): void;
   /** Requires a numeric upper bound. */
-  toBeLessThan(expected: number): void;
+  toBeLessThan(expected: number | bigint): void;
   /** Requires a numeric upper bound, inclusive. */
-  toBeLessThanOrEqual(expected: number): void;
+  toBeLessThanOrEqual(expected: number | bigint): void;
   /** Requires a number within `10 ** -digits / 2` of `expected`; `digits` defaults to 2. */
   toBeCloseTo(expected: number, digits?: number): void;
   /** Requires an instance of the class, by `instanceof`. */

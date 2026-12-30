@@ -464,19 +464,19 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     );
   }
 
-  toBeGreaterThan(expected: number): void {
+  toBeGreaterThan(expected: number | bigint): void {
     this.compareNumber('toBeGreaterThan', expected, (actual) => actual > expected, 'greater than');
   }
 
-  toBeGreaterThanOrEqual(expected: number): void {
+  toBeGreaterThanOrEqual(expected: number | bigint): void {
     this.compareNumber('toBeGreaterThanOrEqual', expected, (actual) => actual >= expected, 'greater than or equal to');
   }
 
-  toBeLessThan(expected: number): void {
+  toBeLessThan(expected: number | bigint): void {
     this.compareNumber('toBeLessThan', expected, (actual) => actual < expected, 'less than');
   }
 
-  toBeLessThanOrEqual(expected: number): void {
+  toBeLessThanOrEqual(expected: number | bigint): void {
     this.compareNumber('toBeLessThanOrEqual', expected, (actual) => actual <= expected, 'less than or equal to');
   }
 
@@ -521,7 +521,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     );
   }
 
-  private compareNumber(name: string, expected: number, holds: (actual: number | bigint) => boolean, phrase: string): void {
+  private compareNumber(name: string, expected: number | bigint, holds: (actual: number | bigint) => boolean, phrase: string): void {
     if (typeof expected !== 'bigint') requireNumber(name, expected);
     const actual = this.actual as unknown;
     if (typeof actual !== 'number' && typeof actual !== 'bigint') this.fail(`${name} requires a number, got ${format(actual)}`);

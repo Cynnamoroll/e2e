@@ -125,11 +125,11 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(4).toBeLessThan(4), /less than 4/);
     failsWith(() => e2eExpect(4).not.toBeLessThanOrEqual(4), /not to be less than or equal/);
     failsWith(() => e2eExpect('x' as unknown as number).toBeGreaterThan(2), /requires a number/);
-    e2eExpect(5).toBeGreaterThan(3n as unknown as number);
-    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n as unknown as number), /not to be greater than 3/);
+    e2eExpect(5).toBeGreaterThan(3n);
+    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n), /not to be greater than 3/);
     e2eExpect(10n).toBeGreaterThan(5);
-    e2eExpect(10n).toBeGreaterThanOrEqual(10n as unknown as number);
-    failsWith(() => e2eExpect(1n).toBeLessThan(1n as unknown as number), /expected 1 to be less than 1/);
+    e2eExpect(10n).toBeGreaterThanOrEqual(10n);
+    failsWith(() => e2eExpect(1n).toBeLessThan(1n), /expected 1 to be less than 1/);
   });
 
   it('keeps the custom message when a value matcher precondition fails, negated and resolved too', async () => {

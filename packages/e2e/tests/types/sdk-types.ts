@@ -843,6 +843,12 @@ screen.getByRole('text', 'Words');
 'img' satisfies RoleAlias;
 expect(1, 'why this holds').toBe(1);
 expect(1, 'why this holds').not.toBeCloseTo(2, 0);
+expect(10n).toBeGreaterThan(5n);
+expect(10).toBeGreaterThanOrEqual(10n);
+expect(1n).toBeLessThan(2n);
+expect(1n).not.toBeLessThanOrEqual(0n);
+// @ts-expect-error an ordering bound is a number or a bigint
+expect(1).toBeGreaterThan('0');
 expect([1]).toHaveLength(1);
 expect({ a: 1 }).toMatchObject({ a: expect.any(Number) });
 expect({ a: { b: 1 } }).toHaveProperty('a.b');
