@@ -750,7 +750,7 @@ jobs:
         if: ${{ startsWith(matrix.suite, 'integration ') }}
         env:
           SUITE: ${{ matrix.suite }}
-        run: pnpm exec turbo run --log-order=stream --log-prefix=none test:integration --filter=@e2e-dev/electron -- --shard "${SUITE#integration }"
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test:integration --filter=@e2e-dev/electron -- --shard "${SUITE#integration }" --maxWorkers=2
       - name: Electron testbed
         if: ${{ startsWith(matrix.suite, 'testbed ') }}
         env:
