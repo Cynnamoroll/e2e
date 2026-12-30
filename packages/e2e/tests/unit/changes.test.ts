@@ -81,6 +81,26 @@ describe('findChanges with --changed-since', () => {
     }
   });
 
+  it('measures from the top of a linked worktree in its git hook, and from the working directory when GIT_DIR names a repository elsewhere', async () => {
+    const { dir } = featureRepo();
+    const worktree = path.join(tempDir(), 'linked');
+    runGit(dir, 'worktree', 'add', '--quiet', '-b', 'linked', worktree);
+    const gitDir = runGit(worktree, 'rev-parse', '--absolute-git-dir');
+    const outside = path.join(tempDir(), 'outside');
+    mkdirSync(outside);
+    try {
+      vi.stubEnv('GIT_DIR', gitDir);
+      const lookup = await lookUp(path.join(worktree, 'src'));
+      expect(lookup.root).toBe(realpathSync(worktree));
+      expect(lookup.files).toEqual(['src/app.ts', 'tests/new.e2e.ts']);
+
+      vi.stubEnv('GIT_DIR', path.join(dir, '.git'));
+      expect((await lookUp(outside)).root).toBe(realpathSync(outside));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('lists both paths of a rename', async () => {
     const { dir } = featureRepo();
     runGit(dir, 'mv', 'file.txt', 'moved.txt');

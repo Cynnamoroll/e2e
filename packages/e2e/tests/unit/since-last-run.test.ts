@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Ajv2020 } from 'ajv/dist/2020.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import type { TestTargetPair } from '../../src/collect/select.ts';
 import type { Report1Document } from '../../src/report/build.ts';
@@ -88,6 +88,26 @@ describe('measureSinceLastRun', () => {
 
     writeFileSync(path.join(dir, 'shared.ts'), 'edited\n');
     expect((await measure(project)).tree).not.toBe(first.tree);
+  });
+
+  it('records the whole repository from a git hook of a linked worktree, where git sets GIT_DIR alone', async () => {
+    const dir = tempDir();
+    initRepo(dir);
+    commitFiles(dir, { 'apps/web/page.ts': 'page\n', 'shared.ts': 'shared\n' });
+    const worktree = path.join(tempDir(), 'linked');
+    runGit(dir, 'worktree', 'add', '--quiet', '-b', 'linked', worktree);
+    const gitDir = runGit(worktree, 'rev-parse', '--absolute-git-dir');
+    vi.stubEnv('GIT_DIR', gitDir);
+    try {
+      const project = path.join(worktree, 'apps', 'web');
+      const first = await measure(project);
+      expect(filesIn(dir, first.tree)).toEqual(['apps/web/page.ts', 'file.txt', 'shared.ts']);
+
+      writeFileSync(path.join(worktree, 'shared.ts'), 'edited\n');
+      expect((await measure(project)).tree).not.toBe(first.tree);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('records a sparse checkout, a file outside its cone included', async () => {

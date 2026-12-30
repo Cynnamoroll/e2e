@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { budgetText } from '@e2e-dev/core/lib/internal/time';
 
@@ -13,7 +14,7 @@ export interface GitResult {
 interface GitOptions {
   readonly signal?: AbortSignal;
   readonly maxBuffer?: number;
-  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
 export class GitFailure extends Error {}
@@ -66,9 +67,24 @@ export function gitFailureText(args: readonly string[], result: GitResult): stri
 }
 
 export async function repositoryRoot(cwd: string, signal: AbortSignal): Promise<string> {
-  const root = (await gitOutput(cwd, ['rev-parse', '--show-toplevel'], signal)).replace(/\r?\n$/u, '');
+  const root = (await rootBesideGitDir(cwd, signal)) ?? withoutNewline(await gitOutput(cwd, ['rev-parse', '--show-toplevel'], signal));
   if (root === '') throw new GitFailure('git rev-parse --show-toplevel printed no repository root');
   return root;
+}
+
+async function rootBesideGitDir(cwd: string, signal: AbortSignal): Promise<string | undefined> {
+  const { GIT_DIR: gitDir, GIT_WORK_TREE: workTree } = process.env;
+  if (gitDir === undefined || workTree !== undefined || !path.isAbsolute(gitDir)) return undefined;
+  const [named, discovered] = await Promise.all([
+    runGit(cwd, ['rev-parse', '--absolute-git-dir'], { signal }),
+    runGit(cwd, ['rev-parse', '--absolute-git-dir', '--show-toplevel'], { signal, env: { GIT_DIR: undefined } }),
+  ]);
+  if (named.exitCode !== 0 || discovered.exitCode !== 0 || !discovered.stdout.startsWith(named.stdout)) return undefined;
+  return withoutNewline(discovered.stdout.slice(named.stdout.length));
+}
+
+function withoutNewline(output: string): string {
+  return output.replace(/\r?\n$/u, '');
 }
 
 export async function filesChanged(root: string, base: string, signal: AbortSignal): Promise<string[]> {
