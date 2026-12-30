@@ -30,6 +30,20 @@ describe('setInputFiles', () => {
     await expect(upload(['missing.txt'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/no file at/) });
     await expect(upload(['x'.repeat(300)])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
+
+  it('fails a folder upload on Chromium before 113 when the window goes away while the input takes the files', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'e2e-electron-folder-'));
+    made.push(folder);
+    const answers: Record<string, unknown> = { fileInputState: { kind: 'ready' }, checkFileInput: { ok: true }, fileInputKind: { directory: true, multiple: false } };
+    const devtools = { callOn: async (_page: unknown, _id: number, op: string) => {
+      if (op === 'uploadSettled') throw new Error('Target closed');
+      return answers[op];
+    } } as unknown as DevTools;
+    const window = { page: { session: { send: async () => ({ nodes: [] }) } } } as unknown as AppWindow;
+    const budget = new Budget({ timeoutMs: 5000, signal: new AbortController().signal, origin: 'test' }, 'setInputFiles');
+
+    await expect(performOnNode({ devtools, projectRoot: '/', chromiumMajor: 108 } as unknown as ActionContext, window, 1, { kind: 'setInputFiles', paths: [folder] }, budget)).rejects.toThrow(/Target closed/);
+  });
 });
 
 async function attachCalls(files: number): Promise<unknown[][]> {

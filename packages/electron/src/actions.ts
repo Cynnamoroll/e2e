@@ -49,6 +49,8 @@ const MAX_DRAG_SHARE = 0.65;
 const NEW_DOCUMENT_MS = 1_000;
 
 const TOUCH_TIMES_CHROMIUM = 151;
+const FILE_CANCEL_CHROMIUM = 113;
+const UNCHANGED_UPLOAD_MS = 1_000;
 
 export interface ActionContext {
   readonly devtools: DevTools;
@@ -428,7 +430,32 @@ async function attachFiles(step: Step, count: number, attach: (backendNodeId: nu
   if (takes.kind === 'invalid') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${takes.reason}`);
   await checkFolderUpload(step, step.backendNodeId, count, directory);
   if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'clearFiles', true));
-  else await step.budget.send(() => attach(step.backendNodeId, true));
+  else await sendFiles(step, step.backendNodeId, true, attach, directory);
+}
+
+async function sendFiles(step: Step, backendNodeId: number, inDocument: boolean, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory: boolean): Promise<void> {
+  const { devtools, window, budget } = step;
+  if (!directory) {
+    await budget.send(() => attach(backendNodeId, inDocument));
+    return;
+  }
+  await devtools.callOn(window.page, backendNodeId, 'watchUpload');
+  try {
+    await budget.send(() => attach(backendNodeId, inDocument));
+    const settled = () => devtools.callOn(window.page, backendNodeId, 'uploadSettled');
+    const { chromiumMajor } = step.context;
+    if (chromiumMajor !== undefined && chromiumMajor < FILE_CANCEL_CHROMIUM && step.deadline.remaining() > UNCHANGED_UPLOAD_MS) {
+      const unchanged = new Error('the selection changed nothing');
+      await budget.send(() => withTimeout(settled(), UNCHANGED_UPLOAD_MS, () => unchanged)).catch((cause: unknown) => {
+        if (cause !== unchanged) throw cause;
+      });
+      return;
+    }
+    const late = (): EngineError => new EngineError('OPERATION_TIMEOUT', "the input did not take the folder's files before the step's timeout ran out", { retryable: false });
+    await budget.send(() => withTimeout(settled(), Math.max(1, step.deadline.remaining()), late));
+  } finally {
+    await devtools.callOn(window.page, backendNodeId, 'unwatchUpload').catch(() => undefined);
+  }
 }
 
 async function checkFolderUpload(step: Step, backendNodeId: number, count: number, directory: boolean): Promise<void> {
@@ -453,7 +480,7 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
     if (count > 1 && mode !== 'selectMultiple') throw new TestError('INVALID_ARGUMENT', `setInputFiles: the file chooser takes one file, not ${count}`);
     await checkFolderUpload(step, backendNodeId, count, directory);
     if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, backendNodeId, 'clearFiles', false));
-    else await step.budget.send(() => attach(backendNodeId, false));
+    else await sendFiles(step, backendNodeId, false, attach, directory);
   } finally {
     stopListening();
     await session.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);

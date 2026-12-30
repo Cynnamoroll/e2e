@@ -252,6 +252,15 @@ describe('setInputFiles', () => {
     await expect(screen.getByRole('button', 'Pick folder').setInputFiles(path.join(folder, 'a.txt'))).rejects.toThrow(/takes a directory/);
 
     await expect(screen.getByRole('status')).toHaveText(uploaded);
+
+    const large = tempFolder();
+    for (let i = 0; i < 500; i += 1) writeFileSync(path.join(large, `${i}.txt`), '');
+    const listedCount = () => screen.evaluate(() => document.querySelector('output')?.textContent.split(',').length);
+    await screen.getByTestId('folder').setInputFiles(large);
+    expect(await listedCount()).toBe(500);
+    await screen.evaluate(() => document.querySelector('output')?.replaceChildren());
+    await screen.getByRole('button', 'Pick folder').setInputFiles(large);
+    expect(await listedCount()).toBe(500);
   });
 
   it('gives files to a chooser input that the app never added to the document', async () => {

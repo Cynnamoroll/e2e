@@ -36,7 +36,6 @@ import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredth
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
 import { locate } from './locate.ts';
-import { withOwnBuiltins } from './own-builtins.ts';
 import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, unchangedSinceLocate, type CdpRefRegistry, type RefHome } from './read.ts';
 
@@ -849,36 +848,12 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   if (frame === undefined) throw new EngineError('NODE_STALE', 'the frame the file input is in went away', { retryable: true });
   await budget.send(() => frame.session.send('Runtime.callFunctionOn', { objectId: input.objectId, functionDeclaration: 'function () {}', userGesture: true }));
   if (upload.directory) {
-    const armed = frame.session.send('Runtime.callFunctionOn', {
-      objectId: input.objectId,
-      functionDeclaration: withOwnBuiltins(`function () {
-        const events = ['input', 'change', 'cancel'];
-        this.__e2eDirDone = new Promise((resolve) => {
-          const onDone = () => { cleanup(); resolve(true); };
-          const cleanup = () => {
-            for (const type of events) this.removeEventListener(type, onDone, true);
-          };
-          for (const type of events) this.addEventListener(type, onDone, true);
-          this.__e2eDirCleanup = cleanup;
-        });
-      }`),
-      returnByValue: true,
-    });
-    await armed;
+    await op(input, 'watchUpload');
     try {
       await budget.send(() => frame.session.send('DOM.setFileInputFiles', { files: [...upload.paths], objectId: input.objectId }));
-      await budget.send(() => frame.session.send('Runtime.callFunctionOn', {
-        objectId: input.objectId,
-        functionDeclaration: 'function () { return this.__e2eDirDone; }',
-        awaitPromise: true,
-        returnByValue: true,
-      }));
+      await sendOp(budget, input, 'uploadSettled');
     } finally {
-      await frame.session.send('Runtime.callFunctionOn', {
-        objectId: input.objectId,
-        functionDeclaration: 'function () { this.__e2eDirCleanup?.(); delete this.__e2eDirCleanup; delete this.__e2eDirDone; }',
-        returnByValue: true,
-      }).catch(() => undefined);
+      await op(input, 'unwatchUpload').catch(() => undefined);
     }
     return;
   }

@@ -127,6 +127,9 @@ export interface NodeOps {
   commitSetValue(value: string): Readiness | 'replaced';
   checkState(want: boolean): CheckState;
   fileInputState(count: number): FileInputState;
+  watchUpload(): void;
+  uploadSettled(): Promise<void>;
+  unwatchUpload(): void;
 }
 
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
@@ -179,6 +182,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const retainedUploads = () => globalWeakMap<object, unknown>('e2e.retainedUploadFiles');
   const touchWatches = () => globalWeakMap<Element, { landing: TouchLanding; readonly stop: () => void }>('e2e.touchWatches');
   const pressGuards = () => globalWeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>('e2e.pressGuards');
+  const uploadWatches = () => globalWeakMap<Element, { readonly settled: Promise<void>; readonly stop: () => void }>('e2e.uploadWatches');
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
       throw new Error(beforeMutation ? 'Node is detached before action: it is no longer in the document' : 'Node is detached: it is no longer in the document');
@@ -1269,6 +1273,31 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     fileInputKind() {
       const input = owner instanceof HTMLInputElement ? owner : null;
       return { directory: input?.webkitdirectory === true, multiple: input?.multiple === true };
+    },
+    watchUpload() {
+      const input = fileInput(false);
+      const watches = uploadWatches();
+      watches.get(input)?.stop();
+      const types = ['input', 'change', 'cancel'];
+      let resolve = (): void => undefined;
+      const settled = new Promise<void>((done) => {
+        resolve = done;
+      });
+      const stop = (): void => {
+        for (const type of types) EventTarget.prototype.removeEventListener.call(input, type, stop, true);
+        resolve();
+      };
+      for (const type of types) EventTarget.prototype.addEventListener.call(input, type, stop, true);
+      watches.set(input, { settled, stop });
+    },
+    uploadSettled() {
+      return (owner === null ? undefined : uploadWatches().get(owner))?.settled ?? Promise.resolve();
+    },
+    unwatchUpload() {
+      if (owner === null) return;
+      const watches = uploadWatches();
+      watches.get(owner)?.stop();
+      watches.delete(owner);
     },
     clearFiles(inDocument = true) {
       const input = fileInput(inDocument);
