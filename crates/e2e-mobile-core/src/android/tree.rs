@@ -105,6 +105,12 @@ fn package(window: &Window) -> Option<&str> {
     window.nodes.first()?.package.as_deref()
 }
 
+/// What the engine takes a tree of the server to say. Every way of reaching the server reads its trees through this, so
+/// that a screen reads the same on a device and in apksim.
+pub fn interpret(tree: Tree) -> Tree {
+    disable_contents(hide_faded_drawings(fold_roles(tree)))
+}
+
 /// Gives each control of Jetpack Compose its role. Compose leaves the control an `android.view.View`, and names the role on a
 /// child it makes up, which has nothing else to it.
 pub fn fold_roles(mut tree: Tree) -> Tree {
@@ -126,7 +132,7 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
 
 /// Hides the drawings of react-native-svg that are in a faded view. They call themselves visible for where they are, whatever
 /// the opacity of the views around them, unlike every view that leaves this to Android.
-pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
+fn hide_faded_drawings(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let mut faded: Vec<bool> = Vec::with_capacity(window.nodes.len());
         let parents = parents(&window.nodes);
@@ -148,11 +154,10 @@ pub fn hide_faded_drawings(mut tree: Tree) -> Tree {
 /// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
 /// and its title is not, though both are grey and a tap on either does nothing. What takes a touch of its own, can be checked,
 /// or scrolls says so for itself, since a disabled group still passes touches on to what is in it.
-///
 /// Only a control hands its state down: a view that takes touches or can be checked, as a disabled menu row and a disabled
 /// `Pressable` of React Native both still say they do. A layout that is disabled and takes none has turned off a gesture of
 /// its own, as a `SwipeRefreshLayout` does to stop a pull to refresh, and what it holds is as live as before.
-pub fn disable_contents(mut tree: Tree) -> Tree {
+fn disable_contents(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let parents = parents(&window.nodes);
         let mut handed_down: Vec<bool> = Vec::with_capacity(window.nodes.len());

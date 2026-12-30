@@ -41,7 +41,7 @@ final class Device {
     display(reply);
   }
 
-  private static String property(String name) throws ReflectiveOperationException {
+  static String property(String name) throws ReflectiveOperationException {
     return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, name);
   }
 

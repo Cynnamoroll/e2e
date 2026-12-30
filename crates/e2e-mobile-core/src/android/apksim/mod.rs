@@ -1,8 +1,10 @@
 //! Google's droidsim, which the Android CLI runs as `apksim`: one APK as a process of this machine, with no emulator.
 //!
 //! `socket` speaks to a running engine, `cli` starts one and installs apps, and `instance` is what an engine keeps on disk.
-//! `tree` turns the engine's views into the tree of a device, so `super::tree` means the same for both, and `secrets` keeps
-//! back what a password field shows, which the engine hands out as it is. `launch`, `input`, and `session` are the operations.
+//! An engine this driver starts runs its own server in the app, as `hosting` prepares it, and `server` asks that what
+//! accessibility says of the screen. An engine that somebody else started has no server: there `tree` turns the engine's views
+//! into the tree of a device, so `super::tree` means the same for both, and `secrets` keeps back what a password field shows,
+//! which the engine hands out as it is. `launch`, `input`, and `session` are the operations.
 //!
 //! An app here runs as the user, with nothing between it and the user's files. So an instance is listed and never chosen:
 //! a session names it.
@@ -11,6 +13,8 @@
 mod cli;
 #[cfg(unix)]
 mod doctor;
+#[cfg(unix)]
+mod hosting;
 #[cfg(unix)]
 mod input;
 #[cfg(unix)]
@@ -21,6 +25,8 @@ mod launch;
 mod libs;
 #[cfg(unix)]
 mod secrets;
+#[cfg(unix)]
+mod server;
 #[cfg(unix)]
 mod session;
 #[cfg(unix)]

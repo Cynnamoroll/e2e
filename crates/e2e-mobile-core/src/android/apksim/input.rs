@@ -4,8 +4,8 @@ use super::secrets::{Ime, LASTS, is_secret, kind_in};
 use super::session::ApksimSession;
 use super::tree::{Field, Views};
 use crate::android::CLEANUP;
-use crate::android::input::{DOUBLE_TAP_MS, FOCUS, REST_BEFORE_DROP_MS, Screen};
-use crate::android::protocol::bits;
+use crate::android::input::{CTRL, DOUBLE_TAP_MS, FOCUS, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, focused_field, keycode, millis, runs, shown_in, took};
+use crate::android::protocol::{Arguments, KeyGoal, Operation, Refusal, bits};
 use crate::call::Call;
 use crate::types::*;
 use crate::typing::{Kept, kept};
@@ -73,7 +73,9 @@ struct Focused {
 fn focused(views: &Views) -> Option<Focused> {
     let node = |field: &Field| &views.tree.windows[field.window].nodes[field.node];
     let field = views.fields.iter().rev().find(|field| node(field).has(bits::FOCUSED))?;
-    Some(Focused { field: field.clone(), text: node(field).text.clone().unwrap_or_default() })
+    // A hint stands where the text of an empty field would.
+    let text = node(field).text.clone().filter(|_| !node(field).has(bits::HINT_SHOWING));
+    Some(Focused { field: field.clone(), text: text.unwrap_or_default() })
 }
 
 /// Where the pieces of a text go.
@@ -90,6 +92,12 @@ impl Goal {
             (field, now) => field.is_none() && now.is_none(),
         }
     }
+}
+
+/// What had the focus before a fill asked for it, and how often the keyboard had started by then.
+struct Earlier {
+    view: Option<u32>,
+    starts: u64,
 }
 
 /// What a field made of a text. The text is a password as often as not, so this says nothing of it.
@@ -181,7 +189,155 @@ impl ApksimSession {
         self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], call)
     }
 
+    /// Asks this driver's server in the app.
+    fn ask(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
+        match &mut self.server {
+            Some(server) => server.attempt(operation, arguments, call),
+            None => Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: no app of this session runs in the apksim instance", call.label()))),
+        }
+    }
+
+    /// Fills as on a device: the server in the app gives the field the focus and then its text. Nothing of that goes to the
+    /// engine's socket, so none of it is in the engine's log, and a secret can go this way.
+    fn fill_in_app(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
+        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
+        let earlier = if params.sensitive {
+            None
+        } else {
+            // The screen comes first: a focus that moves in between then counts as one the keyboard has still to follow.
+            let view = focused_field(&self.look(call)?.tree).map(|field| field.view);
+            Some(Earlier { view, starts: self.ime(call)?.starts })
+        };
+        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).text(app);
+        self.ask(Operation::Focus, &arguments, call)?.map_err(|(_, failure)| failure)?;
+        // The tap that gave the field its focus may already have gone out.
+        self.replace_in_app(params, earlier.as_ref(), call).map_err(DriverFailure::delivered)
+    }
+
+    fn replace_in_app(&mut self, params: &FillParams, earlier: Option<&Earlier>, call: &Call) -> Outcome<()> {
+        let whole = if params.key_delay_ms.is_none() { params.text.as_str() } else { "" };
+        // A secret is bound to its field by the server, and what it shows is never read.
+        let before = if params.sensitive { None } else { self.read_tree(call).ok() };
+        let before = before.as_ref().and_then(focused_field).map(|field| (field.view, field.text.clone().filter(|_| !field.has(bits::HINT_SHOWING))));
+        match self.ask(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
+            Ok(_) if params.key_delay_ms.is_none() => {
+                let Some((view, old)) = before else { return Ok(()) };
+                return self.confirm_in_app(view, call, |shown| took(shown, old.as_deref().unwrap_or_default(), &params.text));
+            }
+            Ok(_) => {}
+            // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.
+            Err((Refusal::TextRefused, _)) if !params.sensitive => {
+                for (code, meta) in [(keycode::A, CTRL), (keycode::DEL, 0)] {
+                    let arguments = Arguments::default().int(code).int(meta).int(KeyGoal::FilledApp as i32);
+                    self.ask(Operation::Key, &arguments, call)?.map_err(|(_, failure)| failure)?;
+                }
+            }
+            Err((_, failure)) => return Err(failure),
+        }
+        // A keyboard hands its text to the input connection of a field, which is where React Native hears each key, and the
+        // engine's own `input text` does the same. So text goes that way to a field that is seen to be no password.
+        if let (Some((view, _)), Some(earlier)) = (before, earlier) {
+            // A field can ignore the keys that empty it, or all but the last, and what is typed next would follow what it still
+            // holds. So it has to show nothing, which is more than a text that was set has to: a field that writes an empty
+            // amount as "$0.00" stops here.
+            self.confirm_in_app(view, call, str::is_empty)?;
+            if params.text.is_empty() {
+                return Ok(());
+            }
+            if let Some(goal) = self.plain_goal(view, earlier, call)? {
+                self.send_text(&params.text, params.key_delay_ms, goal, call)?;
+            } else {
+                // The keyboard can know a password that accessibility does not, and the engine logs what it types.
+                self.keys_in_app(&params.text, KeyGoal::FilledApp, params.key_delay_ms, call)?;
+            }
+            // A field can take what a keyboard hands it and drop it all the same.
+            return self.confirm_in_app(view, call, |shown| took(shown, "", &params.text));
+        }
+        let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
+        self.keys_in_app(&params.text, goal, params.key_delay_ms, call)
+    }
+
+    /// Waits until what the keyboard says is of the field behind `view`, and answers with where its text goes. Nothing for a
+    /// password, and for a field the keyboard gives no type or never gets to: that one may be a password too.
+    fn plain_goal(&mut self, view: u32, earlier: &Earlier, call: &Call) -> Outcome<Option<Goal>> {
+        let started = Instant::now();
+        let mut since: Option<(Ime, Instant)> = None;
+        loop {
+            let views = self.look(call)?;
+            // An app can move the focus once a field is empty, and what follows is for this field alone.
+            if focused_field(&views.tree).is_none_or(|now| now.view != view) {
+                return Err(DriverFailure::new(
+                    DriverErrorCode::ElementNotActionable,
+                    format!("{}: the field lost the focus once it was emptied", call.label()),
+                )
+                .with_hint("the app moved the focus on: take a snapshot, and fill the field that has it now"));
+            }
+            let ime = self.ime(call)?;
+            let at = since.filter(|(last, _)| *last == ime).map_or_else(Instant::now, |(_, at)| at);
+            since = Some((ime, at));
+            // Until the keyboard starts anew, it has the type of the field that had the focus before.
+            let is_of_field = earlier.view == Some(view) || ime.starts > earlier.starts;
+            if at.elapsed() >= LASTS && (is_of_field || ime.kind == 0) {
+                let is_plain = ime.kind != 0 && !is_secret(ime.kind);
+                return Ok(is_plain.then(|| Goal { field: focused(&views).map(|now| now.field), is_fill: true }));
+            }
+            if started.elapsed() >= FOCUS {
+                return Ok(None);
+            }
+            call.wait(POLL)?;
+        }
+    }
+
+    /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
+    /// `took` says whether the field shows what it should by now.
+    fn confirm_in_app(&mut self, view: u32, call: &Call, took: impl Fn(&str) -> bool) -> Outcome<()> {
+        let shows = call.until(SHOWS, POLL, || match self.read_tree(call) {
+            Ok(tree) => Ok(shown_in(&tree, view).is_none_or(&took).then_some(())),
+            // The text is in, and an app that ended on it says nothing against that.
+            Err(failure) if failure.code == DriverErrorCode::AppNotOpen => Ok(Some(())),
+            Err(failure) => Err(failure),
+        })?;
+        shows.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field did not keep the text it was given", call.label()))
+                .with_hint("check what the field accepts, and fill it with that")
+        })
+    }
+
+    /// Types with keys. What no key types would have to go over the clipboard, and all that comes here is a secret, or for a
+    /// field that is a password or may be one.
+    fn keys_in_app(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
+        let size = match delay_ms {
+            Some(_) => 1,
+            None if text.is_ascii() => KEYS_AT_ONCE,
+            None => usize::MAX,
+        };
+        for (at, run) in runs(text, size).enumerate() {
+            let ready = match delay_ms {
+                Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
+                _ => Ok(()),
+            };
+            let arguments = Arguments::default().int(goal as i32).text(run);
+            let sent = ready.and_then(|()| match self.ask(Operation::Type, &arguments, call)? {
+                Ok(_) => Ok(()),
+                Err((Refusal::Unspellable, _)) => {
+                    let label = call.label();
+                    let failure = format!("{label}: no key types some characters of this text, and what is for a password is never put on the clipboard");
+                    let failure = DriverFailure::invalid_argument(failure);
+                    // A fill that came here was refused by its field already, which takes keys alone.
+                    Err(if goal == KeyGoal::Focus { failure.with_hint("fill the field instead of typing into it") } else { failure })
+                }
+                Err((_, failure)) => Err(failure),
+            });
+            sent.map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
+        if self.server.is_some() {
+            return self.fill_in_app(params, call);
+        }
         refuse_secret(params.sensitive && !params.text.is_empty(), call)?;
         let at = self.aim(params.point, params.target.as_ref(), call)?;
         let before = self.look(call)?;
@@ -288,7 +444,12 @@ impl ApksimSession {
             )
             .with_hint("the app moved the focus on: take a snapshot, and fill each field with its own part"));
         }
-        refuse_secret(is_secret(self.ime(call)?.kind) || now.as_ref().is_some_and(|now| self.secrets.is_password(now)), call)?;
+        let kind = self.ime(call)?.kind;
+        refuse_secret(is_secret(kind) || now.as_ref().is_some_and(|now| self.secrets.is_password(now)), call)?;
+        // The engine logs a text also when no field takes it.
+        if kind == 0 {
+            return Err(refused(call));
+        }
         goal.field = now;
         Ok(())
     }
@@ -302,7 +463,7 @@ impl ApksimSession {
                 _ => Ok(()),
             };
             let ready = ready.and_then(|()| {
-                if at > 0 && (after_enter || delay_ms.is_some() || goal.is_fill) { self.look_again(&mut goal, after_enter, call) } else { Ok(()) }
+                if goal.is_fill || at > 0 && (after_enter || delay_ms.is_some()) { self.look_again(&mut goal, after_enter, call) } else { Ok(()) }
             });
             after_enter = piece.is_none();
             let sent = ready.and_then(|()| match piece {
@@ -335,7 +496,9 @@ impl ApksimSession {
             since = Some((ime, Goal { field, is_fill: false }, at));
             // A field with no name of its own, or one that hides, is never known, and there the keyboard alone tells.
             let is_nameless = now.as_ref().is_none_or(|now| now.field.key.is_none());
-            if (at.elapsed() >= LASTS && (is_nameless || ime.kind == 0)) || started.elapsed() >= FOCUS {
+            // A field that the keyboard keeps for a password gets its keys from the server in the app, whatever else is known of it.
+            let stays_secret = self.server.is_some() && is_secret(ime.kind);
+            if (at.elapsed() >= LASTS && (is_nameless || ime.kind == 0 || stays_secret)) || started.elapsed() >= FOCUS {
                 return Ok((now, ime.kind, is_nameless && !is_secret(ime.kind)));
             }
             call.wait(POLL)?;
@@ -348,6 +511,10 @@ impl ApksimSession {
         let (before, kind, is_plain) = self.settled_focus(call)?;
         if kind == 0 {
             return Err(refused(call));
+        }
+        if !is_plain && self.server.is_some() {
+            // A password gets keys from the server in the app, which are in no log.
+            return self.keys_in_app(&params.text, KeyGoal::Focus, params.key_delay_ms, call);
         }
         secret(!is_plain)?;
         let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
@@ -414,7 +581,8 @@ fn refuse_secret(sensitive: bool, call: &Call) -> Outcome<()> {
         return Ok(());
     }
     Err(DriverFailure::unsupported(format!("{}: apksim writes typed text to its crash reports, so it gets no sensitive text", call.label())).with_hint(
-        "use an Android emulator for sensitive fields; a field that is no password can count as one until it had the focus, so tap it and try again",
+        "fill the field in an app that this session opened, which leaves the text out of every log; in an app that something else started, a field \
+         that is no password can count as one until it had the focus, so tap it and try again",
     ))
 }
 

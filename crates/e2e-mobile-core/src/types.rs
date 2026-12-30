@@ -586,8 +586,7 @@ pub struct FillParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<NodeTarget>,
     pub text: String,
-    /// The text is a secret: it never goes through the clipboard, a log, or a failure's message. An app that crashes in
-    /// apksim still leaves it in the engine's own report.
+    /// The text is a secret: it never goes through the clipboard, a log, or a failure's message.
     pub sensitive: bool,
     /// Types one key at a time with this pause, for a field that formats as it goes.
     #[serde(skip_serializing_if = "Option::is_none")]

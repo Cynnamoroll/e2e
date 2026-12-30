@@ -11,7 +11,7 @@ const BUILD_TOOLS = '36.1.0';
 const PLATFORM = 'android-36';
 const MIN_SDK = '28';
 const ENTRY_DATE = '1980-01-01T00:00:02Z';
-const OUTPUTS = ['e2e-android.dex', 'e2e-android.apk', 'sources.txt'];
+const OUTPUTS = ['e2e-android.dex', 'e2e-android.apk', 'sources.txt', 'e2e-android.axml'];
 
 const { values } = parseArgs({ options: { check: { type: 'boolean', default: false } } });
 const windows = process.platform === 'win32';
@@ -30,9 +30,9 @@ function jdkTool(name: string): string {
   return home === undefined || home === '' ? name : path.join(home, 'bin', windows ? `${name}.exe` : name);
 }
 
-function run(file: string, args: readonly string[]): void {
+function run(file: string, args: readonly string[], cwd?: string): void {
   try {
-    execFileSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+    execFileSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', cwd });
   } catch (cause) {
     const { stdout, stderr } = cause as { stdout?: string; stderr?: string };
     throw new Error(`${path.basename(file)} failed\n${stdout ?? ''}${stderr ?? ''}`, { cause });
@@ -66,6 +66,8 @@ function build(out: string): void {
     const unsigned = path.join(work, 'unsigned.apk');
     const versionCode = String(Number(BigInt(`0x${stamp}`) & 0x3fffffffn) + 1);
     run(path.join(tools, windows ? 'aapt2.exe' : 'aapt2'), ['link', '--manifest', path.join(HERE, 'AndroidManifest.xml'), '-I', jar, '--min-sdk-version', MIN_SDK, '--target-sdk-version', '36', '--version-code', versionCode, '--version-name', stamp, '-o', unsigned]);
+    run(jdkTool('jar'), ['--extract', '--file', unsigned, 'AndroidManifest.xml'], work);
+    cpSync(path.join(work, 'AndroidManifest.xml'), path.join(out, 'e2e-android.axml'));
     run(jdkTool('jar'), ['--update', '--no-manifest', '--date', ENTRY_DATE, '--file', unsigned, '-C', work, 'classes.dex']);
     const aligned = path.join(work, 'aligned.apk');
     run(path.join(tools, windows ? 'zipalign.exe' : 'zipalign'), ['4', unsigned, aligned]);

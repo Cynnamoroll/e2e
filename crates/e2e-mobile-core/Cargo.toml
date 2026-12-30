@@ -19,12 +19,13 @@ jpeg-decoder = { version = "0.3", default-features = false }
 objc2 = { version = "0.6", features = ["exception", "disable-encoding-assertions"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSGeometry", "NSObject", "NSString", "NSURL", "NSUUID", "NSValue", "objc2-core-foundation"] }
 plist = { version = "1", default-features = false, features = ["serde"] }
-sha2 = "0.11"
 
-# What `apksim` needs, which speaks over a Unix socket. `ios_sim` has use for the first and the last.
+# What `apksim` needs, which speaks over a Unix socket and signs the APK of its server. `ios_sim` has use for the first two,
+# and `ios_xctest` for the last.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 png = "0.18"
+sha2 = "0.11"
 
 [dev-dependencies]
 ts-rs = "12"

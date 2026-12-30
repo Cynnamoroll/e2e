@@ -295,8 +295,7 @@ holdMs: number, durationMs: number, target?: NodeTarget, };
  */
 export type FillParams = { point: Point, target?: NodeTarget, text: string,
 /**
- * The text is a secret: it never goes through the clipboard, a log, or a failure's message. An app that crashes in
- * apksim still leaves it in the engine's own report.
+ * The text is a secret: it never goes through the clipboard, a log, or a failure's message.
  */
 sensitive: boolean,
 /**

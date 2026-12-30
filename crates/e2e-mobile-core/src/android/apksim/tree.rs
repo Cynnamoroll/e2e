@@ -212,6 +212,20 @@ fn convert(dump: Dump) -> Views {
     views
 }
 
+/// What this driver's server says of the screen, which is what accessibility says: nothing of it is guessed, and a password
+/// comes marked and without its text.
+pub fn seen(tree: Tree) -> Views {
+    let mut fields = Vec::new();
+    for (window, shown) in tree.windows.iter().enumerate() {
+        let editable = shown.nodes.iter().enumerate().filter(|(_, node)| node.has(bits::EDITABLE));
+        // Android numbers the view behind a node, and the number stays while the view does.
+        fields.extend(editable.map(|(node, field)| Field { window, node, key: Some((shown.id.to_string(), FieldId::Virtual(field.view.into()))) }));
+    }
+    // A window that reaches past the display is where it was before a turn.
+    let turning = tree.windows.iter().any(|window| window.bounds.right > tree.display.width || window.bounds.bottom > tree.display.height);
+    Views { tree, fields, warnings: Vec::new(), turning }
+}
+
 /// Two fields of one name, as the rows of a list have, cannot be told apart.
 fn unname_twins(fields: &mut [Field]) {
     let mut counts = HashMap::new();

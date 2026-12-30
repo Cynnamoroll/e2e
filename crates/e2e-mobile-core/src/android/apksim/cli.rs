@@ -1,7 +1,9 @@
 //! The `android` command, for the few things no socket does: `install`, `uninstall`, `list`, and `run`.
 
 use super::instance::{Instance, is_package};
+use super::server::Server;
 use crate::android::adb::quiet;
+use crate::android::artifacts;
 use crate::call::Call;
 use crate::types::{DriverFailure, InstalledAppInfo, Outcome};
 use serde::Deserialize;
@@ -134,13 +136,64 @@ fn whole(pieces: &Receiver<Vec<u8>>, call: &Call) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// What the launcher takes before the arguments of the engine. `am instrument` of the CLI opens no control socket and draws
+/// without the GPU, and `run` with an app does both, so these make the one like the other.
+const SETTINGS: [&str; 4] =
+    ["control_socket = on", "sysprop = droidsim.renderer=auto", "sysprop = droidsim.audio=auto", "sysprop = droidsim.anr_timeout_ms=5000"];
+
+/// The time zone of Java in an engine. No setting or property moves it.
+const ZONE: &str = "UTC";
+
 /// What `list --json` says of an app.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
     package_name: String,
     version_name: Option<String>,
+    #[serde(default)]
+    version_code: u64,
     label: Option<String>,
+    #[serde(default)]
+    activities: Vec<Activity>,
+    #[serde(default)]
+    instrumentations: Vec<Instrumentation>,
+}
+
+#[derive(Deserialize)]
+struct Activity {
+    name: String,
+    #[serde(default)]
+    main: bool,
+    #[serde(default)]
+    launcher: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Instrumentation {
+    target_package: Option<String>,
+}
+
+/// An installed app, and what it takes to start it.
+pub struct App {
+    pub info: InstalledAppInfo,
+    pub version_code: u64,
+    /// The activity a launcher starts: the first that asks for one, or else the first main one.
+    pub entry: Option<String>,
+    /// The app its instrumentation runs in.
+    pub target: Option<String>,
+}
+
+impl From<Listed> for App {
+    fn from(app: Listed) -> Self {
+        let entry = app.activities.iter().find(|activity| activity.main && activity.launcher).or_else(|| app.activities.iter().find(|activity| activity.main));
+        Self {
+            entry: entry.map(|activity| activity.name.clone()),
+            target: app.instrumentations.into_iter().find_map(|instrumentation| instrumentation.target_package),
+            version_code: app.version_code,
+            info: InstalledAppInfo { bundle_id: app.package_name, name: app.label, version: app.version_name, system: false },
+        }
+    }
 }
 
 /// What a finished command wrote.
@@ -243,24 +296,26 @@ impl Cli {
         Err(DriverFailure::engine(format!("{}: apksim did not remove {package}: {reason}", call.label())).delivered())
     }
 
-    pub fn list(&self, instance: &Instance, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
+    pub fn list(&self, instance: &Instance, call: &Call) -> Outcome<Vec<App>> {
         let said = self.finish(self.spawn(&["list", "--json"], instance, call)?, call)?;
         let apps: Vec<Listed> = serde_json::from_str(said.output.trim())
             .map_err(|_| DriverFailure::engine(format!("{}: apksim did not list its apps: {}", call.label(), said.verdict().unwrap_or("it gave no reason"))))?;
-        let info = |app: Listed| InstalledAppInfo { bundle_id: app.package_name, name: app.label, version: app.version_name, system: false };
-        Ok(apps.into_iter().map(info).collect())
+        Ok(apps.into_iter().map(App::from).collect())
     }
 
-    /// Starts an app in an engine of its own. The engine writes every text that is typed to its output, so that goes nowhere.
-    pub fn start(&self, package: &str, options: &[&str], extras: &[String], instance: &Instance, call: &Call) -> Outcome<Engine> {
+    /// Starts an engine of its own for the app that this driver's server is an instrumentation of. The server listens at
+    /// `socket`, and the app shows nothing until it is asked to. The engine writes every text that is typed to its output, so
+    /// that goes nowhere.
+    pub fn start(&self, socket: &Path, instance: &Instance, call: &Call) -> Outcome<Engine> {
         call.check()?;
         let mut command = apart("/bin/sh");
         command.args(["-c", WARDEN, "e2e-apksim"]).arg(&self.program).args(ARGUMENTS).stdin(Stdio::piped());
         // Settings of the user's own could open a window or keep a log.
-        command.env("DROIDSIM_CONFIG", "none").args(["run", package, "--instance", &instance.name, "--headless"]).args(options);
-        if !extras.is_empty() {
-            command.arg("--").args(extras);
-        }
+        command.env("DROIDSIM_CONFIG", "none");
+        // Java keeps UTC in an engine whatever the host's zone is, and native code follows the host's. Left alone, a time that
+        // the app's JavaScript made reads hours off in a dialog of Android's, so both get the one zone that Java has.
+        command.env("TZ", ZONE);
+        command.args(start_words(instance)).arg(socket);
         // SAFETY: between fork and exec it only calls `setsid`, which is async-signal-safe.
         unsafe {
             command.pre_exec(|| {
@@ -270,6 +325,22 @@ impl Cli {
         }
         command.spawn().map(Engine).map_err(|error| self.not_run(&error, call))
     }
+}
+
+/// What `Cli::start` asks the CLI for, but for the socket at its end.
+fn start_words(instance: &Instance) -> Vec<String> {
+    let mut words = vec!["run".to_owned(), "--instance".to_owned(), instance.name.clone()];
+    words.extend(SETTINGS.iter().flat_map(|setting| ["--set", setting]).map(str::to_owned));
+    words.extend(["--".to_owned(), format!("--instrument={}", artifacts::INSTRUMENTATION)]);
+    words.extend(["-w", "--headless", "-e", "socket"].map(str::to_owned));
+    words
+}
+
+/// The command that `Cli::start` runs, for somebody to run by hand and read what the engine says, which no session keeps.
+pub fn start_line(socket: &Path, instance: &Instance) -> String {
+    let quoted = |word: String| if word.contains(' ') { format!("'{word}'") } else { word };
+    let words: Vec<String> = start_words(instance).into_iter().map(quoted).collect();
+    format!("DROIDSIM_CONFIG=none {FEATURE}=1 android apksim -- {} '{}'", words.join(" "), socket.display())
 }
 
 fn kill_group(child: &mut Child) {
@@ -293,14 +364,15 @@ impl Engine {
     }
 
     /// Asks it to end, and kills what is left after a while. Once it ended by itself, whoever answers in the instance is an app of
-    /// somebody else's.
-    pub fn stop(self, instance: &Instance, call: &Call) {
+    /// somebody else's. The app leaves its screens when it is asked, and stays until `server` hangs up.
+    pub fn stop(self, instance: &Instance, server: Option<Server>, call: &Call) {
         if self.has_ended() {
             return;
         }
         let asked = call.cleanup(QUITS);
         // The answer may not come, as the engine ends on it.
         let _ = instance.control().act("quit", &asked);
+        drop(server);
         while !self.has_ended() && asked.wait(POLL).is_ok() {}
     }
 }
@@ -337,7 +409,7 @@ pub mod tests {
 
     /// A CLI that is this script. Another process writes it: a program cannot start while it is open for writing, as it would be
     /// in every process that a test forks meanwhile.
-    fn scripted(directory: &Path, script: &str) -> Cli {
+    pub fn scripted(directory: &Path, script: &str) -> Cli {
         std::fs::create_dir_all(directory).unwrap();
         let program = directory.join("android");
         let write = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#;
@@ -345,11 +417,12 @@ pub mod tests {
         Cli { program }
     }
 
-    /// An engine whose app writes down its environment and which process it is, and then never ends by itself.
+    /// An engine whose app writes down its environment, its arguments, and which process it is, and then never ends by itself.
     pub fn started(directory: &Path) -> (Engine, libc::pid_t) {
         let says = directory.join("pid");
-        let cli = scripted(directory, &format!("env > '{0}.env'\necho $$ > '{0}.part' && mv '{0}.part' '{0}'\nexec sleep 600", says.display()));
-        let engine = cli.start("dev.app", &[], &[], &instance(directory), &call(30_000)).unwrap();
+        let script = "env > '{0}.env'\nprintf '%s\\n' \"$@\" > '{0}.args'\necho $$ > '{0}.part' && mv '{0}.part' '{0}'\nexec sleep 600";
+        let cli = scripted(directory, &script.replace("{0}", &says.display().to_string()));
+        let engine = cli.start(&directory.join("e2e.sock"), &instance(directory), &call(30_000)).unwrap();
         let waiting = call(30_000);
         let pid = loop {
             if let Ok(pid) = std::fs::read_to_string(&says) {
@@ -426,6 +499,47 @@ pub mod tests {
         let has = |start: &str| environment.lines().any(|line| line.starts_with(start));
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some() && !has("CARGO_"), "cargo's variables stand in for a secret");
         assert!(has("PATH=") && has("HOME=") && has("ANDROID_CLI_APKSIM=1") && has("DROIDSIM_CONFIG=none"), "{environment}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn native_code_of_an_app_gets_the_time_zone_that_java_keeps_in_an_engine() {
+        let directory = scratch("zone");
+        drop(started(&directory));
+        let environment = std::fs::read_to_string(directory.join("pid.env")).unwrap();
+        assert_eq!(environment.lines().filter(|line| line.starts_with("TZ=")).collect::<Vec<_>>(), ["TZ=UTC"]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn an_engine_runs_the_server_in_the_app_and_still_listens_for_commands() {
+        let directory = scratch("args");
+        drop(started(&directory));
+        let arguments = std::fs::read_to_string(directory.join("pid.args")).unwrap();
+        let socket = directory.join("e2e.sock");
+        let (launcher, engine) = arguments.split_once("\n--\n--instrument=").expect("the engine's own arguments follow the launcher's");
+        assert!(launcher.starts_with("--no-metrics\napksim\n--\nrun\n--instance\ndemo\n") && launcher.contains("\n--set\ncontrol_socket = on"), "{launcher}");
+        assert_eq!(engine, format!("dev.e2e.android/.EngineInstrumentation\n-w\n--headless\n-e\nsocket\n{}\n", socket.display()));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn an_app_starts_with_the_activity_a_launcher_shows_and_a_server_names_its_app() {
+        let directory = scratch("list");
+        let listed = serde_json::json!([
+            { "packageName": "dev.app", "versionCode": 7, "versionName": "1.2", "label": "App", "activities": [
+                { "name": "dev.app.Share", "main": false, "launcher": false },
+                { "name": "dev.app.Debug", "main": true, "launcher": false },
+                { "name": "dev.app.Main", "main": true, "launcher": true },
+            ], "instrumentations": [] },
+            { "packageName": "dev.e2e.android", "versionCode": 9, "activities": [{ "name": "android.app.AppDetailsActivity", "main": false, "launcher": false }],
+              "instrumentations": [{ "name": "dev.e2e.android.EngineInstrumentation", "targetPackage": "dev.app" }] },
+        ]);
+        let cli = scripted(&directory, &format!("cat <<'JSON'\n{listed}\nJSON"));
+        let apps = cli.list(&instance(&directory), &call(30_000)).unwrap();
+        let [app, server] = &apps[..] else { panic!("two apps") };
+        assert_eq!((app.info.bundle_id.as_str(), app.entry.as_deref(), app.target.as_deref(), app.version_code), ("dev.app", Some("dev.app.Main"), None, 7));
+        assert_eq!((server.entry.as_deref(), server.target.as_deref(), server.version_code), (None, Some("dev.app"), 9));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

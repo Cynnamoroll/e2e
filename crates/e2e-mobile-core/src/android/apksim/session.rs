@@ -3,6 +3,7 @@
 use super::cli::Engine;
 use super::instance::{Instance, Report};
 use super::secrets::{Ime, Secrets};
+use super::server::Server;
 use super::socket::Control;
 use super::tree::{self, Frames, Views};
 use crate::android::input::{STILL, Screen};
@@ -21,6 +22,9 @@ const DISPLAY: Display = Display { width: 1080, height: 2400, density_dpi: 420, 
 
 const POLL: Duration = Duration::from_millis(8);
 
+/// How long an engine may take to end once its app is gone. It writes the crash report in that time.
+const ENDS: Duration = Duration::from_secs(1);
+
 /// How long an app may take to follow a turn of the display, which starts its activity anew.
 const TURNS: Duration = Duration::from_secs(1);
 const TURNED: Duration = Duration::from_secs(5);
@@ -36,6 +40,10 @@ pub struct ApksimSession {
     pub(super) control: Control,
     /// The app this session started. Another one can run without it.
     pub(super) engine: Option<Engine>,
+    /// This driver's server in that app, which reads the screen for it. An app that somebody else started has none.
+    pub(super) server: Option<Server>,
+    /// The app the server is installed for, and the activity that app starts with, if it has one.
+    pub(super) hosted: Option<(String, Option<String>)>,
     /// The crash report there was before it started.
     pub(super) last_report: Report,
     coordinates: AndroidCoordinates,
@@ -60,6 +68,8 @@ impl ApksimSession {
             instance,
             control,
             engine: None,
+            server: None,
+            hosted: None,
             coordinates,
             geometry: Geometry::new(DISPLAY, coordinates),
             changed_at: Instant::now(),
@@ -76,6 +86,26 @@ impl ApksimSession {
         Ok(session)
     }
 
+    /// Whether the app this session started is gone and left a crash report. The server and the socket lose a crashed app at
+    /// once, and its engine writes the report after that, so this waits a moment for the engine to end, and never longer than
+    /// `call` has.
+    pub(super) fn has_crashed(&self, call: &Call) -> bool {
+        let Some(engine) = &self.engine else { return false };
+        let waiting = call.capped(ENDS);
+        while !engine.has_ended() && waiting.wait(POLL).is_ok() {}
+        engine.has_ended() && self.instance.last_report() != self.last_report
+    }
+
+    /// Says why the app is gone when it crashed, and where to read on.
+    fn told(&self, failure: DriverFailure, call: &Call) -> DriverFailure {
+        if failure.code != DriverErrorCode::AppNotOpen || !self.has_crashed(call) {
+            return failure;
+        }
+        let reason = self.instance.crash_reason().map(|reason| format!(": {reason}")).unwrap_or_default();
+        let message = format!("{}; it crashed{reason}", failure.message);
+        DriverFailure { message, ..failure }.with_hint(format!("the report is {}, and can have what was typed in it", self.instance.crash_report().display()))
+    }
+
     pub fn measures(&self) -> (CoordinateUnit, f64) {
         (self.geometry.unit(), self.geometry.scale())
     }
@@ -85,7 +115,10 @@ impl ApksimSession {
         let started = Instant::now();
         let mut views = loop {
             self.watch(call)?;
-            let views = tree::read(&self.control.read("dump-views", call)?, call)?;
+            let views = match &mut self.server {
+                Some(server) => tree::seen(server.tree(call)?),
+                None => tree::read(&self.control.read("dump-views", call)?, call)?,
+            };
             // Between two activities there is no window, and in a turn the views are where they were before it.
             let is_between = views.turning || views.tree.windows.is_empty();
             if !is_between || started.elapsed() >= TURNS {
@@ -97,7 +130,9 @@ impl ApksimSession {
             tree::cover(&mut views.tree, &tree::listed(&self.control.read("windows", call)?, call)?);
         }
         self.geometry = Geometry::new(views.tree.display, self.coordinates);
-        if !views.fields.is_empty() {
+        if self.server.is_some() {
+            self.secrets.know(&views);
+        } else if !views.fields.is_empty() {
             let ime = self.ime(call)?;
             self.secrets.look(&views, ime, Instant::now());
         } else {
@@ -260,16 +295,9 @@ impl Screen for ApksimSession {
         &mut self.changed_at
     }
 
-    /// Says where to read on when the app is gone because it crashed.
+    /// Nothing hands this the call of the action that failed, so its wait for a crashed engine is a whole one.
     fn explained(&self, failure: DriverFailure) -> DriverFailure {
-        let crashed = failure.code == DriverErrorCode::AppNotOpen
-            && self.engine.as_ref().is_some_and(Engine::has_ended)
-            && self.instance.last_report() != self.last_report;
-        if !crashed {
-            return failure;
-        }
-        let message = format!("{}; it crashed", failure.message);
-        DriverFailure { message, ..failure }.with_hint(format!("the report is {}, and can have what was typed in it", self.instance.crash_report().display()))
+        self.told(failure, &Call::new("", ENDS, crate::call::CancelToken::default()))
     }
 }
 
@@ -277,7 +305,7 @@ impl MobileSession for ApksimSession {
     /// Ends an app this session started, which nobody else would. One it found running stays.
     fn close(&mut self, call: &Call) -> Outcome<()> {
         if let Some(engine) = self.engine.take() {
-            engine.stop(&self.instance, call);
+            engine.stop(&self.instance, self.server.take(), call);
         }
         Ok(())
     }
@@ -312,7 +340,7 @@ impl MobileSession for ApksimSession {
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
-        let mut views = self.look(call).map_err(|failure| self.explained(failure))?;
+        let mut views = self.look(call).map_err(|failure| self.told(failure, call))?;
         self.secrets.hide(&mut views);
         let capture_ms = started.elapsed().as_secs_f64() * 1000.0;
         let mut answer = snapshot(&views.tree, &self.geometry, params, &self.app_names, capture_ms);
@@ -322,11 +350,11 @@ impl MobileSession for ApksimSession {
 
     /// Nothing is drawn for a status bar, so none has to be made the same.
     fn screenshot(&mut self, _params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
-        self.capture(call).map_err(|failure| self.explained(failure))
+        self.capture(call).map_err(|failure| self.told(failure, call))
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        self.settled(params, call).map_err(|failure| self.explained(failure))
+        self.settled(params, call).map_err(|failure| self.told(failure, call))
     }
 
     fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {

@@ -41,10 +41,10 @@ pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
 pub(super) const FOCUS: Duration = Duration::from_secs(2);
 
 /// How long a field may take to show the text it was given.
-const SHOWS: Duration = Duration::from_secs(1);
+pub(super) const SHOWS: Duration = Duration::from_secs(1);
 
 /// The keys sent in one request, so a cancelled call stops inside a long text.
-const KEYS_AT_ONCE: usize = 32;
+pub(super) const KEYS_AT_ONCE: usize = 32;
 
 /// How long an app that redraws may have no focus for.
 const FOCUS_MOVES: Duration = Duration::from_millis(300);
@@ -86,7 +86,7 @@ pub mod keycode {
 }
 
 /// `KeyEvent.META_CTRL_ON | META_CTRL_LEFT_ON`.
-const CTRL: i32 = 0x1000 | 0x2000;
+pub(super) const CTRL: i32 = 0x1000 | 0x2000;
 
 fn key_code(key: Key) -> i32 {
     match key {
@@ -132,7 +132,7 @@ fn remote_code(key: RemoteKey) -> i32 {
 }
 
 /// Milliseconds of a wait on the device, which never outlasts the call.
-fn millis(limit: Duration, call: &Call) -> u32 {
+pub(super) fn millis(limit: Duration, call: &Call) -> u32 {
     limit.min(call.remaining()).as_millis() as u32
 }
 
@@ -242,13 +242,13 @@ fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> 
 }
 
 /// The field that has the focus, unless it hides its text.
-fn focused_field(tree: &Tree) -> Option<&Node> {
+pub(super) fn focused_field(tree: &Tree) -> Option<&Node> {
     let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
     nodes.find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
 }
 
 /// What the field behind a view shows; a hint is nothing. `None` when it is gone, hides its text now, or leaves it to its children.
-fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
+pub(super) fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     let nodes = tree.windows.iter().find_map(|window| window.nodes.iter().position(|node| node.view == view).map(|at| &window.nodes[at..]))?;
     let (field, others) = nodes.split_first()?;
     let shown = field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)).unwrap_or_default();
@@ -257,7 +257,7 @@ fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
 }
 
 /// Whether a field that held `old` took the text, in whatever form the app gives it. One that is full keeps its start.
-fn took(shown: &str, old: &str, text: &str) -> bool {
+pub(super) fn took(shown: &str, old: &str, text: &str) -> bool {
     // A line break at the end may have sent the text off.
     let expected = text.trim_end_matches('\n');
     if shown.is_empty() {
@@ -556,7 +556,7 @@ impl AndroidSession {
 }
 
 /// Splits a text into runs of `size` characters.
-fn runs(text: &str, size: usize) -> impl Iterator<Item = &str> {
+pub(super) fn runs(text: &str, size: usize) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
         if rest.is_empty() {

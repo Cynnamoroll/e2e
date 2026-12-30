@@ -46,7 +46,7 @@ fn not_running(call: &Call) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: no app runs in the apksim instance", call.label())).with_hint("open the app first")
 }
 
-fn ended(call: &Call) -> DriverFailure {
+pub(super) fn ended(call: &Call) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the app ended before it answered", call.label()))
 }
 
@@ -88,7 +88,7 @@ impl Control {
         }
         let mut stream = self.connect(call).map_err(Lost::Unsent)?;
         // The engine runs a line once its end is there.
-        write_all(&mut stream, format!("{command}\n").as_bytes(), call).map_err(Lost::Unsent)?;
+        write_all(&mut stream, &mut format!("{command}\n").as_bytes(), call).map_err(Lost::Unsent)?;
         let lost = Lost::Unanswered;
         let strange = || lost(DriverFailure::engine(format!("{}: the apksim engine sent no answer this driver knows", call.label())));
         let mut bytes = Vec::with_capacity(4096);
@@ -174,7 +174,7 @@ impl Control {
 
 /// Asks for a connection and does not wait for it. `UnixStream::connect` sleeps on Linux while the queue is full, which is for
 /// good when the engine takes no connection any more.
-fn dial(path: &Path) -> std::io::Result<UnixStream> {
+pub(super) fn dial(path: &Path) -> std::io::Result<UnixStream> {
     let name = path.as_os_str().as_bytes();
     // SAFETY: an address is plain data, for which zeros are a value.
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
@@ -222,7 +222,7 @@ fn socket() -> std::io::Result<UnixStream> {
 }
 
 /// Waits until the connection is there, and gives each read and write on it a limit.
-fn connected(stream: &UnixStream, call: &Call) -> Outcome<std::io::Result<()>> {
+pub(super) fn connected(stream: &UnixStream, call: &Call) -> Outcome<std::io::Result<()>> {
     let mut asked = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
     loop {
         // SAFETY: `asked` is the one entry it is said to be.
@@ -248,12 +248,13 @@ fn failed(answer: &str) -> bool {
     answer.split_whitespace().next_back() == Some("FAILED")
 }
 
-fn write_all(stream: &mut UnixStream, mut bytes: &[u8], call: &Call) -> Outcome<()> {
+/// Leaves in `bytes` what did not go out.
+pub(super) fn write_all(stream: &mut UnixStream, bytes: &mut &[u8], call: &Call) -> Outcome<()> {
     while !bytes.is_empty() {
         call.check()?;
         match stream.write(bytes) {
             Ok(0) => return Err(ended(call)),
-            Ok(count) => bytes = &bytes[count..],
+            Ok(count) => *bytes = &bytes[count..],
             Err(error) if is_slice_over(&error) => {}
             Err(error) if matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => return Err(ended(call)),
             Err(error) => return Err(DriverFailure::engine(format!("{}: writing to the apksim engine failed: {error}", call.label()))),
@@ -263,7 +264,7 @@ fn write_all(stream: &mut UnixStream, mut bytes: &[u8], call: &Call) -> Outcome<
 }
 
 /// Appends what is there, waiting for the first byte. Zero is the end of the stream.
-fn read_some(stream: &mut UnixStream, bytes: &mut Vec<u8>, call: &Call) -> Outcome<usize> {
+pub(super) fn read_some(stream: &mut UnixStream, bytes: &mut Vec<u8>, call: &Call) -> Outcome<usize> {
     let mut chunk = [0; 64 * 1024];
     loop {
         call.check()?;

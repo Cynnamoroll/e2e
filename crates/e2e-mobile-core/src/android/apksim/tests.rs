@@ -1,16 +1,19 @@
 use super::cli::tests::{kill, started};
 use super::instance::{Instance, Instances};
 use super::secrets::{Ime, Secrets};
+use super::server::Server;
 use super::session::ApksimSession;
 use super::socket::Control;
 use super::tree::{FieldId, Frames, Views, cover, listed, read};
 use super::*;
 use crate::android::adb::tests::call;
-use crate::android::protocol::{Node, bits};
+use crate::android::input::{FOCUS, keycode};
+use crate::android::protocol::tests::Wire;
+use crate::android::protocol::{self, Arguments, Node, Operation, bits};
 use crate::call::CancelToken;
 use crate::driver::MobileSession;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -254,7 +257,7 @@ fn an_engine_that_takes_no_connection_holds_no_call() {
 
     let (engine, _) = started(&home.0.join("cli"));
     let asked = Instant::now();
-    engine.stop(&instance, &call(60_000));
+    engine.stop(&instance, None, &call(60_000));
     assert!(asked.elapsed() < Duration::from_secs(30), "an engine that takes no `quit` is killed");
 }
 
@@ -286,6 +289,33 @@ fn a_session_ends_its_own_app_and_none_that_took_its_place() {
     sender.send(pid).unwrap();
     running.close(&call(5000)).unwrap();
     assert_eq!(engine.changes(), ["quit"]);
+}
+
+#[test]
+fn an_app_that_crashed_is_told_with_its_reason_though_its_engine_ends_a_moment_later() {
+    // The app is gone: nothing answers but the engine, which hangs up.
+    let engine = FakeEngine::new(|command, stream| {
+        if command == "ping" {
+            let _ = stream.write_all(b"ERR no\n");
+        }
+    });
+    let mut session = engine.session();
+    let (own, pid) = started(&engine.home.0.join("cli"));
+    session.engine = Some(own);
+    let asked = Instant::now();
+    let unexplained = session.snapshot(&WHOLE, &call(250)).unwrap_err();
+    let waited = asked.elapsed();
+    assert!(unexplained.code == DriverErrorCode::AppNotOpen && !unexplained.message.contains("crashed"), "{unexplained:?}");
+    assert!(waited < Duration::from_secs(1), "a call with 250 ms for the app waited {waited:?} for its engine to end");
+
+    std::fs::write(engine.home.create("demo").crash_report(), "reason: fatal signal 11 (SIGSEGV)\n----- log -----\n").unwrap();
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        kill(pid);
+    });
+    let failure = session.snapshot(&WHOLE, &call(5000)).unwrap_err();
+    ending.join().unwrap();
+    assert!(failure.code == DriverErrorCode::AppNotOpen && failure.message.ends_with("; it crashed: fatal signal 11 (SIGSEGV)"), "{failure:?}");
 }
 
 #[test]
@@ -323,6 +353,12 @@ fn a_device_id_leads_to_no_directory_but_an_instance() {
         assert_eq!(named(id, &call(5000)).map_err(|failure| failure.code), Err(DriverErrorCode::InvalidConfig), "{id}");
     }
     assert_eq!(named("apksim:demo-2.x", &call(5000)), Ok("demo-2.x"));
+}
+
+#[test]
+fn a_root_that_is_no_whole_path_still_gives_the_server_a_socket_file() {
+    let instance = Instances::at("e2e-apksim-no-such-root".into()).instance("demo", &call(5000)).unwrap();
+    assert!(instance.server_socket().is_absolute(), "the server listens at {}", instance.server_socket().display());
 }
 
 #[test]
@@ -500,6 +536,342 @@ fn a_screen_is_read_again_until_the_app_followed_a_turn() {
     assert_eq!((screen.app_bundle_id.as_deref(), screen.orientation), (Some("dev.turned"), Orientation::LandscapeLeft));
 }
 
+/// This driver's server in an app: it takes one connection, and answers each operation and its arguments with what `answer`
+/// says of them.
+fn serve(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> Vec<u8> + Send + 'static) {
+    serve_or_refuse(socket, move |operation, arguments| (0, answer(operation, arguments)));
+}
+
+/// As `serve`, with the status of each answer: zero, or that of a refusal.
+fn serve_or_refuse(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>) + Send + 'static) {
+    let listener = UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = [0; 9];
+        while stream.read_exact(&mut head).is_ok() {
+            let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            let mut arguments = vec![0; length - 5];
+            if stream.read_exact(&mut arguments).is_err() {
+                break;
+            }
+            let (status, answer) = answer(head[8], &arguments);
+            let reply = [&(answer.len() as u32 + 6).to_be_bytes()[..], &head[4..8], &[status, 0], &answer].concat();
+            if stream.write_all(&reply).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn filled(wire: Wire, text: Option<&str>) -> Wire {
+    const NULL: u16 = 0xffff;
+    match text {
+        Some(text) => wire.text(text),
+        None => wire.short(NULL),
+    }
+}
+
+/// A node as the server writes one: its class, resource id, text, and hint.
+fn wire_node(wire: Wire, bits: u32, view: i32, bounds: [i32; 4], [class, id, text, hint]: [Option<&str>; 4], children: u16) -> Wire {
+    let wire = bounds.into_iter().fold(wire.int(bits as i32).int(view), Wire::int).short(0);
+    [class, Some("dev.app"), id, text, None, hint].into_iter().fold(wire, filled).short(children)
+}
+
+const FIELD: u32 = bits::VISIBLE | bits::ENABLED | bits::EDITABLE;
+
+/// The start of a screen with one window, as the server writes it, up to the root that has `children`.
+fn one_window(title: &str, children: u16) -> Wire {
+    let whole = [0, 0, 1080, 2400];
+    let wire =
+        whole.into_iter().fold(Wire::default().int(1080).int(2400).int(420).int(0).int(-1).int(-1).byte(0).short(1).int(1).byte(1).byte(1).int(0), Wire::int);
+    let wire = whole.into_iter().fold(wire, Wire::int).text(title).byte(1);
+    wire_node(wire, bits::VISIBLE | bits::ENABLED, 1, whole, [Some("android.widget.FrameLayout"), None, None, None], children)
+}
+
+/// The screen of a React Native app as accessibility has it, with what the views alone do not say: the `testID` of each
+/// node, which field is a password, that a field shows its hint, and that a row is below the display. `title` names the window.
+fn accessible_screen(title: &str) -> Vec<u8> {
+    let wire = one_window(title, 4);
+    let field = Some("android.widget.EditText");
+    let wire = wire_node(wire, FIELD | bits::HINT_SHOWING | bits::FOCUSED, 2, [0, 0, 1080, 100], [field, Some("email-input"), Some("Email"), Some("Email")], 0);
+    let wire = wire_node(wire, FIELD | bits::PASSWORD, 3, [0, 100, 1080, 200], [field, Some("password-input"), Some("•••••"), None], 0);
+    let wire = wire_node(wire, FIELD, 4, [0, 200, 1080, 300], [field, Some("name-input"), Some("Ada"), None], 0);
+    wire_node(wire, bits::ENABLED | bits::CLICKABLE, 5, [0, 2500, 1080, 2400], [Some("android.view.ViewGroup"), Some("login-button"), None, None], 0).0
+}
+
+#[test]
+fn an_app_this_driver_started_is_read_through_its_server_in_it() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let ids = |screen: &RawSnapshot| screen.nodes.iter().filter_map(|node| node.identifier.clone()).collect::<Vec<_>>();
+    let named = ["dev.e2e.benchmark:id/action_bar_root", "android:id/content"];
+    assert_eq!(ids(&session.snapshot(&WHOLE, &call(5000)).unwrap()), named, "the views of React Native have no `testID`");
+
+    let socket = engine.home.create("demo").server_socket();
+    assert!(Server::connect(&socket, &call(5000)).unwrap().is_none(), "nothing listens yet");
+    serve(&socket, |operation, _| if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    engine.asked.lock().unwrap().clear();
+    let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
+    let node = |id: &str| screen.nodes.iter().find(|node| node.identifier.as_deref() == Some(id)).unwrap_or_else(|| panic!("{id} in {:?}", ids(&screen)));
+    assert_eq!(screen.app_bundle_id.as_deref(), Some("dev.app"));
+    assert_eq!(ids(&screen), ["email-input", "password-input", "name-input"], "a button below the display is not on the screen");
+    assert_eq!((node("email-input").hint_showing, node("email-input").focused), (true, true));
+    assert_eq!((node("password-input").secure, node("password-input").value.as_deref()), (true, None));
+    assert_eq!((node("name-input").secure, texts(&screen).contains("Ada")), (false, true), "a field that is no password shows its text at once");
+    assert_eq!(screen.warnings, Vec::<String>::new());
+    assert_eq!(*engine.asked.lock().unwrap(), ["layers"], "the views are not asked for, nor the keyboard");
+}
+
+#[test]
+fn an_answer_that_comes_after_its_call_gave_up_is_not_taken_for_the_next() {
+    let engine = FakeEngine::replying(|_| ok("ok\n"));
+    let socket = engine.home.create("demo").server_socket();
+    let mut asked = 0;
+    serve(&socket, move |_, _| {
+        asked += 1;
+        std::thread::sleep(Duration::from_millis(if asked == 1 { 300 } else { 0 }));
+        accessible_screen(if asked == 1 { "late" } else { "next" })
+    });
+    let mut server = Server::connect(&socket, &call(5000)).unwrap().unwrap();
+    assert_eq!(server.tree(&call(50)).unwrap_err().code, DriverErrorCode::Timeout);
+    assert_eq!(server.tree(&call(5000)).unwrap().windows[0].title.as_deref(), Some("next"));
+}
+
+#[test]
+fn a_request_that_went_out_only_in_part_is_the_last_one_on_its_connection() {
+    let home = Home::new();
+    let socket = home.create("demo").server_socket();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut server = Server::connect(&socket, &call(5000)).unwrap().unwrap();
+    // An app that reads nothing, as one that hangs does: a socket holds far less than this text.
+    let (mut app, _) = listener.accept().unwrap();
+    let text = Arguments::default().text(&"a".repeat(4 << 20));
+    let cut = server.attempt(Operation::SetText, &text, &call(100)).unwrap_err();
+    assert_eq!((cut.code, cut.delivered), (DriverErrorCode::Timeout, false));
+    let read = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        app.read_to_end(&mut got).map(|_| got)
+    });
+    assert_eq!(server.tree(&call(500)).unwrap_err().code, DriverErrorCode::AppNotOpen);
+    drop(server);
+    let (got, whole) = (read.join().unwrap().unwrap(), protocol::request(1, Operation::SetText, &text));
+    assert!(!got.is_empty() && got.len() < whole.len() && whole.starts_with(&got), "the app got {} bytes of {}", got.len(), whole.len());
+}
+
+#[test]
+fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_the_engines_log() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = sent.clone();
+    serve(&socket, move |operation, arguments| {
+        if operation == Operation::Tree as u8 {
+            return accessible_screen("dev.app/dev.app.Main");
+        }
+        log.lock().unwrap().push((operation, arguments.to_vec()));
+        Vec::new()
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    let password = Point { x: 540.0, y: 150.0 };
+    session.fill(&FillParams { point: password, target: None, text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap();
+    let operations: Vec<(u8, Vec<u8>)> = std::mem::take(&mut *sent.lock().unwrap());
+    let [(focus, at), (set, secret)] = &operations[..] else { panic!("two requests, not {operations:?}") };
+    assert_eq!([*focus, *set], [Operation::Focus as u8, Operation::SetText as u8]);
+    assert_eq!(
+        (&at[..8], at[12], &at[13..]),
+        (&[540f32.to_be_bytes(), 150f32.to_be_bytes()].concat()[..], 1, &b""[..]),
+        "the secret is for the field at the point"
+    );
+    assert_eq!(secret.as_slice(), b"\x01hunter2");
+    assert!(engine.changes().is_empty(), "the engine writes each of its commands to its log: {:?}", engine.changes());
+
+    // The keyboard says that a password has the focus, and accessibility that the field is none.
+    let asked = Instant::now();
+    session.type_text(&TypeParams { text: "hunter2".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    let waited = asked.elapsed();
+    let keys: Vec<u8> = std::mem::take(&mut *sent.lock().unwrap()).into_iter().map(|(operation, _)| operation).collect();
+    assert_eq!((keys, engine.changes().len()), (vec![Operation::Type as u8], 0), "a password that is typed gets its keys from the server");
+    assert!(waited < FOCUS / 2, "the keys went out after {waited:?}, and the two say the same for as long as they are asked");
+
+    let typed = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
+    assert_eq!((typed.code, sent.lock().unwrap().len()), (DriverErrorCode::UnsupportedCapability, 0), "a secret is for a field that is named");
+    assert!(engine.changes().is_empty());
+}
+
+#[test]
+fn a_password_gets_nothing_over_the_clipboard() {
+    const TEXT_REFUSED: u8 = 4;
+    const UNSPELLABLE: u8 = 5;
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    // A password with the focus that takes keys alone, and a text with a character that no key types.
+    serve_or_refuse(&socket, move |operation, _| {
+        if operation == Operation::Tree as u8 {
+            let names = [Some("android.widget.EditText"), None, None, None];
+            return (0, wire_node(one_window("dev.app/dev.app.Main", 1), FIELD | bits::PASSWORD | bits::FOCUSED, 2, [0, 0, 1080, 100], names, 0).0);
+        }
+        log.lock().unwrap().push(operation);
+        let refusals = [(Operation::SetText as u8, TEXT_REFUSED), (Operation::Type as u8, UNSPELLABLE)];
+        (refusals.iter().find(|(refused, _)| *refused == operation).map_or(0, |(_, status)| *status), Vec::new())
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let pasted = |asked: &Mutex<Vec<u8>>| std::mem::take(&mut *asked.lock().unwrap()).iter().filter(|operation| **operation == Operation::Paste as u8).count();
+
+    // Only who typed can fill instead.
+    let refused = |failure: DriverFailure| (failure.code, failure.hint.is_some_and(|hint| hint.contains("fill the field")));
+    let typed = session.type_text(&TypeParams { text: "hunter2\u{e9}".into(), sensitive: false, key_delay_ms: None }, &call(5000));
+    assert_eq!((pasted(&asked), typed.map_err(refused)), (0, Err((DriverErrorCode::InvalidArgument, true))), "typed");
+    let filled = session.fill(&fill(0, "hunter2\u{e9}", false), &call(5000));
+    assert_eq!((pasted(&asked), filled.map_err(refused)), (0, Err((DriverErrorCode::InvalidArgument, false))), "filled");
+    assert!(engine.changes().is_empty());
+}
+
+/// How the first of two fields behaves, which refuses a text that is set and takes keys alone.
+#[derive(Clone, Copy, Default)]
+struct KeysOnly {
+    /// What the keys that empty the field leave of `old`.
+    left: &'static str,
+    /// The focus goes to the second field once the first is empty.
+    moves_on: bool,
+    /// The second field has the focus until the fill gives it to the first.
+    comes_from_next: bool,
+    /// What the keyboard says from so many milliseconds after the fill asked for the focus: its starts, and the type it has.
+    /// Accessibility says of no field that it is a password.
+    keyboard: &'static [(u64, u64, u32)],
+    /// A filter of the field drops what the keyboard hands it.
+    drops_text: bool,
+}
+
+/// Fills that field. Answers with how the fill ended, what the engine was told, which is what it logs, and what the field shows.
+fn fill_by_keys(text: &str, app: KeysOnly) -> (Result<(), (DriverErrorCode, String)>, Vec<String>, String) {
+    const TEXT_REFUSED: u8 = 4;
+    let state = Arc::new(Mutex::new(("old".to_owned(), !app.comes_from_next)));
+    let typed = state.clone();
+    let asked = Arc::new(Mutex::new(None::<Instant>));
+    let focused_at = asked.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => {
+            let since = asked.lock().unwrap().map_or(0, |at| at.elapsed().as_millis() as u64);
+            let (_, starts, kind) = app.keyboard.iter().rfind(|(from, ..)| *from <= since).copied().unwrap_or((0, 1, PLAIN));
+            ok(json!({ "startInputs": starts, "editorInputType": format!("0x{kind:x}"), "lastStartInput": "editor{fieldId=0xffffffff}" }).to_string())
+        }
+        _ => {
+            if let Some(text) = command.strip_prefix("input text ").filter(|_| !app.drops_text) {
+                typed.lock().unwrap().0 += &serde_json::from_str::<String>(text).unwrap();
+            }
+            ok("ok\n")
+        }
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let shown = state.clone();
+    serve_or_refuse(&socket, move |operation, arguments| {
+        let mut state = shown.lock().unwrap();
+        if operation == Operation::Tree as u8 {
+            let field = Some("android.widget.EditText");
+            let focus = |has: bool| if has { FIELD | bits::FOCUSED } else { FIELD };
+            let wire = wire_node(one_window("dev.app/dev.app.Main", 2), focus(state.1), 2, [0, 0, 1080, 100], [field, None, Some(&state.0), None], 0);
+            return (0, wire_node(wire, focus(!state.1), 3, [0, 100, 1080, 200], [field, None, Some("kept"), None], 0).0);
+        }
+        if operation == Operation::Focus as u8 {
+            *focused_at.lock().unwrap() = Some(Instant::now());
+            state.1 = true;
+        }
+        if operation == Operation::Key as u8 && arguments[..4] == keycode::DEL.to_be_bytes() {
+            *state = (app.left.to_owned(), !(app.moves_on && app.left.is_empty()));
+        }
+        if operation == Operation::Type as u8 {
+            state.0 += std::str::from_utf8(&arguments[4..]).unwrap();
+        }
+        (if operation == Operation::SetText as u8 { TEXT_REFUSED } else { 0 }, Vec::new())
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let done = session.fill(&fill(0, text, false), &call(5000)).map_err(|failure| (failure.code, failure.message));
+    let shows = state.lock().unwrap().0.clone();
+    (done, engine.changes(), shows)
+}
+
+#[test]
+fn a_field_that_takes_only_keys_gets_its_text_while_it_has_the_focus_and_is_cleared_only_when_it_shows_empty() {
+    assert_eq!(fill_by_keys("new", KeysOnly::default()), (Ok(()), vec!["input text \"new\"".to_owned()], "new".to_owned()));
+    let (moved, typed, _) = fill_by_keys("new", KeysOnly { moves_on: true, ..KeysOnly::default() });
+    assert!(matches!(&moved, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("lost the focus")), "{moved:?}");
+    assert_eq!(typed, Vec::<String>::new(), "the next field gets nothing of a text that is not its own");
+    assert_eq!(fill_by_keys("", KeysOnly::default()), (Ok(()), Vec::new(), String::new()));
+    for text in ["", "new"] {
+        let (kept, typed, _) = fill_by_keys(text, KeysOnly { left: "old", ..KeysOnly::default() });
+        assert!(matches!(&kept, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "{kept:?}");
+        assert_eq!(typed, Vec::<String>::new(), "nothing is typed after a text that is still there");
+    }
+}
+
+#[test]
+fn a_password_that_the_keyboard_alone_knows_gets_its_keys_from_the_server_and_none_from_the_engine() {
+    let (done, logged, shows) = fill_by_keys("hunter2", KeysOnly { keyboard: &[(0, 1, SECRET)], ..KeysOnly::default() });
+    assert_eq!(logged.len(), 0, "the engine writes each of its commands to its log, and it got {}", logged.len());
+    assert_eq!((done, shows.as_str()), (Ok(()), "hunter2"));
+}
+
+#[test]
+fn a_fill_that_a_field_refused_reaches_no_log_until_the_keyboard_is_known_to_speak_of_that_field() {
+    for (what, comes_from_next, keyboard) in [
+        ("no type, then a password", true, &[(0, 1, 0), (60, 2, SECRET)][..]),
+        ("no type, then a password, in a field that had the focus", false, &[(0, 1, 0), (60, 2, SECRET)]),
+        ("the type of the last field, then a password", true, &[(0, 1, PLAIN), (60, 2, SECRET)]),
+        ("the type of the last field for long, then a password", true, &[(0, 1, PLAIN), (400, 2, SECRET)]),
+        ("a plain type for some frames, then a password", true, &[(0, 1, PLAIN), (20, 2, PLAIN), (60, 3, SECRET)]),
+        ("no type at all", true, &[(0, 1, 0)]),
+        ("the type of the last field for good", true, &[(0, 1, PLAIN)]),
+    ] {
+        let (done, logged, shows) = fill_by_keys("hunter2", KeysOnly { comes_from_next, keyboard, ..KeysOnly::default() });
+        assert_eq!((logged.len(), done, shows.as_str()), (0, Ok(()), "hunter2"), "{what}");
+    }
+    // A field that turns out plain gets its text from the keyboard, which is where React Native hears it.
+    let after_password = KeysOnly { comes_from_next: true, keyboard: &[(0, 1, SECRET), (60, 2, PLAIN)], ..KeysOnly::default() };
+    assert_eq!(fill_by_keys("new", after_password), (Ok(()), vec!["input text \"new\"".to_owned()], "new".to_owned()));
+}
+
+#[test]
+fn keys_that_empty_a_field_in_part_end_a_clear_and_a_fill() {
+    for text in ["", "new"] {
+        let (cut, typed, shows) = fill_by_keys(text, KeysOnly { left: "ol", ..KeysOnly::default() });
+        assert!(matches!(&cut, Err((DriverErrorCode::ElementNotActionable, _))), "a fill of {text:?} ended as {cut:?}, and the field shows {shows:?}");
+        assert_eq!(typed, Vec::<String>::new(), "nothing is typed after what is left");
+    }
+}
+
+#[test]
+fn keys_that_a_field_drops_are_no_fill() {
+    let (dropped, _, shows) = fill_by_keys("new", KeysOnly { drops_text: true, ..KeysOnly::default() });
+    assert!(matches!(&dropped, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "ended as {dropped:?}, and shows {shows:?}");
+}
+
 /// A field of the app that `form` runs.
 #[derive(Clone)]
 struct FormField {
@@ -511,10 +883,12 @@ struct FormField {
     selected: String,
     /// The command that makes the app give the focus to the next field: `delete`, `text`, or the name of a key.
     moves_on: &'static str,
+    /// The type the app gives it once it is emptied.
+    kind_once_empty: Option<u32>,
 }
 
 fn field(text: &str, kind: u32) -> FormField {
-    FormField { text: text.into(), kind, most: 100, selected: String::new(), moves_on: "" }
+    FormField { text: text.into(), kind, most: 100, selected: String::new(), moves_on: "", kind_once_empty: None }
 }
 
 const PLAIN: u32 = 0x1;
@@ -567,6 +941,7 @@ fn form(mut fields: Vec<FormField>) -> FakeEngine {
             }
             ("delete", Some(at)) => {
                 fields[at].text = fields[at].selected.clone();
+                fields[at].kind = fields[at].kind_once_empty.unwrap_or(fields[at].kind);
                 ok("ok\n")
             }
             ("key", Some(at)) => {
@@ -615,6 +990,16 @@ fn a_fill_whose_field_loses_the_focus_once_it_is_emptied_leaves_the_next_one_alo
     let failure = engine.session().fill(&fill(0, "new", false), &call(10_000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
     assert_eq!(engine.changes(), ["input tap 500 50", "input delete 1000000 1000000"]);
+}
+
+#[test]
+fn a_fill_whose_field_turns_into_a_password_or_takes_no_text_once_it_is_emptied_types_nothing() {
+    for (kind, code) in [(SECRET, DriverErrorCode::UnsupportedCapability), (0, DriverErrorCode::ElementNotActionable)] {
+        let engine = form(vec![FormField { kind_once_empty: Some(kind), ..field("old", PLAIN) }]);
+        let failure = engine.session().fill(&fill(0, "hunter2", false), &call(10_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (code, true));
+        assert_eq!(engine.changes(), ["input tap 500 50", "input delete 1000000 1000000"], "a type of {kind:#x}");
+    }
 }
 
 #[test]

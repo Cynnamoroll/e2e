@@ -227,35 +227,42 @@ or `DROIDSIM_`.
 
 What to expect:
 
-- Jetpack Compose and classic views work, with test tags and resource ids.
-  React Native has no `testID` here. A WebView shows up as one element with
-  nothing in it.
-- An app whose activity extends `AppCompatActivity`, as a React Native one does,
-  often crashes as it starts. Start it again, or use an Android emulator. An
-  activity that extends `ComponentActivity` starts every time.
-- apksim says less of a screen than Android does. It leaves out headings, hints,
-  and the value of a slider. For classic views it also leaves out the `tab` role
-  and what is checked or selected, so `check()` is refused and `toBeChecked()`
-  fails. **`isChecked()` is `false` and `toBeChecked({ checked: false })` passes
-  even when the box is checked.** Tap the control, and assert on what the app
-  shows after it.
-- A field's text is held back, as a password's is, until the field had the
-  focus. apksim does not say which fields are passwords before that.
-- `sensitive` input is refused with `UNSUPPORTED_CAPABILITY`. If an app crashes,
-  apksim writes the text that was typed to
-  `~/.apksim/run/<instance>/last_crash.txt`, and
-  [SECURITY.md](https://github.com/e2e-inc/e2e/blob/main/SECURITY.md) keeps
-  secrets out of logs. Use an Android emulator for passwords and other secrets.
-- A fill into a password field counts as sensitive too, and so does one into a
-  field whose text is still held back. If that field is no password, tap it,
-  then retry until the driver knows its type:
-  `await expect(() => field.fill('Ada')).toPass()`.
+- The first `open` of an app installs a helper, `dev.e2e.android`, into the
+  instance and starts the app with it. The engine reads the screen through the
+  helper, as on a device: React Native `testID`s, Compose test tags, resource
+  ids, roles, headings, hints, and what is checked or selected.
+- A screen with a WebView crashes the app. apksim has no WebView for an app
+  that starts with a helper.
+- An activity that extends `AppCompatActivity`, as a React Native one does,
+  crashes as it starts now and then. That is rare on a quiet machine. With
+  three instances running at once, up to one start in five crashed. The error
+  names the signal and the crash report. Open the app again, or use an Android
+  emulator. An activity that extends `ComponentActivity` starts every time.
+- `fill()` sets the text inside the app, where apksim logs nothing. It takes
+  `sensitive` text and fills password fields. A field that refuses text set
+  that way gets it typed through apksim instead. `sensitive` text and password
+  fields never go that way, nor does a field that gives its keyboard no input
+  type: the helper types into those.
+- Typed text (`type()`, `pressSequentially()`, and a fill the field refused to
+  take directly) goes through apksim, which writes it to
+  `~/.apksim/run/<instance>/last_crash.txt` if the app crashes. Text typed into
+  a password field goes through the helper instead and is not written. A
+  character there that no key types fails with `INVALID_ARGUMENT`: fill the
+  field instead. `sensitive` text is never typed: fill the field with it.
+- The app's clock is in UTC, whatever the time zone of your machine.
+- An app that something else started in the instance has no helper. apksim then
+  says less of its screen: no React Native `testID`, headings, hints, or slider
+  values, and for classic views no `tab` role and nothing about what is checked
+  or selected, so `toBeChecked({ checked: false })` passes there even when the
+  box is checked. `fill()` types its text through apksim there, and `sensitive`
+  input and password fields are refused with `UNSUPPORTED_CAPABILITY`.
+  `app.open({ restart: true })` starts it with the helper.
 - An instance directory that other users can write in is refused. Run
   `chmod go-w` on it.
 - The session ends the app it started when it closes.
 - There is no home screen, lock, biometrics, clipboard, Wi-Fi or airplane mode,
-  locale, video, or saved app state. Every permission is granted, and none can
-  be denied.
+  locale, video, or saved app state, and no other app: a link that leaves the
+  app opens nothing. Every permission is granted, and none can be denied.
 
 ## Move from `@e2e-dev/mobile`
 

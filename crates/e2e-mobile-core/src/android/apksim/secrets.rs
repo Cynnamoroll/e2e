@@ -134,6 +134,14 @@ impl Secrets {
         }
     }
 
+    /// Takes what accessibility says of each field, which leaves nothing to find out.
+    pub fn know(&mut self, views: &Views) {
+        let is_password = |field: &Field| views.tree.windows[field.window].nodes[field.node].has(bits::PASSWORD);
+        self.known = views.fields.iter().filter_map(|field| Some((field.key.clone()?, is_password(field)))).collect();
+        self.elsewhere.clear();
+        self.watched = None;
+    }
+
     /// Takes the type a field is known to have, as after a text went to it and shows there.
     pub fn learn(&mut self, key: &Key, kind: u32) {
         if kind != 0 {
