@@ -240,6 +240,12 @@ export function scrollTarget(
     if (tokens.includes('auto') || tokens.includes('manipulation')) return false;
     return !tokens.includes(vertical ? 'pan-y' : 'pan-x') && !tokens.includes(`pan-${direction}`);
   };
+  const startsAtFarEdge = (style: CSSStyleDeclaration): boolean => {
+    const inline = vertical !== style.writingMode.startsWith('horizontal');
+    const far = inline ? (style.direction === 'rtl') !== (style.writingMode === 'sideways-lr') : style.writingMode.endsWith('-rl');
+    const flexDirection = style.display.includes('flex') ? style.flexDirection : '';
+    return far !== (flexDirection === (inline ? 'row-reverse' : 'column-reverse'));
+  };
   const targetAt = (x: number, y: number): { readonly container: Element | null; readonly blocked: boolean; readonly frame: Element | null } => {
     let node = hitAt(x, y);
     const tag = node === null ? null : Reflect.get(Element.prototype, 'tagName', node);
@@ -252,8 +258,9 @@ export function scrollTarget(
       const scrollSize = Reflect.get(Element.prototype, vertical ? 'scrollHeight' : 'scrollWidth', node);
       const scrolls = !(node === document.body && bodyScrollsViewport) && /auto|scroll|overlay/.test(style[axis]);
       if (scrollSize > clientExtent && scrolls && clientExtent > 0) {
-        const offset = Math.abs(Reflect.get(Element.prototype, vertical ? 'scrollTop' : 'scrollLeft', node));
-        const towardEnd = (direction === 'down' || direction === 'right') !== (!vertical && style.direction === 'rtl');
+        const position = Reflect.get(Element.prototype, vertical ? 'scrollTop' : 'scrollLeft', node);
+        const offset = Math.abs(position);
+        const towardEnd = (direction === 'down' || direction === 'right') !== (position === 0 ? startsAtFarEdge(style) : position < 0);
         const room = towardEnd ? scrollSize - clientExtent - offset : offset;
         if (room > 1 || style[vertical ? 'overscrollBehaviorY' : 'overscrollBehaviorX'] !== 'auto') return { container: node, blocked, frame };
       }

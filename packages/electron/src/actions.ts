@@ -160,14 +160,15 @@ export async function performAtPoint(context: ActionContext, window: AppWindow, 
     }
     case 'swipe':
       if (touch) return touchSwipeWindow(context, budget, window, action, at);
-      return swipe(budget, window, at, await window.page.evaluate(viewportSize), action);
+      return swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
   }
 }
 
 export async function swipeWindow(context: ActionContext, window: AppWindow, action: ActionOf<'swipe'>, budget: Budget): Promise<void> {
   if (context.touchscreen) return touchSwipeWindow(context, budget, window, action);
   const size = await window.page.evaluate(viewportSize);
-  await swipe(budget, window, whole({ x: size.width / 2, y: size.height / 2 }), size, action);
+  const at = whole({ x: size.width / 2, y: size.height / 2 });
+  await swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
 }
 
 export async function typeText(context: ActionContext, window: AppWindow, text: string, replace: boolean, budget: Budget): Promise<void> {
@@ -627,10 +628,12 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   if (step.context.touchscreen) return touchSwipeNode(step, action);
-  const point = await actionablePoint(step, false);
+  const centre = await actionablePoint(step, false);
   const box = await contentBox(step);
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
-  await swipe(step.budget, step.window, point, box, action);
+  const vertical = action.direction === 'up' || action.direction === 'down';
+  const aimed = await step.devtools.callOn(step.window.page, step.backendNodeId, 'swipeBox', vertical);
+  await swipe(step.budget, step.window, aimed.ok ? whole(aimed.point) : centre, vertical ? box.height : box.width, action);
 }
 
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
@@ -809,10 +812,9 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
   }
 }
 
-async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
+async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
   const { direction } = action;
   const vertical = direction === 'up' || direction === 'down';
-  const extent = vertical ? box.height : box.width;
   const distance = Math.max(1, Math.round(extent * action.distance * (await zoomOf(window))));
   const delta = direction === 'up' || direction === 'left' ? -distance : distance;
   const deltaX = vertical ? 0 : delta;

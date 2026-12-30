@@ -959,6 +959,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const box = elRect(element);
     return box.width > 0 && box.height > 0;
   };
+  const overflowScrolls = (element: Element, overflow: string): boolean =>
+    overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay' || (isTextArea(element) && overflow !== 'hidden' && overflow !== 'clip');
   const scrollContainer = (start: Element, vertical: boolean, fromCenter: boolean): Element | null => {
     const doc = ownerDocOf(start);
     const view = doc.defaultView ?? window;
@@ -977,8 +979,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (room < 1) return false;
       if (element === scrolling) return viewportScrolls();
       if (element === doc.body && bodyGives) return false;
-      const overflow = overflowOf(view.getComputedStyle(element));
-      return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
+      return overflowScrolls(element, overflowOf(view.getComputedStyle(element)));
     };
     let from: Element | null = start;
     if (fromCenter && scrolls(scrolling)) return scrolling;
@@ -1035,7 +1036,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const range = vertical ? at.scrollHeight - at.clientHeight : at.scrollWidth - at.clientWidth;
       if (range < 1) return false;
       const style = getComputedStyle(at);
-      return /auto|scroll|overlay/.test(vertical ? style.overflowY : style.overflowX);
+      return overflowScrolls(at, vertical ? style.overflowY : style.overflowX);
     };
     const doc = ownerDocOf(element);
     if (element === doc.scrollingElement || !scrollsAlong(element)) return aimed;
@@ -1058,8 +1059,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     };
     const offCentre = (x: number, y: number): number =>
       Math.hypot((x - (left + right) / 2) / (right - left), (y - (top + bottom) / 2) / (bottom - top));
-    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })))
-      .toSorted((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
+    const candidates = along(left, right).flatMap((x) => along(top, bottom).map((y) => ({ x, y })));
+    candidates.sort((a, b) => offCentre(a.x, a.y) - offCentre(b.x, b.y));
     for (const point of candidates) {
       if (reaches(point.x, point.y)) return { ...aimed, point };
     }

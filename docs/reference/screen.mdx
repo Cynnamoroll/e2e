@@ -738,8 +738,8 @@ await screen.swipe({
 await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
 ```
 
-Pass `{ direction, distance?, duration? }` to scroll. On web and mobile, this
-scrolls the container under the screen's center, or the whole screen if none is
+Pass `{ direction, distance?, duration? }` to scroll. On web, Electron, and
+mobile, this scrolls the container under the screen's center, or the whole screen if none is
 there.
 
 - `direction` sets which way the content moves, not the finger. `'down'`
@@ -753,11 +753,11 @@ On a device, each drag covers at most `0.65` of the container, so larger
 `distance` values split into equal drags. Content coasts after the finger lifts
 and can travel past `distance`, and a shorter `duration` flings it further.
 
-On the web, the swipe moves the pointer to the screen's center, sends one wheel
-event for `distance` of the container, and ignores `duration`. Moving the
-pointer can trigger hover states. Inside an iframe, `distance` uses the
-viewport size, so call [`locator.swipe()`](#swipe) on the pane to scroll by its
-own size. With touchscreen emulation on
+On the web and Electron, the swipe moves the pointer to the screen's center,
+sends one wheel event for `distance` of the container, and ignores `duration`.
+Moving the pointer can trigger hover states. Inside an iframe on the web,
+`distance` uses the viewport size, so call [`locator.swipe()`](#swipe) on the
+pane to scroll by its own size. With touchscreen emulation on
 ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)),
 it sends touch drags instead of a wheel event without moving the pointer,
 following the device rules above (inside an iframe on the web, `distance` still

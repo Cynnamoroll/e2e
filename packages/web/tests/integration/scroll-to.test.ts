@@ -2,9 +2,12 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { EngineError, type NodeRef, type ScrollEdge } from '@e2e-dev/core/engine';
+import { installedExecutable } from '../../src/install.ts';
 import { openDomPage, type DomPage } from '../helpers/dom-page.ts';
 import { call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 import { frameNode, selectorNode } from '../helpers/locators.ts';
+
+const FIREFOX = await installedExecutable('firefox', process.env, false) !== false;
 
 let host: DomPage;
 let page: DomPage;
@@ -363,6 +366,23 @@ describe('scrollTo on a node', () => {
     const pane = await offsets('#pane');
     expect(pane.top).toBe(pane.maxTop);
     expect((await offsets()).top).toBe(0);
+  });
+
+  it.skipIf(!FIREFOX)('scrolls a textarea on Firefox, which computes its overflow as visible', async () => {
+    const own = await openDomPage({ browser: 'firefox' });
+    try {
+      await own.setContent(`<textarea rows="5">${Array.from({ length: 80 }, (_, index) => `line ${index}`).join('\n')}</textarea>`);
+      const [textarea] = await own.locate(selectorNode('textarea'));
+      await own.handle.perform(textarea!.ref, { kind: 'scrollTo', edge: 'bottom' }, call({ timeoutMs: 5_000 }));
+      const state = await own.evaluate(() => {
+        const field = document.querySelector('textarea')!;
+        return { top: field.scrollTop, maxTop: field.scrollHeight - field.clientHeight };
+      });
+      expect(state.maxTop).toBeGreaterThan(0);
+      expect(state.top).toBe(state.maxTop);
+    } finally {
+      await own.close();
+    }
   });
 
   it('scrolls the nearest ancestor that scrolls when the node does not', async () => {
