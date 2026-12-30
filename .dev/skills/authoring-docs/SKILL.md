@@ -33,15 +33,24 @@ Human + user-focused:
 Most bug fixes need no docs or skill edits at all. Put a fact only where a user or agent actually needs it:
 
 - **Nowhere (skip docs and skills)**: implementation details, bugfix caveats, internal mechanics, race/recovery details, and unimportant edge cases that don't change how a user writes or debugs code (e.g. "Blocking the event loop does not extend the test timeout", worker shutdown ordering, or confirming that expected behavior works after a fix). Keep those in tests and the PR body.
-- **Guide (`docs/*.mdx`)**: what most readers actually do on the happy path - setup, common options, and default behavior.
-- **Reference (`docs/reference/`)**: public API details a user needs when using a feature - options, defaults, real limits, meaningful platform constraints, and public error codes. See [references/reference-pages.md](references/reference-pages.md).
+- **Guide (`docs/*.mdx`)**: the happy path only (aim for ~200-400 lines, like `web.mdx` and `desktop.mdx`) - minimal setup, a working example early on, the handful of everyday calls, and default behavior. Don't give every feature equal weight, and never duplicate reference tables or rules in a guide - link to `docs/reference/` instead.
+- **Reference (`docs/reference/`)**: public API details a user needs when using a feature - options, defaults, real limits, meaningful platform constraints, public error codes, custom provider/extension contracts (e.g. `BrowserProvider`, `DeviceProvider`), framework/platform lookup matrices (e.g. test IDs by framework, physical-device matrices), exhaustive limitation lists, and niche recipes. See [references/reference-pages.md](references/reference-pages.md).
 - **Consumer skill (`skills/*/SKILL.md`)**: only high-leverage, always-needed routing and behavioral rules (see [Consumer skills](#consumer-skills-skills)). Almost no bug fix or new option belongs here.
 
 When fixing a bug, edit docs or a skill only if an existing line now says something false, and fix that line in place. For a new feature, add a couple of sentences and one example to the guide, then link to `docs/reference/` for the rest. Only add an edge case to `docs/reference/` (or an `Accordion`) if a user would actually hit it and change their code or debugging because of it.
 
 ## Keeping guides tight
 
-Whenever a guide section grows by a paragraph or more, do a quick tightening pass on that section: cut internals and edge cases (move edge cases to `docs/reference/` first), merge anything said twice, and fold optional paths into an `Accordion`. Double-check every shortened sentence against `src/` so you don't drop a real caveat.
+Keep guides KISS and easy to follow on a first read. Get readers to a working example or first test fast - don't make them wade through launch flags, framework-specific setups, or edge cases up front. Fold secondary setup paths (like Expo dev builds) into an `Accordion` after the basic config, or move them to `docs/reference/`.
+
+Whenever a section grows by a paragraph or more, run a tightening pass on that section (if an entire guide has grown past ~400 lines, restructure it in a separate docs-only PR rather than bundling it into a feature PR):
+
+- **Move, don't duplicate**: push provider/SDK contracts, lookup matrices, exhaustive limitation lists, and niche recipes to `docs/reference/`, and delete anything the guide repeats verbatim from reference.
+- **Keep snippets runnable in sequence**: when shortening a config snippet that follows an earlier setup step, either preserve required fields (like `agents.default.model`) or scope the snippet to just the edited target/block so copy-pasting doesn't break the next example.
+- **Keep real caveats and blast-radius warnings**: double-check every shortened line against `src/` so you never drop a destructive scope warning (e.g. a call that resets state across all apps on a simulator).
+- **Preserve searchable names when merging into reference**: when deduplicating a guide caveat into `docs/reference/`, keep concrete library, tool, and error names users search for (e.g. `expo-secure-store`), not just the abstract underlying mechanism.
+- **Audit semantic inbound links, not just broken anchors**: `pnpm docs:check` checks that an `#anchor` still exists, not that moved content is still under it. When moving content out of a heading that stays behind, grep all inbound links to that page/anchor and retarget links whose surrounding text expects the moved content (for translated links, see [references/translations.md](references/translations.md)).
+- **Update moved example mappings**: if you move a verified `docs/examples/` snippet to another page, update its page path in `scripts/check-docs-examples.ts`.
 
 ## Structure and MDX components
 
