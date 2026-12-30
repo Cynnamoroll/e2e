@@ -388,8 +388,9 @@ async function fill(label: Step, value: string): Promise<void> {
     if (!committed.ok) throw notActionable(committed.reason);
     return;
   }
-  if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
-  else await budget.send(() => page.keyboard.insertText(value));
+  const text = outcome.kind === 'insert' ? outcome.text : value;
+  if (text === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
+  else await budget.send(() => page.keyboard.insertText(text));
 }
 
 async function selectFocusedText(budget: CallBudget, page: CdpPage): Promise<void> {

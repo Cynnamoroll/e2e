@@ -48,7 +48,7 @@ type SwipeArea = { readonly ok: true; readonly box: Rect; readonly shown: Rect }
 type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
   | { readonly kind: 'applySet'; readonly value: string }
-  | { readonly kind: 'insert' }
+  | { readonly kind: 'insert'; readonly text: string }
   | { readonly kind: 'lostFocus' }
   | { readonly kind: 'replaced' };
 
@@ -1909,10 +1909,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           (clock?.builtins ?? view).setTimeout(resolve, 0);
         });
       const initial = live();
+      let text = value;
       if (isInput(initial)) {
         const type = typeOf(initial);
-        if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) {
-          return { kind: 'set', result: { ok: false, reason: 'Cannot type text into input[type=number]' } };
+        if (type === 'number') {
+          text = value.trim();
+          if (Number.isNaN(Number(text))) return { kind: 'set', result: { ok: false, reason: 'Cannot type text into input[type=number]' } };
         }
         if (SET_VALUE_TYPES.has(type)) {
           const checked = validateDirectValue(initial, value);
@@ -1921,7 +1923,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         }
       }
       const whole = editingHost(initial) === initial;
-      const selected = ops.selectContents(value !== '');
+      const selected = ops.selectContents(text !== '');
       if (selected !== 'held') return { kind: selected };
       await drainMicrotasks();
       modalState = undefined;
@@ -1932,8 +1934,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       const target = live(false);
       const host = editingHost(target);
-      if (!(value === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
-      return { kind: 'insert' };
+      if (!(text === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
+      return { kind: 'insert', text };
     },
     checkState(want) {
       const now = ops.readChecked();

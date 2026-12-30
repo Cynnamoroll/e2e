@@ -254,6 +254,8 @@ test.describe('page fill', { platforms: ['web'], tags: ['playwright'] }, () => {
     await screen.navigate(content('<input id="input" type="number"></input>'));
     await screen.locator('input').fill('42');
     expect(await screen.evaluate('() => window.input.value')).toBe('42');
+    await screen.locator('input').fill(' 7 ');
+    expect(await screen.evaluate('() => window.input.value')).toBe('7');
   });
 
   test('should be able to fill exponent into the input[type=number]', async ({ screen }) => {
