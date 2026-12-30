@@ -155,7 +155,7 @@ describe('screens', () => {
     expect(await context.screen.isActive()).toBe(true);
   });
 
-  it('sends keys for a <webview> guest to that guest, also inside a closed shadow root, not to the field the host window had focused', async () => {
+  it('sends keys for a <webview> guest to that guest, also inside a closed shadow root or from the host screen after a tap into the guest, not to the field the host window had focused', async () => {
     await using context = await launchApp(WEBVIEWS);
     await context.app.open();
     const left = await context.waitForScreen({ title: 'Left' });
@@ -179,6 +179,16 @@ describe('screens', () => {
     await hostField.tap();
     await boxed.getByRole('textbox').fill('boxed');
     await expect(boxed.getByRole('textbox')).toHaveValue('boxed');
+    await expect(hostField).toHaveValue('');
+
+    await hostField.tap();
+    const field = await context.screen.evaluate(() => {
+      const box = document.querySelector('webview')!.getBoundingClientRect();
+      return { x: Math.round(box.x + 20), y: Math.round(box.y + 15) };
+    });
+    await context.screen.tapAt(field);
+    await context.screen.keyboard.type('host keys');
+    await expect(left.getByRole('textbox')).toHaveValue('host keys');
     await expect(hostField).toHaveValue('');
   });
 

@@ -501,6 +501,13 @@ export class AppProcess {
     return source === undefined ? undefined : /^window:(\d+):/.exec(source)?.[1];
   }
 
+  async refocusWebview(page: PageTarget, check: () => void): Promise<void> {
+    if (![...(this.app?.pages.values() ?? [])].some((each) => each.isGuest())) return;
+    check();
+    const { result } = await page.session.send('Runtime.evaluate', { expression: `(${REFOCUS_WEBVIEW})()`, returnByValue: true });
+    if (result.value === false) throw notActionable(WEBVIEW_KEYS_LOST);
+  }
+
   async reloadGuest(page: PageTarget, check: () => void): Promise<void> {
     const app = this.app;
     if (app === undefined) throw this.notRunning();
@@ -697,6 +704,26 @@ function webviewFocus(app: RunningApp, guest: PageTarget, embedderId: string | u
     if (result.value !== true) throw notActionable(WEBVIEW_UNFOCUSED);
   };
 }
+
+const WEBVIEW_KEYS_LOST = 'the focused element of this screen is a <webview>, and it did not take the keys; type through the screen of its guest from context.waitForScreen()';
+
+const REFOCUS_WEBVIEW = String((): boolean => {
+  const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
+  const focused = (): Element | null => {
+    let active = document.activeElement;
+    while (active !== null && active.localName !== 'webview') {
+      const inner = (active.shadowRoot ?? closed?.get(active) ?? null)?.activeElement ?? null;
+      if (inner === null) break;
+      active = inner;
+    }
+    return active;
+  };
+  const webview = focused();
+  if (webview?.localName !== 'webview' || !(webview instanceof HTMLElement)) return true;
+  webview.blur();
+  webview.focus();
+  return focused() === webview;
+});
 
 const WEBVIEW_UNFOCUSED = 'keyboard input to this screen goes through its <webview> element, and that element did not take focus in the window that holds it, so the keys would reach another element';
 

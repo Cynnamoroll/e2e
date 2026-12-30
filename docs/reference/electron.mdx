@@ -958,6 +958,8 @@ These hold on an Electron target and differ from a web target.
   focus. In a packaged app built with the `EnableNodeCliInspectArguments`
   fuse off, the engine finds the element by the guest's URL, so input also
   fails when two `<webview>` elements in one window show the same URL.
+  Keyboard input to the host window while its `<webview>` has focus, such
+  as after a `tapAt()` into the guest, goes to the guest.
 - Routes and cookies. Use `session.defaultSession` in
   [`app.evaluate()`](#evaluate) instead.
 - Session save and restore.

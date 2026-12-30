@@ -44,6 +44,7 @@ const FRAME_INPUT = new Set(['mouse.move', 'mouse.wheel', 'hover', 'longPress', 
 const TOUCH_FRAME_INPUT = new Set(['tap', 'doubleTap', 'multiTap', 'check', 'uncheck', 'setInputFiles', 'setInputFilePayloads']);
 
 const KEYBOARD_INPUT = new Set(['fill', 'clear', 'press', 'keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
+const FOCUSED_KEYBOARD_INPUT = new Set(['keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
 
 const CRASH_RELOAD_WAIT_MS = 2_000;
 const WINDOW_POLL_MS = 50;
@@ -364,7 +365,7 @@ export class ElectronSurface {
     return where.window;
   }
 
-  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
+  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>, native = false): Promise<void> {
     const { page } = window;
     let release: (() => void) | undefined;
     try {
@@ -378,6 +379,10 @@ export class ElectronSurface {
         }
         if (KEYBOARD_INPUT.has(label)) {
           await page.takeKeyboard(() => budget.check());
+          budget.check();
+        }
+        if (!native && FOCUSED_KEYBOARD_INPUT.has(label)) {
+          await this.app.refocusWebview(page, () => budget.check());
           budget.check();
         }
         await input(budget);
@@ -441,7 +446,7 @@ export class ElectronSurface {
       await driverCall(driver, budget, true, (call) => driver.press({ pid, windowId, combo, physical: false, ...call }));
       const pressed = parseKey(key)?.key;
       if (pressed !== undefined) window.page.keyboard.forget(pressed.kind === 'named' ? pressed.name : pressed.char);
-    });
+    }, true);
   }
 
   async menuItems(operation: EngineCall): Promise<readonly ElectronMenuItem[]> {
