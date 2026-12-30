@@ -186,6 +186,15 @@ describe('opening the app', () => {
     await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
   });
 
+  it('fails when its only window could not load its page, and names the address', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadFile('missing.html').catch(() => undefined));`, { timeout: 4000 });
+
+    const message = await failureOf(context.app.open());
+
+    expect(message).toMatch(/opened no window that loaded a page within \d+ms: its window could not load file:.*\/missing\.html/);
+    await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
+  });
+
   it('fails a restart and reports the reason when quitting the old app uses part of the timeout', async () => {
     await using context = await launchApp(`const marker = require('node:path').join(app.getPath('userData'), 'opened');
     const reopened = require('node:fs').existsSync(marker);
@@ -289,6 +298,19 @@ describe('closing the app', () => {
     await expect.poll(() => processesOf(context.app.userDataDir)).toEqual([]);
   });
 
+  it('keeps the cookies that an app saved when app.close() ends an app that hides its window instead of closing it', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => { const window = new BrowserWindow({ show: false }); window.on('close', (event) => { event.preventDefault(); window.hide(); }); window.loadURL(${JSON.stringify(dataUrl('<title>Loaded</title>'))}); });`);
+    await context.app.open();
+    await context.app.evaluate(async ({ session }) => {
+      await session.defaultSession.cookies.set({ url: 'https://app.invalid/', name: 'token', value: 'saved', expirationDate: Date.now() / 1000 + 3600 });
+    });
+
+    await context.app.close();
+    await context.app.open();
+
+    expect(await context.app.evaluate(async ({ session }) => (await session.defaultSession.cookies.get({ name: 'token' }))[0]?.value)).toBe('saved');
+  });
+
   it('keeps using the app when the app cancels a quit that it started, and app.open() does not relaunch it', async () => {
     await using context = await launchApp(`app.whenReady().then(() => { ${LOADED}; });`);
     await context.app.open();
@@ -324,9 +346,11 @@ describe('closing the app', () => {
   });
 
   it.each([
-    ['its main process is busy before it quits', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
-    ['the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
-  ])('opens the app again when a tap closes its last window and the app quits, while %s', async (_case, quit, onclick) => {
+    ['quits while its main process is busy', `app.on('window-all-closed', () => { const end = Date.now() + 300; while (Date.now() < end); app.quit(); });`, 'window.close()'],
+    ['quits while the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
+    ['ends with app.exit()', `app.on('window-all-closed', () => app.exit(0));`, 'window.close()'],
+    ['ends with process.exit()', `app.on('window-all-closed', () => process.exit(0));`, 'window.close()'],
+  ])('opens the app again when a tap closes its last window and the app %s', async (_case, quit, onclick) => {
     await using context = await launchApp(`${quit} ${oneWindow(`<title>Loaded</title><button onclick="${onclick}">Quit</button>`)}`);
     await context.app.open();
     const pid = await context.app.evaluate(() => process.pid);

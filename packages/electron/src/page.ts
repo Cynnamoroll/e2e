@@ -97,6 +97,10 @@ export class PageTarget implements InputTarget {
     this.address = url;
   }
 
+  targetNavigated(url: string): void {
+    if (url !== this.failedUrl) this.address = url;
+  }
+
   focusKeyboardWith(focus: ((check: () => void) => Promise<void>) | undefined): void {
     this.keyboardFocus = focus;
   }
@@ -196,6 +200,10 @@ export class PageTarget implements InputTarget {
 
   loadFailure(): TestError | undefined {
     return this.failedUrl === undefined ? undefined : new TestError('ACTION_FAILED', `navigation failed: the window could not load ${this.failedUrl}`);
+  }
+
+  get unreachableUrl(): string | undefined {
+    return this.failedUrl;
   }
 
   navigatedToDocument(unreachableUrl?: string): void {

@@ -274,7 +274,7 @@ export default {
 | `INVALID_CONFIG` | At config load: an `app.url`, an `app.bundleId`, or `app.permissions`; neither `app.appPath` nor `executablePath`; or an `app.launchArguments` entry the engine owns (see [Launch arguments](#launch-arguments)). |
 | `INVALID_CONFIG` | When the worker starts: `app.appPath` does not name an app the binary can run. The message says what is wrong with the path. |
 | `APP_NOT_OPEN` | The app quit before it opened a window, or right after it opened its first one. The message quotes the last lines the app wrote to stderr; a line over 500 characters shows only its length, and so does a last line with no newline while another process still holds stderr open. |
-| `APP_NOT_OPEN` | No window loaded a page in the launch's time: the app opened none, its windows loaded nothing, or Electron never became ready. The message says which, and on macOS suggests `--use-mock-keychain` for an app that waits on a keychain prompt. |
+| `APP_NOT_OPEN` | No window loaded a page in the launch's time: the app opened none, its windows loaded nothing or could not load their page, or Electron never became ready. The message says which and names a page that did not load, and on macOS suggests `--use-mock-keychain` for an app that waits on a keychain prompt. |
 | `ENGINE_FAILURE` | The operating system refused to start the binary. |
 
 #### Launch arguments

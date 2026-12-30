@@ -79,6 +79,7 @@ describe('screen.back()', () => {
     });
 
     await expect(context.screen.reload({ timeout: 10_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/navigation failed: .*\/b$/) });
+    expect(await context.screen.url()).toBe('chrome-error://chromewebdata/');
     await expect(context.screen.back({ timeout: 10_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/navigation failed: .*\/a$/) });
   });
 
