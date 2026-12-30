@@ -1406,7 +1406,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }),
       );
     }
-    if (contributions.join(' ') === '') return null;
+    if (contributions.join(' ').trim() === '') return null;
     return contributions.map((text) => text.replace(/\s+/g, ' ').trim()).filter((name) => name !== '');
   };
 

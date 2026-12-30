@@ -214,6 +214,16 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('role=table[name="Invoices"s]', ['captioned']);
   });
 
+  it('names an element by its aria-label or content when its aria-labelledby targets hold only whitespace', async () => {
+    await setPage(`
+      <span id="blank"> </span><span id="empty"></span>
+      <button aria-labelledby="blank" aria-label="Close" data-testid="close">x</button>
+      <button aria-labelledby="empty blank" data-testid="save">Save</button>
+    `);
+    expect((await handle.locate(byRole('button'), op)).map((node) => [node.testId, node.name])).toEqual([['close', 'Close'], ['save', 'Save']]);
+    await expectIds('role=button[name="Close"s]', ['close']);
+  });
+
   it('names a figure whose aria-labelledby target is empty with the empty name, not its figcaption', async () => {
     await setPage('<span id="variant"></span><figure aria-labelledby="variant" data-testid="photo"><img alt="Back view"><figcaption>Trail pack</figcaption></figure>');
     await expectIds('role=figure[name=""]', ['photo']);
