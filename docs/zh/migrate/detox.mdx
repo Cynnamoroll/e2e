@@ -175,7 +175,7 @@ test('shows the home screen', async ({ app, agent, screen }) => {
 | `.setDatePickerDate()`、`.setColumnToValue()`、`.adjustSliderToPosition()` | `agent.act` 目标，或在滑块上使用 `screen.swipe({ from, to })` |
 | `health`、`homekit`、`speech`、`faceid`、`userTracking` 的 `permissions`；值 `always`、`inuse`、`limited` | 点击提示中的按钮，或使用 `context.alert('accept')` |
 | `device.sendUserNotification()`、`.pinch()` | [`unstable_raw`](/reference/mobile#unstable_raw) 上的 `client.apps.push()`、`client.interactions.pinch()` |
-| `launchApp({ languageAndLocale })` | 在应用启动前调用 `context.setLocale('fr-FR')`，参阅[以其他语言运行应用](/mobile#run-the-app-in-another-language) |
+| `launchApp({ languageAndLocale })` | 在应用启动前调用 `context.setLocale('fr-FR')`，参阅[以其他语言运行应用](/reference/mobile#setlocale) |
 | `device.reverseTcpPort()` | 在 CI 步骤中运行 `adb reverse` |
 | `.getAttributes()` | `.textContent()`、`.inputValue()`、`.getAttribute()`、`.isEnabled()`、`.isVisible()`、`.isChecked()`、`.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`。`toHaveScreenshot` 会固定状态栏 |

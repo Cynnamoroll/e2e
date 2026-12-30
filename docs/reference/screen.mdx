@@ -308,9 +308,10 @@ screen.getByTestId(/total-budgeted$/);
 
 - On the web, `testId` is the value of the engine's test-id attribute
   (`web({ testIdAttribute })`, default `data-testid`).
-- On a device, it is the accessibility identifier or resource id. For
-  namespacing, see the mobile engine's
-  [Android resource ids](/reference/mobile#capabilities).
+- On a device, it is the accessibility identifier or resource id. See
+  [Test ids by framework](/reference/mobile#test-ids-by-framework) for how
+  each UI framework sets it, and
+  [Android resource ids](/reference/mobile#capabilities) for namespacing.
 - A string matches the whole id, case-sensitive; a `RegExp` tests it.
 - `visible` is the only option.
 
@@ -704,7 +705,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 - Takes a `ScreenPoint` of numbers or percentages, in the same unit as
   [`tapAt`](#screen-tapat).
 - The page or device decides what receives the gesture. In a browser or Electron, this sends two touch taps with touchscreen emulation on ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)) and a primary-button double-click otherwise.
-- On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
+- On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/reference/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
 
 | Throws | When |

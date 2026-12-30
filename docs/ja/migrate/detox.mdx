@@ -178,7 +178,7 @@ test('shows the home screen', async ({ app, agent, screen }) => {
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | `agent.act` のゴール、またはスライダー上の `screen.swipe({ from, to })` |
 | `health`、`homekit`、`speech`、`faceid`、`userTracking` の `permissions`、値 `always`、`inuse`、`limited` | プロンプトのボタンをタップするか、`context.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | [`unstable_raw`](/reference/mobile#unstable_raw) の `client.apps.push()`、`client.interactions.pinch()` |
-| `launchApp({ languageAndLocale })` | アプリ起動前に `context.setLocale('fr-FR')` を実行。[別の言語でアプリを実行する](/mobile#run-the-app-in-another-language)を参照 |
+| `launchApp({ languageAndLocale })` | アプリ起動前に `context.setLocale('fr-FR')` を実行。[別の言語でアプリを実行する](/reference/mobile#setlocale)を参照 |
 | `device.reverseTcpPort()` | CI ステップで `adb reverse` |
 | `.getAttributes()` | `.textContent()`、`.inputValue()`、`.getAttribute()`、`.isEnabled()`、`.isVisible()`、`.isChecked()`、`.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`。`toHaveScreenshot` はステータスバーを固定します |

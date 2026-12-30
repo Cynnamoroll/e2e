@@ -160,7 +160,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 - `optional` と `runFlow: { when }` の代わりには `isVisible()` を使います。待機せず 1 回だけ画面を確認し、
   複数一致で失敗するため、非表示の重複があり得る場合は `{ visible: true }` または `.first()` を付けてください。
 - `below`、`above`、`leftOf`、`rightOf` には対応する機能がありません。[未対応](#not-yet)を参照してください。
-  iOS のプレーンな React Native `View` では、`filter({ has })` とチェーンは一致しません。[デバイスの既知の制限](/mobile#known-device-limitations)を参照してください。
+  iOS のプレーンな React Native `View` では、`filter({ has })` とチェーンは一致しません。[デバイスの既知の制限](/reference/mobile#known-device-limitations)を参照してください。
 
 ## e2e にまだない機能
 
@@ -176,7 +176,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | 完全な同等機能はありません。デバイス上の `scrollUntilVisible` は最初に表示された一致で停止し、端で途切れている場合のみコンテナ中央へドラッグします（[モバイルのスクロール](/reference/mobile#scrolling)） |
 | 失敗時のデバイスログとクラッシュレポート | フィクスチャで `adb logcat` または `xcrun simctl spawn <udid> log stream` を収集 |
 | ターミナルコマンドとしての `maestro hierarchy` | `screen.debug()` を呼ぶ 1 行テスト |
-| `--device-locale` | アプリ起動前に `context.setLocale('de-DE')`。[別の言語でアプリを実行する](/mobile#run-the-app-in-another-language)を参照 |
+| `--device-locale` | アプリ起動前に `context.setLocale('de-DE')`。[別の言語でアプリを実行する](/reference/mobile#setlocale)を参照 |
 | Maestro Cloud | [ホスト型デバイスプロバイダー](/mobile#hosted-devices)を使った [CI](/ci) |
 | JUnit の `properties`、`--output` による JUnit 出力先 | タグやタイトルに ID を含める。実行後に `.e2e/junit.xml` をコピー |
 
@@ -205,7 +205,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 
 ## 意図的な違い
 
-- Maestro はアプリ起動時にすべての権限を許可します。e2e は明示しない限り権限を付与しないため、移植したフローでは Maestro では出なかったシステムプロンプトが表示されることがあります。[`app.permissions: 'all'`](/mobile#launch-arguments-and-permissions) を設定するか、Maestro の `allow`、`deny`、`unset` に対応して `grant`、`deny`、`reset` で個別に指定してください。iOS シミュレーターでは `'all'` に通知は含まれない（シミュレーターが設定を拒否するため）ので、そのプロンプトは `context.alert('accept')` で承認してください。
+- Maestro はアプリ起動時にすべての権限を許可します。e2e は明示しない限り権限を付与しないため、移植したフローでは Maestro では出なかったシステムプロンプトが表示されることがあります。[`app.permissions: 'all'`](/reference/mobile#launch-arguments-and-permissions) を設定するか、Maestro の `allow`、`deny`、`unset` に対応して `grant`、`deny`、`reset` で個別に指定してください。iOS シミュレーターでは `'all'` に通知は含まれない（シミュレーターが設定を拒否するため）ので、そのプロンプトは `context.alert('accept')` で承認してください。
 - [`context.unstable_raw`](/reference/mobile#unstable_raw) 経由の呼び出しはステップではありません。レポート、トレース、エージェントキャッシュ、秘匿の対象外です。
 - `test.setup` と `{ session }` は、ローカルの iOS シミュレーター、Android エミュレーターと実機、および `storage` を実装した `DeviceProvider` で動作します（組み込みのローカルバックエンドは物理 iOS デバイスに対応しておらず、`storage` のないプロバイダーはセッションを保存できません）。[Web との違い](/mobile#what-differs-from-the-web)を参照してください。
 

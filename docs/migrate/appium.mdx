@@ -316,7 +316,7 @@ is not a step, so it skips the report and secret redaction.
 | `bstack:options.local`, `lt:options.tunnel` | Point the app at a backend the hosted device can reach |
 | `appium:appActivity`, `appWaitActivity`, `startActivity()` | `screen.navigate(url)`, or `client.apps.open` through [`unstable_raw`](/reference/mobile#unstable_raw) |
 | `appium:processArguments.env` | Pass a launch argument and read it in the app |
-| `appium:language`, `appium:locale`, `mobile: configureLocalization` on a local device | On an iOS simulator or Android device, `context.setLocale('fr-FR')` before the app launches. On a physical iPhone, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`. See [Run the app in another language](/mobile#run-the-app-in-another-language) |
+| `appium:language`, `appium:locale`, `mobile: configureLocalization` on a local device | On an iOS simulator or Android device, `context.setLocale('fr-FR')` before the app launches. On a physical iPhone, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`. See [Run the app in another language](/reference/mobile#setlocale) |
 | `appium:disableWindowAnimation`, `reduceMotion` | On Android, `client.settings.update` through [`unstable_raw`](/reference/mobile#unstable_raw) |
 
 </Accordion>
@@ -374,7 +374,7 @@ is not a step, so it skips the report and secret redaction.
 | Gherkin feature files | One test per scenario. A step can be an `agent.act` goal |
 | Saved sessions, `test.setup` and `{ session }` | Works on local iOS simulators, local Android emulators and devices, and `DeviceProvider`s implementing `storage`. Physical iOS devices and providers without `storage` sign in per test, see [What differs from the web](/mobile#what-differs-from-the-web) |
 | A device grid or hub, other device clouds | A hosted provider, or a `DeviceProvider` you write |
-| `sauce:options` | Write a [`DeviceProvider`](/mobile#hosted-devices) |
+| `sauce:options` | Write a [`DeviceProvider`](/reference/mobile#hosted-devices) |
 | Appium Inspector | `screen.debug()`, or [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) for a coding agent's live session |
 | `driver.updateSettings()`, `appium:settings[...]` | `snapshot`, `settle`, and `transition` on [`mobile()`](/reference/mobile#engine) |
 | `.getAttribute('clickable')`, `.isClickable()` | Act on the element. The action waits until it is actionable |

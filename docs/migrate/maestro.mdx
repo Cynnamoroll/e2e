@@ -166,7 +166,7 @@ The device calls on `context` run only on a device, so a test that uses them dec
   `{ visible: true }` or `.first()` if a hidden duplicate may exist.
 - `below`, `above`, `leftOf`, and `rightOf` have no port, see
   [Not yet](#not-yet). `filter({ has })` and chaining match nothing on a
-  plain React Native `View` on iOS, see [Known device limitations](/mobile#known-device-limitations).
+  plain React Native `View` on iOS, see [Known device limitations](/reference/mobile#known-device-limitations).
 
 ## What e2e doesn't have yet
 
@@ -179,11 +179,11 @@ on purpose.
 | --- | --- |
 | The grant-all default, names such as `bluetooth` and `storage` | `app.permissions: 'all'`, which on Android grants every runtime permission the app declares, or accept the prompt with `context.alert('accept')` |
 | `pressKey: tab` | Tap the next field |
-| `addMedia` | On an iOS simulator, `xcrun simctl addmedia` before the app launches; Android is unchecked. See "Photos for a picker test" under [Control the device](/mobile#control-the-device) |
+| `addMedia` | On an iOS simulator, `xcrun simctl addmedia` before the app launches; Android is unchecked. See [Photos for a picker test](/reference/mobile#photos-for-a-picker-test) |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | No exact match. On a device, `scrollUntilVisible` stops at the first visible match and drags it toward the middle of its container only when an edge cuts it off ([Mobile scrolling](/reference/mobile#scrolling)) |
 | Device logs and crash reports beside a failure | `adb logcat` or `xcrun simctl spawn <udid> log stream`, collected in a fixture |
 | `maestro hierarchy` as a terminal command | A one-line test that calls `screen.debug()` |
-| `--device-locale` | `context.setLocale('de-DE')` before the app launches, see [Run the app in another language](/mobile#run-the-app-in-another-language) |
+| `--device-locale` | `context.setLocale('de-DE')` before the app launches, see [Run the app in another language](/reference/mobile#setlocale) |
 | Maestro Cloud | Your [CI](/ci) with a [hosted device provider](/mobile#hosted-devices) |
 | JUnit `properties`, a JUnit path with `--output` | Ids in tags or the title; copy `.e2e/junit.xml` after the run |
 
@@ -214,7 +214,7 @@ on purpose.
 
 - Maestro grants every permission when it launches the app. e2e grants none
   unless you name it, so a ported flow meets system prompts Maestro never
-  showed. Set [`app.permissions: 'all'`](/mobile#launch-arguments-and-permissions),
+  showed. Set [`app.permissions: 'all'`](/reference/mobile#launch-arguments-and-permissions),
   or name each one with `grant`, `deny`, and `reset` for Maestro's `allow`,
   `deny`, and `unset`. On an iOS simulator `'all'` leaves out notifications,
   which the simulator refuses to set: accept that prompt with

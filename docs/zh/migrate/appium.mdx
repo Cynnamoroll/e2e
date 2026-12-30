@@ -295,7 +295,7 @@ bunx e2e run --target ios --reporter list,junit
 | `bstack:options.local`、`lt:options.tunnel` | 将应用指向托管设备可以访问的后端 |
 | `appium:appActivity`、`appWaitActivity`、`startActivity()` | `screen.navigate(url)`，或通过 [`unstable_raw`](/reference/mobile#unstable_raw) 调用 `client.apps.open` |
 | `appium:processArguments.env` | 传入启动参数，并在应用中读取 |
-| 本地设备上的 `appium:language`、`appium:locale`、`mobile: configureLocalization` | 在 iOS 模拟器或 Android 设备上，在应用启动前调用 `context.setLocale('fr-FR')`。在 iPhone 真机上，使用 `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`。参阅[以另一种语言运行应用](/mobile#run-the-app-in-another-language) |
+| 本地设备上的 `appium:language`、`appium:locale`、`mobile: configureLocalization` | 在 iOS 模拟器或 Android 设备上，在应用启动前调用 `context.setLocale('fr-FR')`。在 iPhone 真机上，使用 `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`。参阅[以另一种语言运行应用](/reference/mobile#setlocale) |
 | `appium:disableWindowAnimation`、`reduceMotion` | 在 Android 上，通过 [`unstable_raw`](/reference/mobile#unstable_raw) 调用 `client.settings.update` |
 
 </Accordion>

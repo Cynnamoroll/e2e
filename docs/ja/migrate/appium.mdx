@@ -308,7 +308,7 @@ bunx e2e run --target ios --reporter list,junit
 | `bstack:options.local`, `lt:options.tunnel` | ホスト型デバイスからアクセスできるバックエンドをアプリに指定 |
 | `appium:appActivity`, `appWaitActivity`, `startActivity()` | `screen.navigate(url)`、または [`unstable_raw`](/reference/mobile#unstable_raw) 経由の `client.apps.open` |
 | `appium:processArguments.env` | 起動引数を渡し、アプリ内で読み取る |
-| ローカルデバイスの `appium:language`、`appium:locale`、`mobile: configureLocalization` | iOS シミュレーターまたは Android デバイスでは、アプリ起動前に `context.setLocale('fr-FR')` を実行。物理 iPhone では `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`。[別の言語でアプリを実行する](/mobile#run-the-app-in-another-language)を参照 |
+| ローカルデバイスの `appium:language`、`appium:locale`、`mobile: configureLocalization` | iOS シミュレーターまたは Android デバイスでは、アプリ起動前に `context.setLocale('fr-FR')` を実行。物理 iPhone では `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`。[別の言語でアプリを実行する](/reference/mobile#setlocale)を参照 |
 | `appium:disableWindowAnimation`, `reduceMotion` | Android では [`unstable_raw`](/reference/mobile#unstable_raw) 経由の `client.settings.update` |
 
 </Accordion>

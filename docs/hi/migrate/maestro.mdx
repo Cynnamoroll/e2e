@@ -169,7 +169,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 - `below`, `above`, `leftOf` और `rightOf` का कोई पोर्ट नहीं है,
   [अभी नहीं](#not-yet) देखें। iOS पर प्लेन React Native `View` पर
   `filter({ has })` और चेनिंग कुछ भी मैच नहीं करते,
-  [डिवाइस की जानी-पहचानी सीमाएँ](/mobile#known-device-limitations) देखें।
+  [डिवाइस की जानी-पहचानी सीमाएँ](/reference/mobile#known-device-limitations) देखें।
 
 ## e2e में अभी क्या नहीं है
 
@@ -186,7 +186,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | सटीक बराबर कुछ नहीं। डिवाइस पर `scrollUntilVisible` पहले दिखने वाले मैच पर रुकता है और उसे उसके कंटेनर के बीच की तरफ़ तभी खींचता है जब कोई किनारा उसे काट रहा हो ([मोबाइल स्क्रॉलिंग](/reference/mobile#scrolling)) |
 | फ़ेलियर के बगल में डिवाइस लॉग और क्रैश रिपोर्ट | फ़िक्स्चर में इकट्ठा किया गया `adb logcat` या `xcrun simctl spawn <udid> log stream` |
 | टर्मिनल कमांड के रूप में `maestro hierarchy` | एक लाइन का टेस्ट जो `screen.debug()` कॉल करे |
-| `--device-locale` | ऐप लॉन्च होने से पहले `context.setLocale('de-DE')`, [ऐप को दूसरी भाषा में चलाएँ](/mobile#run-the-app-in-another-language) देखें |
+| `--device-locale` | ऐप लॉन्च होने से पहले `context.setLocale('de-DE')`, [ऐप को दूसरी भाषा में चलाएँ](/reference/mobile#setlocale) देखें |
 | Maestro Cloud | [होस्टेड डिवाइस प्रोवाइडर](/mobile#hosted-devices) के साथ आपका [CI](/ci) |
 | JUnit `properties`, `--output` के साथ JUnit पाथ | टैग या टाइटल में id; रन के बाद `.e2e/junit.xml` कॉपी करें |
 
@@ -217,7 +217,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 
 - Maestro ऐप लॉन्च करते समय हर परमिशन दे देता है। e2e तब तक कोई परमिशन नहीं
   देता जब तक आप उसका नाम न लिखें, इसलिए पोर्ट किए हुए फ़्लो में वे सिस्टम
-  प्रॉम्प्ट आ सकते हैं जो Maestro में कभी नहीं दिखे। [`app.permissions`](/mobile#launch-arguments-and-permissions)
+  प्रॉम्प्ट आ सकते हैं जो Maestro में कभी नहीं दिखे। [`app.permissions`](/reference/mobile#launch-arguments-and-permissions)
   में `'all'` सेट करें, या Maestro के `allow`, `deny` और `unset` के लिए
   `grant`, `deny` और `reset` के साथ हर परमिशन का नाम लिखें। iOS सिम्युलेटर पर
   `'all'` नोटिफ़िकेशन छोड़ देता है, जिसे सिम्युलेटर सेट करने से मना कर देता है:

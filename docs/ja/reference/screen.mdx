@@ -503,7 +503,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 
 - [`tapAt`](#screen-tapat) と同じ単位の数値またはパーセンテージの `ScreenPoint` を受け取ります。
 - ジェスチャーを受け取る対象はページまたはデバイスが決めます。ブラウザや Electron では、タッチスクリーンエミュレーションが有効な場合（[Web](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）はタッチタップを 2 回送信し、それ以外は主ボタンのダブルクリックを送信します。
-- デバイスでは、ノードの `doubleTap()` と同じく、その点を 2 回押します。iOS でのタイミングは[既知のデバイスの制限](/mobile#known-device-limitations)を参照してください。
+- デバイスでは、ノードの `doubleTap()` と同じく、その点を 2 回押します。iOS でのタイミングは[既知のデバイスの制限](/reference/mobile#known-device-limitations)を参照してください。
 - デフォルトのタイムアウトは `config.actionTimeout` です。
 
 | エラー | 発生条件 |

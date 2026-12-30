@@ -503,7 +503,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 
 - 接受由数值或百分比组成的 `ScreenPoint`，单位与 [`tapAt`](#screen-tapat) 相同。
 - 页面或设备决定由谁接收手势。在浏览器或 Electron 中，启用触摸屏模拟（[网页端](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）时发送两次触摸点击，否则发送鼠标主键双击。
-- 在设备上，它在该点执行两次按压，与节点上的 `doubleTap()` 一样。关于 iOS 上的时间间隔，参阅[已知设备限制](/mobile#known-device-limitations)。
+- 在设备上，它在该点执行两次按压，与节点上的 `doubleTap()` 一样。关于 iOS 上的时间间隔，参阅[已知设备限制](/reference/mobile#known-device-limitations)。
 - 默认为 `config.actionTimeout`。
 
 | 抛出的错误 | 触发条件 |

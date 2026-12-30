@@ -179,7 +179,7 @@ test('shows the home screen', async ({ app, agent, screen }) => {
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | एक `agent.act` लक्ष्य, या स्लाइडर पर `screen.swipe({ from, to })` |
 | `health`, `homekit`, `speech`, `faceid`, `userTracking` के लिए `permissions`; वैल्यू `always`, `inuse`, `limited` | प्रॉम्प्ट का बटन टैप करें, या `context.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | [`unstable_raw`](/reference/mobile#unstable_raw) पर `client.apps.push()`, `client.interactions.pinch()` |
-| `launchApp({ languageAndLocale })` | ऐप लॉन्च होने से पहले `context.setLocale('fr-FR')`, [ऐप को दूसरी भाषा में चलाएँ](/mobile#run-the-app-in-another-language) देखें |
+| `launchApp({ languageAndLocale })` | ऐप लॉन्च होने से पहले `context.setLocale('fr-FR')`, [ऐप को दूसरी भाषा में चलाएँ](/reference/mobile#setlocale) देखें |
 | `device.reverseTcpPort()` | CI स्टेप में `adb reverse` चलाएँ |
 | `.getAttributes()` | `.textContent()`, `.inputValue()`, `.getAttribute()`, `.isEnabled()`, `.isVisible()`, `.isChecked()`, `.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`। `toHaveScreenshot` स्टेटस बार को स्थिर रखता है |

@@ -66,7 +66,7 @@ export default {
 - Norrix sets `app.appPath` on each `mobile()` engine to its build. Leave `device` out
   of `mobile()` to use the simulator or emulator Norrix booted.
 - Give the elements your tests check a `testID`, and find them with
-  `getByTestId`. See [Test ids by framework](/mobile#test-ids-by-framework).
+  `getByTestId`. See [Test ids by framework](/reference/mobile#test-ids-by-framework).
 - Norrix keeps the [replay cache](/cache) between runs, per organization,
   project, and platform, and writes to it although CI defaults to
   read-only. A config with `cache: 'off'` or a custom `store` keeps its
@@ -125,7 +125,7 @@ Norrix environment variables also fill the config's
 
 <CardGroup cols={2}>
   <Card title="Mobile" icon="mobile-screen" href="/mobile">
-    Write device tests, and set test ids in each UI framework.
+    Write device tests, control simulators and emulators, and debug runs.
   </Card>
   <Card title="Continuous integration" icon="rotate" href="/ci">
     CI defaults, sharding, reruns, and exit codes.

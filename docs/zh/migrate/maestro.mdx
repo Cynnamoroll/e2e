@@ -153,7 +153,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 - Maestro 将文本和 ID 视为不区分大小写的正则表达式。`getByText` 和 `getByTestId` 默认区分大小写并匹配整个字符串。请写成 `getByText(/^mute account$/i)`，或使用 `{ exact: false }` 匹配文本子串。
 - 匹配多个元素时，Maestro 会点击第一个。e2e 会以 `LOCATOR_AMBIGUOUS` 失败，如果确实要点击第一个匹配项，请加上 `.first()`。
 - `isVisible()` 替代 `optional` 和 `runFlow: { when }`。它只检查屏幕一次且不等待，匹配多项时会失败，因此若可能存在隐藏的重复项，请加上 `{ visible: true }` 或 `.first()`。
-- `below`、`above`、`leftOf` 和 `rightOf` 没有对应迁移方式，参阅[尚未支持](#not-yet)。在 iOS 的普通 React Native `View` 上，`filter({ has })` 和链式查询不会匹配任何节点，参阅[已知设备限制](/mobile#known-device-limitations)。
+- `below`、`above`、`leftOf` 和 `rightOf` 没有对应迁移方式，参阅[尚未支持](#not-yet)。在 iOS 的普通 React Native `View` 上，`filter({ has })` 和链式查询不会匹配任何节点，参阅[已知设备限制](/reference/mobile#known-device-limitations)。
 
 ## e2e 尚未支持的功能
 
@@ -169,7 +169,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | 没有完全对应项。在设备上，`scrollUntilVisible` 会在找到第一个可见匹配项时停止，仅当边缘将其截断时才向容器中间拖动（[移动端滚动](/reference/mobile#scrolling)） |
 | 在失败旁收集设备日志与崩溃报告 | 在测试夹具中收集 `adb logcat` 或 `xcrun simctl spawn <udid> log stream` |
 | 作为终端命令的 `maestro hierarchy` | 编写一行调用 `screen.debug()` 的测试 |
-| `--device-locale` | 在应用启动前调用 `context.setLocale('de-DE')`，参阅[以其他语言运行应用](/mobile#run-the-app-in-another-language) |
+| `--device-locale` | 在应用启动前调用 `context.setLocale('de-DE')`，参阅[以其他语言运行应用](/reference/mobile#setlocale) |
 | Maestro Cloud | 在你的 [CI](/ci) 中搭配[托管设备提供方](/mobile#hosted-devices) |
 | JUnit `properties`、使用 `--output` 指定 JUnit 路径 | 将 ID 放在标签或标题中；运行后复制 `.e2e/junit.xml` |
 
@@ -198,7 +198,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 
 ## 有意保留的差异
 
-- Maestro 启动应用时会授予所有权限。e2e 只会授予你明确列出的权限，因此迁移后的流程会遇到 Maestro 从未显示过的系统弹窗。可设置 [`app.permissions: 'all'`](/mobile#launch-arguments-and-permissions)，或逐一列出权限并用 `grant`、`deny`、`reset` 对应 Maestro 的 `allow`、`deny`、`unset`。在 iOS 模拟器上，`'all'` 不包含通知权限（模拟器拒绝设置该权限）：请用 `context.alert('accept')` 接受该弹窗。
+- Maestro 启动应用时会授予所有权限。e2e 只会授予你明确列出的权限，因此迁移后的流程会遇到 Maestro 从未显示过的系统弹窗。可设置 [`app.permissions: 'all'`](/reference/mobile#launch-arguments-and-permissions)，或逐一列出权限并用 `grant`、`deny`、`reset` 对应 Maestro 的 `allow`、`deny`、`unset`。在 iOS 模拟器上，`'all'` 不包含通知权限（模拟器拒绝设置该权限）：请用 `context.alert('accept')` 接受该弹窗。
 - 通过 [`context.unstable_raw`](/reference/mobile#unstable_raw) 发出的调用不算步骤，报告、追踪记录、智能体缓存和脱敏都会跳过它们。
 - `test.setup` 和 `{ session }` 适用于本地 iOS 模拟器、Android 模拟器和设备，以及实现 `storage` 的 `DeviceProvider`（内置本地后端不支持 iOS 真机，未实现 `storage` 的提供方无法保存会话）。参阅[与网页端的差异](/mobile#what-differs-from-the-web)。
 

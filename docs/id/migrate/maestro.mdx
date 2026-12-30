@@ -172,7 +172,7 @@ melewatinya. Untuk signature, lihat [screen](/reference/screen),
 - `below`, `above`, `leftOf`, dan `rightOf` tidak punya porting, lihat
   [Belum ada](#not-yet). `filter({ has })` dan rantai tidak mencocokkan apa
   pun pada `View` React Native biasa di iOS, lihat
-  [Keterbatasan perangkat yang diketahui](/mobile#known-device-limitations).
+  [Keterbatasan perangkat yang diketahui](/reference/mobile#known-device-limitations).
 
 ## Yang belum dimiliki e2e
 
@@ -189,7 +189,7 @@ direncanakan sengaja ditinggalkan.
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | Tidak ada padanan persis. Di perangkat, `scrollUntilVisible` berhenti pada kecocokan terlihat pertama dan menyeretnya ke tengah kontainernya hanya bila tepi memotongnya ([Scrolling mobile](/reference/mobile#scrolling)) |
 | Log perangkat dan laporan crash di samping kegagalan | `adb logcat` atau `xcrun simctl spawn <udid> log stream`, dikumpulkan di fixture |
 | `maestro hierarchy` sebagai perintah terminal | Tes satu baris yang memanggil `screen.debug()` |
-| `--device-locale` | `context.setLocale('de-DE')` sebelum aplikasi diluncurkan, lihat [Jalankan aplikasi dalam bahasa lain](/mobile#run-the-app-in-another-language) |
+| `--device-locale` | `context.setLocale('de-DE')` sebelum aplikasi diluncurkan, lihat [Jalankan aplikasi dalam bahasa lain](/reference/mobile#setlocale) |
 | Maestro Cloud | [CI](/ci) Anda dengan [provider perangkat cloud](/mobile#hosted-devices) |
 | `properties` JUnit, jalur JUnit dengan `--output` | Id di tag atau judul; salin `.e2e/junit.xml` setelah eksekusi |
 
@@ -221,7 +221,7 @@ direncanakan sengaja ditinggalkan.
 - Maestro memberikan setiap izin saat meluncurkan aplikasi. e2e tidak memberi
   apa pun kecuali Anda menyebutkannya, jadi flow hasil porting bertemu prompt
   sistem yang tidak pernah ditampilkan Maestro. Atur
-  [`app.permissions: 'all'`](/mobile#launch-arguments-and-permissions), atau
+  [`app.permissions: 'all'`](/reference/mobile#launch-arguments-and-permissions), atau
   sebut tiap izin dengan `grant`, `deny`, dan `reset` untuk `allow`, `deny`,
   dan `unset` di Maestro. Di simulator iOS, `'all'` tidak menyertakan
   notifikasi, yang ditolak simulator untuk diatur: terima prompt itu dengan

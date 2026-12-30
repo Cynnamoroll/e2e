@@ -314,7 +314,7 @@ bunx e2e run --target ios --reporter list,junit
 | `bstack:options.local`, `lt:options.tunnel` | ऐप को ऐसे बैकएंड पर पॉइंट करें जहाँ होस्टेड डिवाइस पहुँच सके |
 | `appium:appActivity`, `appWaitActivity`, `startActivity()` | `screen.navigate(url)`, या [`unstable_raw`](/reference/mobile#unstable_raw) के ज़रिए `client.apps.open` |
 | `appium:processArguments.env` | लॉन्च आर्ग्युमेंट पास करें और उसे ऐप में पढ़ें |
-| लोकल डिवाइस पर `appium:language`, `appium:locale`, `mobile: configureLocalization` | iOS सिम्युलेटर या Android डिवाइस पर ऐप लॉन्च होने से पहले `context.setLocale('fr-FR')`। असली iPhone पर `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`। [ऐप को दूसरी भाषा में चलाएँ](/mobile#run-the-app-in-another-language) देखें |
+| लोकल डिवाइस पर `appium:language`, `appium:locale`, `mobile: configureLocalization` | iOS सिम्युलेटर या Android डिवाइस पर ऐप लॉन्च होने से पहले `context.setLocale('fr-FR')`। असली iPhone पर `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`। [ऐप को दूसरी भाषा में चलाएँ](/reference/mobile#setlocale) देखें |
 | `appium:disableWindowAnimation`, `reduceMotion` | Android पर [`unstable_raw`](/reference/mobile#unstable_raw) के ज़रिए `client.settings.update` |
 
 </Accordion>

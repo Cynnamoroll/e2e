@@ -8,21 +8,18 @@ keywords: [iOS, Android, iPhone, iPad, simulator, emulator]
 
 import { Video } from './snippets/video.jsx';
 
-`@e2e-dev/mobile` runs tests on iOS simulators, Android emulators, and
-phones connected to your machine. It is built on
-[agent-device](https://github.com/callstack/agent-device). Tests use the
-same `agent`, `screen`, and `expect` APIs as browser tests.
+`@e2e-dev/mobile` tests iOS and Android apps on simulators, emulators, and
+connected phones using [agent-device](https://github.com/callstack/agent-device).
+Tests use the same `agent`, `screen`, and `expect` APIs as web tests.
 
 ## Set up
 
 Install Xcode with an iOS simulator runtime, or the Android SDK with an
-emulator. Then follow the [Quickstart](/quickstart) and choose **Mobile**. The wizard selects iOS on macOS and Android elsewhere, and
-targets the Settings app with one worker, so a test runs before you point it
-at your app. Device boot happens before test timing starts and doesn't count
-toward `launchTimeout`. See the [example projects](/example-projects) for
-finished setups.
+emulator. Then follow the [Quickstart](/quickstart) and choose **Mobile**. The
+wizard sets up a working Settings test so you can confirm your device works
+before pointing e2e at your own app.
 
-Check your setup:
+Check your environment:
 
 <CodeGroup>
 ```bash npm
@@ -38,19 +35,14 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-It checks agent-device, Xcode or the Android SDK, each device the target
-names, and the `appPath` build. Without `appPath`, it checks that the
-`bundleId` is installed when one device is booted. See
-[`e2e doctor`](/reference/cli#e2e-doctor).
+`e2e doctor` verifies agent-device, Xcode or the Android SDK, your configured
+devices, and your app build. See [`e2e doctor`](/reference/cli#e2e-doctor).
 
 ## Point at your app
 
-Pass your app's bundle id or package name to `mobile()` in `app.bundleId`.
-A test launches it with `app.open()`, and `app.open({ restart: true })`
-relaunches it.
-
-Add `appPath` to name a build, an `.app` bundle for iOS or an `.apk` for
-Android:
+Update the mobile target in `e2e.config.ts` with your app's bundle id (iOS) or
+package name (Android), and optionally `appPath` for an `.app` bundle or `.apk`
+build:
 
 ```ts
 {
@@ -59,99 +51,25 @@ Android:
     platform: 'ios',
     app: {
       bundleId: 'com.example.app',
-      appPath: './build/MyApp.app', // the iOS .app bundle
+      appPath: './build/MyApp.app', // .app on iOS, .apk on Android
     },
   }),
 }
 ```
 
-`mobile()` needs `app.bundleId`, `app.appPath`, or both. The engine installs
-nothing on its own. Call `app.install()` once per device, in a
-fixture with [`auto: true`](/fixtures#run-a-fixture-for-every-test) that
-remembers the devices it installed on (`context.metadata.deviceId`).
-With no path, it installs `app.appPath`.
-Without `bundleId`, the app the build installed launches.
+- Set `app.bundleId`, `app.appPath`, or both.
+- e2e doesn't install builds automatically. Call `app.install()` once per device,
+  for example in an [`auto: true` fixture](/fixtures#run-a-fixture-for-every-test)
+  keyed by `context.metadata.deviceId`.
+- Pass `app.launchArguments` or `app.permissions` (a map like
+  `{ camera: 'grant', notifications: 'deny' }`, or `'all'`) to configure every
+  fresh launch, or override them per test in `app.open({ launchArguments, permissions })`.
+  See [Launch arguments and permissions](/reference/mobile#launch-arguments-and-permissions).
 
-To run the suite in CI, see [Mobile jobs](/ci#mobile-jobs).
-
-### Launch arguments and permissions
-
-`app.launchArguments` and `app.permissions` apply to every fresh launch.
-
-```ts
-engine: mobile({
-  platform: 'ios',
-  app: {
-    bundleId: 'com.example.app',
-    launchArguments: ['-e2e', 'YES'],
-    permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
-  },
-}),
-```
-
-- Launch arguments are the process arguments on iOS and `am start`
-  arguments on Android. An object names each argument, so `{ e2e: true }` is
-  `-e2e YES` on iOS and `--ez e2e true` on Android. See
-  [the reference](/reference/mobile#launch-arguments-and-permissions).
-- Permissions are set before the launch, so no system prompt appears.
-  After `context.storage.clear()`, the next `app.open()` applies the
-  configured permissions again.
-- `deny` on iOS tells the app no without a prompt. On Android it revokes
-  the permission, so the OS asks again.
-- `permissions: 'all'` grants every permission the platform can set: each
-  runtime permission the app declares on Android, and each privacy service
-  the runtime can set on an iOS simulator, with location `always`. Android
-  skips permissions it grants at install, such as `INTERNET`. The simulator
-  refuses to set notifications, so accept that prompt with
-  `context.alert('accept')`.
-- Start each test with `app.open()`, which carries both.
-- Arguments that select a build mode change what the app is. Give each mode
-  its own target `appIdentity` so its recordings stay apart.
-
-To launch one test with its own, pass them to `app.open()`. Each option it
-passes replaces the target's whole value: `permissions: { camera: 'deny' }`
-drops the target's other permissions. Options it doesn't pass keep the
-target's values:
-
-```ts
-await app.open({ permissions: { camera: 'deny' } });
-```
-
-### Run the app in another language
-
-`context.setLocale` sets the device's language and region on an iOS
-simulator or an Android device, and e2e puts the old one back when the test
-ends. Call it before `app.open()`, since an iOS app reads the locale when
-it launches.
-
-```ts
-test('opens Settings in French', async ({ app, screen, context }) => {
-  await context.setLocale('fr-FR');
-  await app.open();
-  await expect(screen.getByText('Réglages')).toBeVisible();
-});
-```
-
-- The whole device changes, so every app on it shows the new language. See
-  [`setLocale`](/reference/mobile#setlocale) for the accepted tags and the
-  restore.
-- The app must ship the language. If it doesn't, it shows its development
-  language.
-- On iOS, launch arguments set the language for one app's launch and leave
-  the device alone: `app.launchArguments: { AppleLanguages: ['fr'],
-  AppleLocale: 'fr_FR' }`. Android has no such argument, and `AppleLanguages`
-  or `AppleLocale` on an Android target fails at config load.
-- On a hosted device, set `language` and `locale` on `browserstack()` or
-  `testmu()`.
-
-### Expo development builds
-
+<Accordion title="Expo development builds">
 A development build (`expo-dev-client`) opens on the dev launcher and loads
-its JavaScript from a dev server. On an iOS simulator, these launch
-arguments open the server directly and turn off the dev menu, its
-onboarding sheet, and its floating button. A [`server()`](/reference/config#server)
-service starts the server. With `autoStart: false`, only a run that tests a
-target whose `needs` names it starts it:
+JavaScript from Metro. Use a [`server()`](/reference/config#server) service to
+start Metro and pass launch arguments on iOS to jump straight into the app:
 
 ```ts title="e2e.config.ts"
 import { server, type E2EConfig } from 'e2e';
@@ -181,20 +99,21 @@ export default {
 } satisfies E2EConfig;
 ```
 
-- Start each test with `app.open()`.
-- The first launch waits for the dev server to bundle the app. Give the
-  test's first check a longer timeout.
-- On Android, expo-dev-launcher doesn't read `--initialUrl`. Open the server
-  with `screen.navigate()` and the build's
-  `exp+<slug>://expo-development-client/?url=<encoded server URL>` link.
+- Start each test with `app.open()`, and give the first assertion a longer
+  timeout while Metro bundles.
+- On Android, `expo-dev-launcher` ignores `--initialUrl`. Open the dev server
+  with `screen.navigate('exp+<slug>://expo-development-client/?url=<encoded server URL>')`.
+</Accordion>
 
 ## Write a device test
 
-`screen` maps native controls to common roles such as `button`, `textbox`,
-`listitem`, and `switch`. Use `getByTestId` for native element identifiers,
-and `screen.locator()` for an agent-device selector.
+Import `test` from `@e2e-dev/mobile` so `context` has device methods, call
+`app.open()` to launch your app, and combine `agent.act()` with `screen`
+locators (`getByRole`, `getByText`, `getByTestId`, or `screen.locator()`).
+See [Test ids by framework](/reference/mobile#test-ids-by-framework) for how
+React Native, SwiftUI, Jetpack Compose, Flutter, and others expose `getByTestId`.
 
-```ts
+```ts title="tests/settings.e2e.ts"
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
@@ -207,97 +126,50 @@ test('shows the version in dark mode', async ({ app, agent, screen, context }) =
 });
 ```
 
-Between tests, the app stays where the last test left it. Devices don't
-support `selectOption`, `setInputFiles`, `secondaryTap`, or `modifiers` on
-`tap` and `doubleTap`. Use taps and swipes on native
-controls.
-
-### Test ids by framework
-
-`getByTestId` reads the accessibility identifier on iOS and the resource id
-on Android. Each UI framework sets them its own way:
-
-| Framework | Set the id with | Example |
-| --- | --- | --- |
-| React Native | `testID` | [with-expo](https://github.com/e2e-inc/e2e/tree/main/examples/with-expo) |
-| SwiftUI | `.accessibilityIdentifier()` | [with-swiftui](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) |
-| UIKit | `view.accessibilityIdentifier`, or Identifier in Interface Builder's Identity inspector | - |
-| Jetpack Compose | `Modifier.testTag()` | [with-compose](https://github.com/e2e-inc/e2e/tree/main/examples/with-compose) |
-| Compose Multiplatform | `Modifier.testTag()` | [with-kotlin-multiplatform](https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform) |
-| Flutter | `Semantics(identifier:)` | [with-flutter](https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter) |
-| .NET MAUI | `AutomationId` | [with-maui](https://github.com/e2e-inc/e2e/tree/main/examples/with-maui) |
-| NativeScript | `testID` | [Norrix guide](https://docs.norrix.net/guides/e2e-testing/#3-write-a-first-test) |
-
-- On Android, a native `android:id` and a .NET MAUI `AutomationId` read as
-  `<package>:id/<id>`. `getByTestId('greet')` finds them without the app's
-  package, as on iOS. Framework ids such as `android:id/content` match only
-  in full.
-- On Android, Compose hides test tags until a root composable sets
-  `Modifier.semantics { testTagsAsResourceId = true }`. Without it,
-  `getByTestId` won't find them. (iOS reads Compose Multiplatform tags as-is,
-  so only your Android activity needs this flag.)
-- In SwiftUI, putting `.accessibilityIdentifier()` on a container like a
-  `VStack` overrides its children's identifiers, causing ambiguous matches.
-  Add `.accessibilityElement(children: .contain)` before the identifier to
-  preserve both.
-- In Flutter, wrap a button's `Semantics` in `MergeSemantics` so the id and
-  the button role land on one node.
-- In NativeScript, `testID` and `accessibilityIdentifier` set the same id:
-  `getByTestId('login-button')` finds
-  `<Button text="Login" testID="login-button" />` on both platforms.
-  `accessibilityLabel` sets the name, not the id. On Android, NativeScript
-  puts it before the text, so `<Button text="Help" accessibilityLabel="Open help" />`
-  is named `Open help. Help`. Match it with
-  `getByRole('button', /^Open help/)`.
+Between tests, the app stays where the previous test left it. Use taps and
+swipes on native controls; devices don't support `selectOption`,
+`setInputFiles`, `secondaryTap`, or key `modifiers`.
 
 ## Control the device
 
-`context` on a device target changes device settings without a model call:
-network, permissions, appearance, and more. Each call, such as
-`context.setLocale()`, is a `context.<method>` step in the report. The
-[mobile engine reference](/reference/mobile#device) lists every method.
+`context` changes device settings without a model call, and `app` and `screen`
+handle builds and deep links.
 
-`screen.locator` takes an agent-device selector, as in the test above, for
-controls that `screen` queries can't name.
-
-To repeat onboarding with the same Android build, set `app.bundleId` to
-the installed package. Clearing its data leaves the app installed and closed.
+**Reset app state** before launching (on dedicated iOS simulators, you can also
+call `context.clearKeychain()`, which resets the simulator's entire keychain
+across all apps):
 
 ```ts
 await context.storage.clear();
 await app.open();
 ```
 
-Use `app.install` for upgrades and fresh installs.
+**Install or reinstall a build** (`app.uninstall()` and `app.isInstalled()` are
+also available):
 
 ```ts
 await app.install('./build/app-debug.apk', { reinstall: true });
 await app.open();
 ```
 
-`app.uninstall(id)` removes an app and `app.isInstalled(id)` checks for
-one; without an id, both use the pinned app.
-
-`screen.navigate` opens a deep link or a web link into
-the pinned app, or the `app` in its options, for magic-link sign-in and
-deep-link routes. It launches the app first when it isn't running:
+**Open a deep link or universal link** (launches the app if it isn't running):
 
 ```ts
 await screen.navigate('myapp://orders/42');
 await expect(screen.getByText('Order #42')).toBeVisible();
 ```
 
-`context.setNetwork('offline')` and `context.setAirplaneMode(true)` only work
-on Android. Because iOS simulators share the host Mac's network, calling
-them on iOS throws an unsupported capability error. Calling
-`setNetwork('online')` or `setAirplaneMode(false)` is a safe no-op on iOS so
-shared cleanup hooks keep passing.
+**Test another language** (auto-restored when the test ends; call before
+`app.open()` on iOS):
 
-On Android, `setNetwork('offline')` turns off Wi-Fi only, and the app can
-stay online over cellular. To take the app offline, use
-`setAirplaneMode(true)`. It needs Android 11 or later. The engine doesn't
-restore the network after a test, so turn it back on in `afterEach`, which
-runs when the test fails too:
+```ts
+await context.setLocale('fr-FR');
+await app.open();
+await expect(screen.getByText('Réglages')).toBeVisible();
+```
+
+**Test offline behavior** on Android 11+ (restore it in `afterEach` so later
+tests stay online; iOS simulators share the host Mac's network):
 
 ```ts
 import { afterEach, test } from '@e2e-dev/mobile';
@@ -314,172 +186,12 @@ test('shows the offline banner', { platforms: ['android'] }, async ({ app, scree
 });
 ```
 
-`context.clearKeychain()` resets the simulator's keychain, which
-`context.storage.clear()` leaves alone, so a stored session token is gone on the
-next launch. It is iOS only.
+See the [mobile reference](/reference/mobile#device) for every `context` method
+(location, biometrics, alerts, orientation, clipboard, foldables, and
+`context.unstable_raw`), plus [`mobileTools`](/reference/mobile#agent-tools) if
+you want the agent to switch apps or accept system alerts.
 
-For anything `device` doesn't cover, `context.unstable_raw` has an
-[agent-device](https://github.com/callstack/agent-device) client
-bound to the test's session, plus the session name, the device's id and
-name, and a `selection` to spread into a client call. It is unstable and
-may change or go away in any release:
-
-```ts
-const { client, deviceId } = context.unstable_raw;
-const { nodes } = await client.capture.snapshot({});
-```
-
-Client calls aren't steps: the report and trace leave them out, the agent
-cache doesn't replay them, secrets passed to them aren't redacted, and
-nothing waits for the screen to settle after one.
-
-<Accordion title="Text size and animations">
-`device` has no method for the system text size or animations, so set them
-through `unstable_raw`. Change the text size before the app launches. A running
-app can keep the old size until it launches again, so call
-`app.open({ restart: true })` after a change mid-test:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-afterEach(async ({ context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'large' });
-});
-
-test('the checkout button shows at the largest text size', async ({ app, screen, context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'accessibility-extra-extra-extra-large' });
-  await app.open();
-  await expect(screen.getByRole('button', 'Checkout')).toBeVisible();
-});
-```
-
-`text-size` works on iOS simulators and Android; `large` is the default on
-both. `setting: 'animations'` with `state: 'off'` or `'on'` is Android only
-and fails on iOS. On Android it sets the window, transition, and animator
-scales to 0 or 1. Both settings outlast the test, so put them back in `afterEach`. The next
-test launches the app fresh, so restoring the setting is enough.
-</Accordion>
-
-<Accordion title="Photos for a picker test">
-`device` can't add photos to the library, so add them from the host before
-the app launches. On an iOS simulator, `xcrun simctl addmedia` does it, and
-`deviceId` is the simulator's UDID. `addmedia` adds a copy on every call, and
-an agent step can't tell identical photos apart, so the sample leaves a marker
-file in the simulator's own data directory and adds the photo once. The marker
-goes with the library when the simulator is erased:
-
-```ts
-import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-// Put a JPEG named receipt.jpg beside this test.
-const receipt = resolve(import.meta.dirname, 'receipt.jpg');
-
-function addPhotoOnce(deviceId: string, file: string): void {
-  const listing = execFileSync('xcrun', ['simctl', 'list', 'devices', '-j'], { encoding: 'utf8' });
-  const { devices } = JSON.parse(listing) as {
-    devices: Record<string, { udid: string; dataPath: string }[]>;
-  };
-  const simulator = Object.values(devices).flat().find((d) => d.udid === deviceId);
-  if (!simulator) throw new Error(`No simulator ${deviceId}`);
-  const marker = resolve(simulator.dataPath, 'tmp', 'receipt-photo-added');
-  if (existsSync(marker)) return;
-  execFileSync('xcrun', ['simctl', 'addmedia', deviceId, file]);
-  writeFileSync(marker, file);
-}
-
-test('attaches the receipt from the photo library', { platforms: ['ios'] }, async ({ app, screen, context }) => {
-  addPhotoOnce(context.metadata.deviceId, receipt);
-  await app.open();
-  await screen.getByLabel('Choose photo').tap();
-  await screen.getByRole('image', /^Photo, /).first().tap();
-  await expect(screen.getByText(/^Receipt attached/)).toBeVisible();
-});
-```
-
-The system picker runs outside the app, but its photos are in the screen
-tree, each an `image` named `Photo, ` and the date it was taken. The picker
-sorts by that date, newest first, which is the date in the photo's EXIF data,
-not the day you added it.
-
-An Android emulator needs the file pushed with `adb` and a media scan, and
-its picker is another app with its own names. This page has not been checked
-on Android, so read the picker's tree in the trace before you write that
-locator.
-</Accordion>
-
-<Accordion title="Foldable simulators and emulators">
-`context.fold(pose)` puts the iPhone Duo simulator or a foldable Android
-emulator (a Pixel Fold profile, or the generic "7.6in Foldable") in a hinge
-pose. `closed` lights the outer display. `half-open` and `open` light the
-inner one. On the Duo the call returns when the hinge reaches the pose,
-typically after 10 to 16 seconds, so keep `actionTimeout` at 20 seconds or
-more; `half-open` is a 130° book there. On an Android emulator it returns
-within a few seconds, once Android commits the matching device state;
-`half-open` is the profile's own angle (90° on the Pixel folds), and a fold
-to the cover display dismisses the "Swipe up to continue" lock screen the
-emulator raises. The next observation reads the app on the other display.
-
-The engine never resets the pose, so a retry and the next test start where
-the last test left it. Fold back in `afterEach`, which also runs when the
-test fails:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-
-afterEach(async ({ context }) => {
-  await context.fold('closed');
-});
-
-test('the list and the detail split across the fold', async ({ app, agent, context }) => {
-  await app.open();
-  await context.fold('half-open');
-  await agent.assert('the list and the detail sit on either side of the fold', { vision: true });
-});
-```
-
-An agent folds the device with the `fold` tool from `foldTools`. Add it to
-the agent's tools so `agent.act`, `e2e explore`, and the MCP server can fold
-and unfold the device. A pose the agent leaves carries over too, so keep the
-`afterEach` fold-back:
-
-```ts
-import { foldTools, mobileTools } from '@e2e-dev/mobile/tools';
-
-tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
-```
-</Accordion>
-
-### Record a transition
-
-[`screen.startRecording()` and `screen.stopRecording()`](/reference/screen#screen-startrecording)
-record one span of the screen as an `.mp4`. A locator's `boundingBox()`
-gives an element's frame in points on iOS and
-[density-independent pixels (dp)](/reference/mobile#coordinates) by default on
-Android.
-
-```ts
-test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
-  await app.open();
-  await expect(screen.getByRole('button', 'Open sheet')).toBeVisible();
-  await screen.startRecording({ name: 'sheet' });
-  await screen.getByRole('button', 'Open sheet').tap();
-  await expect(screen.getByText('Sheet title')).toBeVisible();
-  const [video] = await screen.stopRecording();
-});
-```
-
-Start it once the app is open. A recording started after `app.close()`
-ends the device session when it stops, so open the app again after it. Taps show when [`videoTouches`](/reference/mobile#videotouches) is `true`,
-except in a device provider's own recording.
-
-## Several devices
+## Multiple platforms and devices
 
 <Video>
   <video src="/images/cross-platform.mp4" aria-label="One test suite runs on web, iOS, and Android at the same time." muted loop playsInline controls />
@@ -487,7 +199,8 @@ except in a device provider's own recording.
   One test suite runs on web, iOS, and Android.
 </Video>
 
-Add a target for each platform:
+Add one target per platform to run the same suite on both iOS and Android. Scope
+platform-specific tests with `{ platforms: ['ios'] }` or `{ platforms: ['android'] }`:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -504,114 +217,41 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Tests run on both targets. Set `platforms: ['ios']` or
-`platforms: ['android']` on a test with platform-specific labels or
-behavior.
+To run test files in parallel on one platform, pass a list of devices and raise
+`workers`. Each worker gets its own device:
 
-To run two test files at once on iOS, give the target two simulators.
-Each worker gets its own device. Boot both before the run to save startup
-time. The worker limit applies across all targets.
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-
-export default {
-  targets: [{
-    name: 'iphone',
-    engine: mobile({
-      platform: 'ios',
-      device: ['iPhone 17', 'iPhone 17 Pro'],
-      app: { bundleId: 'com.example.app' },
-    }),
-  }],
-  workers: 2,
-} satisfies E2EConfig;
+```ts
+mobile({
+  platform: 'ios',
+  device: ['iPhone 17', 'iPhone 17 Pro'],
+  app: { bundleId: 'com.example.app' },
+})
 ```
 
-Without `device`, local runs use booted devices up to this run's slots
-(`min(workers, runnable work units)`). In CI (`CI=true`), when more free booted
-devices match than this run needs (fewer runnable work units — such as a
-single-unit run, small shard, or `--last-failed` retry — reduce slots below
-`workers`), provisioning fails with `INVALID_CONFIG` unless `device` or
-`--device` (`E2E_DEVICE`) is set.
-A paired iPhone or iPad that is reachable (USB or network) counts as booted.
-If none are booted, it boots a shut-down one: on iOS an iPhone before an iPad
-before an Apple TV, on Android a phone or tablet before a TV, then the newest
-OS, then name order. Two workers never drive the same device.
-
-To run on another device for one run, pass the device's name, a simulator
-UDID, or an emulator serial with `--device`, and the target with `--target`
-when the config has several mobile targets:
-`e2e run --target iphone --device 'iPad Pro 13-inch (M5)'`.
-The run drives that one device, in place of the target's `device`.
-`--device` sets `E2E_DEVICE`, which you can also set yourself.
-
-## Run in an open agent-device session
-
-A run never takes a device another agent-device session holds. So when a
-coding agent already has your app open in a session of its own, name that
-session in `AGENT_DEVICE_SESSION` and the run works inside it:
+To override the device for a single run, pass `--device`:
 
 <CodeGroup>
 ```bash npm
-npx agent-device session list                   # find the session's name
-AGENT_DEVICE_SESSION=qa npx e2e run --target ios
+npx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash pnpm
-pnpm exec agent-device session list             # find the session's name
-AGENT_DEVICE_SESSION=qa pnpm exec e2e run --target ios
+pnpm exec e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash bun
-bunx agent-device session list                  # find the session's name
-AGENT_DEVICE_SESSION=qa bunx e2e run --target ios
+bunx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 </CodeGroup>
 
-The target runs on one worker, on the session's device, and leaves the
-session open when the run ends. `app.close()` isn't available there,
-because it would end the session: use `app.open({ restart: true })` for a
-fresh process. You can also name an open session in
-`mobile({ platform: 'ios', session: 'qa', app: { bundleId: 'com.example.app' } })`; see
-[`session`](/reference/mobile#session).
-
-## Agent tools
-
-The agent already has basic actions such as `tap`, `type`, and `scroll`.
-Add `mobileTools` for app switching and system alerts.
-Pass every device engine in the config to one call:
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
-import { gateway } from 'ai';
-
-const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios', app });
-const pixel = mobile({ platform: 'android', app });
-
-export default {
-  targets: [
-    { name: 'iphone', engine: iphone },
-    { name: 'pixel', engine: pixel },
-  ],
-  agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
-} satisfies E2EConfig;
-```
-
-Calls go to the engine that runs the current attempt. `open_app` and
-`alert` change device state, so a cache replay stops there and hands off
-to the agent. The [mobile engine reference](/reference/mobile#agent-tools)
-describes each tool. To add your own beside them, see
-[Project tools](/tools).
+For device selection rules in CI and attaching to an already-open agent-device
+session (`AGENT_DEVICE_SESSION`), see [`device`](/reference/mobile#device-option)
+and [`session`](/reference/mobile#session).
 
 ## Physical devices
 
-agent-device drives a phone plugged into your machine as it drives a
-simulator, with no other engine or option. List the devices it sees:
+Connected phones work with the same `mobile()` engine. List connected devices
+to get the name or hardware id (UDID on iOS, adb serial on Android):
 
 <CodeGroup>
 ```bash npm
@@ -627,463 +267,100 @@ bunx agent-device devices --platform ios
 ```
 </CodeGroup>
 
-Then name the phone in `device` by its name or its id:
+Then pass that name or id in `device`:
 
 ```ts
 mobile({ platform: 'ios', device: 'QA iPhone', app: { bundleId: 'com.example.app' } })
-mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E', app: { bundleId: 'com.example.app' } })
 ```
-
-The id is the one that list shows: on iOS the phone's hardware UDID (not the
-Identifier column of `xcrun devicectl list devices`, a different id), on
-Android the serial `adb devices` lists. Use the id to tell two phones of the
-same model apart. By name, the first matching device wins. Without `device`,
-a paired iPhone or iPad that is reachable (USB or network), or a connected
-Android phone, counts as booted and joins the pool beside booted simulators.
 
 One-time phone setup:
 
 <Tabs>
   <Tab title="iOS">
-  - Pair and trust the phone, unlock it, and turn on Developer Mode.
-  - agent-device builds and signs its XCTest runner onto the phone. Set
-    `AGENT_DEVICE_IOS_TEAM_ID` to your team id and
-    `AGENT_DEVICE_IOS_BUNDLE_ID` to a unique reverse-DNS id, such as
-    `com.example.agentdevice.runner`. The signing profile must allow that id
-    and `<id>.uitests`. The first run builds the runner and takes longer.
-  - After you change these variables, run `npx agent-device daemon stop`.
-    A running daemon keeps the environment it started with.
-  - `app.appPath` must be a signed device build, not a simulator `.app`.
-
-  `npx agent-device help physical-device` covers iOS signing in detail.
+  - Pair and trust the phone, unlock it, and enable Developer Mode.
+  - Set `AGENT_DEVICE_IOS_TEAM_ID` to your Apple team id and
+    `AGENT_DEVICE_IOS_BUNDLE_ID` to a unique reverse-DNS id allowed by your
+    signing profile (both `<id>` and `<id>.uitests`). Run
+    `npx agent-device daemon stop` after changing these variables.
+  - Use a signed device build for `app.appPath`, not a simulator `.app`.
+  - Run `npx agent-device help physical-device` for signing details.
   </Tab>
   <Tab title="Android">
-  - Turn on USB debugging and authorize the phone. `adb devices` lists it
-    as `device`.
-  - `app.appPath` is the same `.apk` as on an emulator.
+  - Enable USB debugging and authorize the phone so `adb devices` lists it as
+    `device`.
+  - Use the same `.apk` as on an emulator.
   </Tab>
 </Tabs>
 
-On a phone, `localhost` in the app is the phone itself. Point the app at
-your machine's network address, or on Android forward the port with
-`adb reverse tcp:<port> tcp:<port>`.
-
-<Accordion title="What doesn't work on a phone">
-Some device controls need a simulator or emulator. On a phone, they fail
-with agent-device's message.
-
-- On an iPhone, every device setting is simulator-only: `app.permissions`,
-  `context.setPermission`, `context.storage.clear()`, `context.setLocation`,
-  `context.clearLocation`, `context.setAppearance`, `context.setLocale`, the
-  biometric methods, and `context.clearKeychain`. So are `context.clipboard`, `context.setClipboard`,
-  `context.fold`, `context.lock`, `context.unlock`, and `context.isLocked`.
-- For a fresh start on an iPhone, reinstall with
-  `app.install(path, { reinstall: true })`. Set `app.bundleId` or the
-  `app` option so agent-device knows which app to remove.
-- agent-device drives an older iPhone without CoreDevice when
-  `xcrun devicectl list devices` doesn't list it. Taps, typing, and the
-  screen work. Installs, `--video`, links through `screen.navigate()`, and
-  `app.launchArguments` fail. Install the build from Xcode and pin
-  `app.bundleId`.
-- On an Android phone, `context.setLocation` is emulator-only.
-  `context.setBiometrics('fingerprint', ...)` works only where the phone
-  exposes `cmd fingerprint`.
-- `--video` on an iPhone is built from screenshots at about 15 frames a
-  second, and drops frames.
-</Accordion>
+On a phone, `localhost` refers to the phone itself. Point your app at your
+machine's LAN address, or forward the port on Android with
+`adb reverse tcp:<port> tcp:<port>`. Some simulator controls aren't available
+on physical phones; see [Physical device limits](/reference/mobile#physical-device-limits).
 
 ## Hosted devices
 
-Use [Limrun](/integrations/limrun) for hosted iOS simulators and Android
-emulators with automatic app installation and device cleanup.
+Pass a `DeviceProvider` to `device` to run on cloud simulators, emulators, and
+phones without managing local devices:
 
-Set `device` to a `DeviceProvider` to run on devices a service hosts. Any
-service that runs an agent-device daemon next to a simulator, an emulator,
-or a phone works. The provider leases one device per worker slot when the
-run starts, and releases it when the run ends.
+- [Limrun](/integrations/limrun) (`limrun()` from `@e2e-dev/limrun`)
+- [Expo Simulators](/integrations/eas) (`expoSimulators()` from `@e2e-dev/eas`)
+- [BrowserStack](/integrations/browserstack) (`browserstack()` from `@e2e-dev/browserstack`)
+- [TestMu AI](/integrations/testmu) (`testmu()` from `@e2e-dev/testmu`)
+- [E2B](/integrations/e2b) (`e2b()` from `@e2e-dev/e2b`, Android)
+- [Revyl](/integrations/revyl) (`revyl()` from `@e2e-dev/revyl`)
+- [Argent Cloud](/integrations/argent) (`argent()` from `@e2e-dev/argent-cloud`)
 
-For [Expo Simulators](/integrations/eas), use `expoSimulators()` from
-`@e2e-dev/eas`. For [TestMu AI](/integrations/testmu), use `testmu()` from
-`@e2e-dev/testmu`. For [BrowserStack](/integrations/browserstack), use
-`browserstack()` from `@e2e-dev/browserstack`. For Android on [E2B](/integrations/e2b), use `e2b()` from
-`@e2e-dev/e2b`. For [Revyl](/integrations/revyl), use `revyl()` from
-`@e2e-dev/revyl`. For [Argent Cloud](/integrations/argent), use
-`argent()` from `@e2e-dev/argent-cloud`. For another service, write a provider of a few dozen lines,
-such as `hostedDevices` in the example below:
+Each worker leases one device when the run starts and releases it when the run
+ends. Replay cache entries recorded locally replay on hosted devices under the
+same target name and `appIdentity`.
 
-```ts
-mobile({
-  platform: 'ios',
-  device: hostedDevices({ serviceUrl: 'https://devices.example.com', image: 'ios-18-iphone-17' }),
-})
-```
-
-- Each worker leases its own session, and a service bills a session while
-  it runs. Keep `workers` at what the suite can fill.
-- The replay cache doesn't key on the device, so recordings made locally
-  replay on hosted devices under the same target name and `appIdentity`.
-- Leased devices warm up in parallel before test timing starts.
-
-<Accordion title="The DeviceProvider contract">
-```ts
-export interface DeviceProvider {
-  /** Label in progress lines and error messages. */
-  readonly name: string;
-  acquire(request: DeviceRequest): Promise<DeviceLease>;
-  release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
-  record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
-  readonly storage?: DeviceProviderStorage;
-}
-
-export interface DeviceLease {
-  /** The provider's handle (a session id), handed back to `release`. */
-  readonly id: string;
-  /** The agent-device daemon the worker connects to; a lease names this, `client`, or both. */
-  readonly daemon?: { readonly baseUrl: string; readonly authToken?: string };
-  /** agent-device client configuration the worker's client is created with: a lease scope, a `stateDir`. */
-  readonly client?: DeviceClientConfig;
-  /** Device to select inside that daemon, when it hosts more than one. */
-  readonly device?: string;
-  /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
-  readonly deviceId?: string;
-  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
-  readonly installedApp?: string;
-}
-```
-
-**`acquire`** runs for every worker slot at once, in the runner process.
-The request carries `platform`, `runId`, `targetName`, `slot`, `slots`, `app` (the
-engine's `app.bundleId`), the resolved `appPath`, `agentDeviceVersion` (for
-a service that starts a daemon of a chosen version), `projectRoot`, `env`,
-a cancellation `signal`, and a `log` that reaches the reporter.
-
-- Read tokens from `request.env`, not `process.env`. Read project files
-  under `request.projectRoot`, not `process.cwd()`.
-- A target with nothing to run leases nothing.
-- Set `installedApp` only when the request has an `appPath`. Otherwise the
-  run fails.
-- To install the request's `appPath` through the lease's daemon, return
-  `installLeasedApp(request, lease)` from `@e2e-dev/mobile/lease`.
-
-**`release`** runs within `cleanupTimeout` after the last worker exits or
-when a dedicated client is disposed. It also runs on failure or interruption,
-including when `provision()` throws. It gets
-the object `acquire` returned, so a provider can keep its own fields on it,
-and `context` carrying `timeoutMs`, the remaining cleanup budget, in
-milliseconds, when `release` starts. Only the `DeviceLease` fields reach the
-workers. When one slot fails to lease, the run ends before any test: the
-engine aborts the `signal` of the slots still leasing and releases every
-lease it got, including one granted after that abort. A `ConfigurationError` from
-`e2e/engine` thrown by `acquire` or `release`, such as a missing API key,
-fails the run as a configuration error with the provider's code, such as
-`INVALID_CONFIG` (exit code 2); any other error is
-`ENGINE_FAILURE` (exit code 3).
-
-For providers with `storage`, `release` must revoke the old lease's access
-before wiping app data. A worker may have failed to clear credentials or
-still have a write in flight. Don't reuse the device until the wipe succeeds.
-
-**`client`** is agent-device client configuration, as JSON data, applied on
-top of the session name and the `daemon` address. A lease that sets
-`session`, `daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`,
-`coordinateUnit`, or `coordinateDensity` is refused. For agent-device's own device-cloud runtimes, `client` carries the
-lease scope that `leases.allocate` returned: `tenant`, `runId`, `leaseId`,
-`leaseBackend`, and `leaseProvider`. A command without a scope falls back
-to the local devices. A lease without `daemon` attaches to a local daemon
-(at `client.stateDir`, or agent-device's default state directory when
-`stateDir` is omitted). The worker never starts a provider's daemon: add
-`agent-device` at the engine's version as a dependency and call
-`ensureDaemon(stateDir ? { stateDir } : undefined)` before `acquire`
-returns, as `agentDeviceLeases()` does.
-
-**`daemon.baseUrl`** must be https, or http on a loopback address. A worker
-refuses plain http to another host, so the daemon's token never crosses the
-network unencrypted. Reach a remote daemon over https, an SSH tunnel, or
-Tailscale Serve, or set `AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1` to allow
-plain http.
-
-**`record`** is optional. When an attempt records video, the worker calls
-it instead of agent-device's screen recording. The worker may be another
-process, so `record` gets only the lease fields, not state `acquire` kept.
-It returns a `ProviderRecording` whose `stop`
-either writes a file into the directory it gets and returns `{ file }`,
-kept as a numbered file such as `video/001.mp4`, or returns `{ url, mediaType }` for a recording the
-service keeps, which the report links. A `record` that fails fails the
-attempt's launch. A `stop` that fails is tried one more time when the
-attempt ends. Import `ProviderRecording` and `ProviderRecordContext` from
-`@e2e-dev/mobile`.
-
-**`storage`** is optional (`DeviceProviderStorage`: `{ get, set, clear }`).
-When present, handles opened on the provider's leased devices declare
-`storage` (`EngineStorageData`: `{ data: Blob, expiresAt?: string }`),
-enabling `test.setup`, `session.save()`, `{ session }`, and `@e2e-dev/core`
-`context.storage.get()` / `launch(engine, { app, storage })`. Like `record`, these hooks run in the
-worker process with only the travelled `DeviceLease` fields, plus a
-`DeviceStorageContext` carrying `platform`, `appId`, `runId`, `targetName`,
-`env`, `timeoutMs`, `signal`, and `onMutate`. Once the engine calls a provider's
-`get()` or `set()`, it calls `clear()` when the handle closes, even if the hook
-failed. If cleanup fails, the engine retries on the next launch or worker
-disposal. Call `context.onMutate?.()` before changing app data so the engine
-invalidates stale screen references immediately. `set()` must replace
-the app's persisted storage wholesale and leave the app closed. Providers must treat
-`EngineStorageData` as credentials. Never persist, cache, log, or
-echo storage bytes in error messages. Leaving `storage` out omits `storage` on
-that provider's leases.
-</Accordion>
-
-<Accordion title="Example: a provider for a session API">
-A typical session API needs three requests: create a session, poll it until
-the daemon is reachable, and stop it.
-
-```ts title="device-provider.ts" expandable
-import { setTimeout as delay } from 'node:timers/promises';
-import type { DeviceProvider } from '@e2e-dev/mobile';
-
-/**
- * Leases devices from a service that starts an agent-device daemon per
- * session. Replace the three requests with your service's API.
- */
-export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
-  async function stop(id: string, token: string, signal: AbortSignal) {
-    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
-    });
-    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
-  }
-
-  return {
-    name: 'hosted-devices',
-    async acquire(request) {
-      const token = request.env['DEVICE_SERVICE_TOKEN'];
-      if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      // If the run is cancelled during creation, we still need the session ID to stop it.
-      request.signal.throwIfAborted();
-      const created = await fetch(`${options.serviceUrl}/sessions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          platform: request.platform,
-          image: options.image,
-          name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
-      const { id } = (await created.json()) as { id: string };
-      try {
-        for (;;) {
-          request.signal.throwIfAborted();
-          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
-          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
-          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
-          if (session.status === 'ready' && session.daemonUrl !== undefined) {
-            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
-            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
-            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
-          }
-          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
-          await delay(5_000, undefined, { signal: request.signal });
-        }
-      } catch (cause) {
-        // Until acquire returns a lease, the engine cannot call release for this session.
-        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
-          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
-        });
-        throw cause;
-      }
-    },
-    async release(lease, context) {
-      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
-    },
-  };
-}
-```
-</Accordion>
-
-<Accordion title="Example: a device cloud that agent-device supports">
-A device cloud that agent-device itself speaks to needs no session API of
-your own. `agentDeviceLeases()` from `@e2e-dev/mobile/lease` starts an
-agent-device daemon per worker slot with the credentials in `env`, allocates
-a lease with the `selectors`, keeps it alive while the run holds it, and on
-release fails unless agent-device confirms the session ended. `testmu()`
-from `@e2e-dev/testmu` works this way for [TestMu AI](/integrations/testmu),
-`browserstack()` from `@e2e-dev/browserstack` for
-[BrowserStack](/integrations/browserstack), and `revyl()` from
-`@e2e-dev/revyl` for [Revyl](/integrations/revyl).
-
-When the cloud needs an agent-device provider plugin, depend on it and pass
-`agentDevicePlugin(import.meta.resolve('@agent-device/<plugin>'))`: call its
-`assertVersion(request.agentDeviceVersion)` in `acquire`, and pass its
-`prepareHome` with the lease, which registers the plugin in the daemon's home.
-
-```ts title="device-cloud-provider.ts" expandable
-import type { DeviceProvider } from '@e2e-dev/mobile';
-import { agentDeviceLeases, agentDevicePlugin } from '@e2e-dev/mobile/lease';
-
-/**
- * Leases devices from a device cloud agent-device itself speaks to. Each
- * worker slot gets its own agent-device daemon, whose runtime for the cloud
- * starts the session when the lease is allocated and ends it on release.
- * `provider` is agent-device's name for the cloud, and `plugin` the entry of
- * its agent-device plugin: `import.meta.resolve('@agent-device/<plugin>')`.
- */
-export function cloudDevices(options: { provider: string; plugin: string; device: string; osVersion: string; app: string }): DeviceProvider {
-  const leases = agentDeviceLeases({ provider: options.provider, label: options.provider });
-  const plugin = agentDevicePlugin(options.plugin);
-  return {
-    name: options.provider,
-    async acquire(request) {
-      plugin.assertVersion(request.agentDeviceVersion);
-      const token = request.env['CLOUD_TOKEN'];
-      if (token === undefined || token === '') throw new Error('CLOUD_TOKEN is not set');
-      return leases.acquire(request, {
-        // The daemon's runtime reads the credentials from its environment.
-        env: { CLOUD_TOKEN: token },
-        selectors: { device: options.device, providerOsVersion: options.osVersion, providerApp: options.app },
-        summary: `${options.device}, ${request.platform} ${options.osVersion}`,
-        // The daemon loads the plugin from a home of its own.
-        prepareHome: plugin.prepareHome,
-      });
-    },
-    release: (lease, context) => leases.release(lease, context),
-  };
-}
-```
-</Accordion>
+To run mobile suites in CI, see [Mobile jobs](/ci#mobile-jobs). To integrate
+another device cloud, see [Write a provider](/reference/mobile#hosted-devices).
 
 ## What differs from the web
 
 | On the web | On a device |
 | --- | --- |
-| `screen.navigate('/path')` and the agent's `navigate` verb | No app URL. `app.open()` launches `app.bundleId` fresh, and `screen.navigate(url)` opens a deep link or web link into it. With [`app.linkBase`](/reference/config#linkbase), `screen.navigate('/path')` opens the path as a link |
-| `test.setup` saves a session, `session:` restores it | Local iOS simulators (app container, App Groups, preferences, simulator-wide keychain) and local Android emulators or devices (`/data/data/<package>` via `run-as` for debuggable builds, or root on Google APIs emulators), plus any `DeviceProvider` that implements `storage`. Requires a reverse-DNS `app.bundleId` installed beforehand. The built-in local backend does not support physical iOS devices (a `DeviceProvider` with `storage` determines its own device support); hosted providers without `storage` cannot save sessions. |
-| Secret input | `type_secret` and `screen.getByLabel(...).fill(secret)` fill declared secrets into secure fields |
-| `--video` writes a WebM screencast | `--video` writes an MP4 of the device screen (`videoTouches: true` shows taps), or keeps a device provider's own recording |
-| The cache anchors on the page path | The cache anchors on the app and screen title, such as `app / Settings`. iOS uses the navigation bar or [top heading](/reference/mobile#capabilities), and Android uses the toolbar |
+| `screen.navigate('/path')` opens a URL | `app.open()` launches `app.bundleId`; `screen.navigate(url)` opens a deep link or universal link |
+| `test.setup` / `{ session }` saves browser state | Works on local iOS simulators, local Android emulators/devices, and providers with `storage` ([Session storage](/reference/mobile#session-storage)) |
+| Secret input fills password inputs | `type_secret` and `screen.getByLabel(...).fill(secret)` fill secure fields |
+| `--video` writes a WebM screencast | `--video` writes an MP4 (`videoTouches: true` draws taps) or keeps the provider's video |
+| Cache anchors on the page path | Cache anchors on the app and screen title, such as `app / Settings` |
 
-### Known device limitations
-
-- A device node exposes only `label`, `resource-id`, `class`, `placeholder`,
-  and Android's `content-desc` through `getAttribute()`. See
-  [`getAttribute`](/reference/screen#getattribute).
-- A React Native tab (`accessibilityRole="tab"`) on iOS has role `other`.
-  Query it by test id or label and assert `toBeSelected`. Checkboxes,
-  radios, and `toBeChecked` work on both platforms.
-- On iOS, a plain React Native `View` has no children in the tree, so
-  `filter({ has })` on it and queries scoped to it match nothing, while
-  `filter({ hasNot })` keeps every such row, including one you meant to
-  exclude. Scope to the screen's `ScrollView`
-  (`screen.locator('role=scroll-area')`), or give the children test ids.
-- A Jetpack Compose clickable drawn smaller than 48dp shows as two buttons
-  in the tree, and a tap fails with `has no parent-owned touch point`. Make
-  the control at least 48dp, Android's minimum touch target.
-- An element hidden with `display: none` isn't in the tree, so
-  `toBeAttached` fails. Assert `toHaveCount(0)` or `toBeHidden`.
-- A node whose centre the soft keyboard covers is hidden, like one scrolled
-  off screen. The keyboard's keys, suggestion bar, and dock stay visible, and
-  so does the focused field. A container stays visible while one of its
-  children shows above the keyboard. `toBeVisible()` fails on other covered
-  nodes, and a tap on one fails with `ACTION_FAILED`. Call
-  `screen.keyboard.dismiss()` or scroll the node clear first. See
-  [Visibility](/reference/mobile#visibility).
-- `doubleTap()` and `screen.doubleTapAt()` on iOS are two taps about 285 to
-  335 ms apart. Give a double-tap detector a window of 350 ms or more.
-- On iOS, `context.foregroundApp()` still names the session's app after
-  `context.home()`. Check the screen instead.
-- On an Android build with no shell command for the clipboard service (the
-  Android 16 emulator is one), `context.clipboard()` and
-  `context.setClipboard()` throw `UNSUPPORTED_CAPABILITY`. To check a copy,
-  paste into a field and read the field back.
-- On iOS simulators, `test.setup` / `session` snapshots the simulator's
-  keychain database alongside the app container. Use dedicated test simulators,
-  not simulators with personal accounts.
-- Mobile session restore runs when an attempt launches, before
-  fixtures that call `app.install()`. Set `app.bundleId` to your bundle id
-  or package name (not a display name) and install the app on each worker
-  device beforehand (do not pass `{ reinstall: true }` in a fixture after
-  restore).
-- Both saving (`session.save()`) and restoring (`{ session }`) clear the
-  app's persisted state when the attempt ends (on local iOS simulators, this
-  also resets the simulator keychain; on local Android devices, capture and
-  cleanup cover `/data/data/<package>` only, not app-specific external
-  storage, `/data/user_de/0/<package>`, or Android `AccountManager` accounts,
-  so clear those separately if your app stores credentials there; a
-  `DeviceProvider` with `storage` defines its own cleanup through `clear`), so
-  signed-in credentials do not carry into a later sessionless test on that
-  worker.
-- On Android, user 0 must be active. Keystore keys are device-bound and cannot be exported:
-  apps using `expo-secure-store`, `EncryptedSharedPreferences`, or
-  `react-native-keychain` only decrypt restored sessions on the same emulator.
-  Use `workers: 1` for the primary device and sign in separately on any second
-  device opened by [`launch`](/reference/context#launch). Unencrypted storage (`SharedPreferences`,
-  `AsyncStorage`, SQLite, MMKV, WebView) transfers across emulators. Android
-  capture stops the app (`am force-stop --user 0`) before archiving
-  `/data/data/<package>` so SQLite databases and their WAL files form a
-  crash-consistent snapshot. This leaves the device on the launcher. Call
-  `session.save()` at the end of `test.setup` (or call `app.open()` again
-  before making further screen assertions).
-- When `AGENT_DEVICE_DAEMON_BASE_URL` points a non-provider target at a remote
-  agent-device daemon, opened handles omit `storage` so the local backend
-  cannot touch devices on the wrong host (causing `session.save()` and
-  `{ session }` to fail with `UNSUPPORTED_CAPABILITY`); use a `DeviceProvider`
-  with `storage` for remote daemons.
-- On an iPhone Duo, `--video` records the display that was lit when the
-  recording started. After `context.fold` moves the app to the other display,
-  the rest of the video is black.
+See [Known device limitations](/reference/mobile#known-device-limitations) for
+platform and framework quirks.
 
 ## Troubleshooting
 
-Device failures surface agent-device's underlying error message; read the
-message itself, not just the wrapper error code.
+Device errors include agent-device's underlying message; check that message,
+not only the e2e error code.
 
-**The iOS automation runner is busy or stuck.** Heavy animations or a
-Ctrl-C'd run can wedge the runner. Try rerunning once; if it persists, stop
-the daemon and reboot the simulator with the commands below.
-
-**`app.open()` fails with `TEST_SETUP_FAILED` because the app is missing.**
-Check the bundle id. If your device provider doesn't install the build,
-use a test-scoped fixture with [`auto: true`](/fixtures#run-a-fixture-for-every-test)
-to install it before `app.open()`. Call `app.install(path)` once per
-device and remember each `context.metadata.deviceId` after a successful
-install. Omit the path if the target sets [`app.appPath`](#point-at-your-app).
-([Some iOS launches](/reference/mobile#the-app-under-test) still report `ENGINE_FAILURE`.)
-
-**`app.install()` can't detect the Android package.** If agent-device
-can't read the APK manifest, either set `app.bundleId` explicitly in your
-config or export `ANDROID_HOME` and restart the agent-device daemon.
-
-**Android reports insufficient foreground content / iOS reports the app
-isn't running.** This usually means the app is still cold-starting. Waiting
-locators and `expect()` wait through cold starts, while immediate reads like
-`isVisible()` or `count()` see no matches. Because of that,
-`not.toBeVisible()` can pass while the screen is unreadable, including on an
-app that crashed before rendering. Prefer positive `expect(...).toBeVisible()`
-checks after launch.
-
-**Device timeouts.** If a simulator boot, launch, or action times out, e2e
-fails the step instead of retrying an action that might have already landed
-on the device. For long gestures like `longPress`, raise `actionTimeout` or
-pass a per-call `timeout`.
+- **iOS automation runner is stuck.** Rerun once; if it persists, stop the
+  daemon and reboot the simulator.
+- **`app.open()` fails with `TEST_SETUP_FAILED`.** Verify `app.bundleId` and
+  make sure the build is installed on the device (`app.install()`).
+- **`app.install()` can't detect the Android package.** Set `app.bundleId` in
+  your config, or export `ANDROID_HOME` and restart the daemon.
+- **Cold-start failures or false `not.toBeVisible()` passes.** Immediate reads
+  like `isVisible()` or `count()` see an empty screen while the app starts.
+  Prefer waiting assertions like `await expect(locator).toBeVisible()`.
 
 <CodeGroup>
 ```bash npm
-npx e2e doctor                   # agent-device, the toolchain, the devices, the app
-npx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+npx e2e doctor                   # check agent-device, SDKs, devices, and app
+npx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash pnpm
-pnpm exec e2e doctor                   # agent-device, the toolchain, the devices, the app
-pnpm exec agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+pnpm exec e2e doctor                   # check agent-device, SDKs, devices, and app
+pnpm exec agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash bun
-bunx e2e doctor                   # agent-device, the toolchain, the devices, the app
-bunx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+bunx e2e doctor                   # check agent-device, SDKs, devices, and app
+bunx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 </CodeGroup>
@@ -1092,7 +369,7 @@ xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 
 <CardGroup cols={2}>
   <Card title="Mobile engine reference" icon="mobile-screen" href="/reference/mobile">
-    Every option, the device methods on `context`, and the tool pack.
+    Every option, `context` device method, test ids by framework, and custom providers.
   </Card>
   <Card title="Locators" icon="crosshairs" href="/core-concepts#locators">
     Exact taps, swipes, and checks with `screen` and `expect`, on any platform.

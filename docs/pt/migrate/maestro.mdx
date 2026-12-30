@@ -172,7 +172,7 @@ alvos pulam esse teste. Para as assinaturas dos métodos, veja
   oculta.
 - `below`, `above`, `leftOf` e `rightOf` não têm equivalente, veja
   [Ainda não](#not-yet). `filter({ has })` e o encadeamento não encontram nada
-  em uma `View` simples do React Native no iOS, veja [Limitações conhecidas de dispositivos](/mobile#known-device-limitations).
+  em uma `View` simples do React Native no iOS, veja [Limitações conhecidas de dispositivos](/reference/mobile#known-device-limitations).
 
 ## O que o e2e ainda não tem
 
@@ -189,7 +189,7 @@ deixado de fora de propósito.
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | Sem equivalente exato. Em um dispositivo, `scrollUntilVisible` é interrompido na primeira correspondência visível e só a arrasta em direção ao meio do contêiner dela quando uma borda a corta ([Rolagem no mobile](/reference/mobile#scrolling)) |
 | Logs do dispositivo e relatórios de crash junto de uma falha | `adb logcat` ou `xcrun simctl spawn <udid> log stream`, coletados em uma fixture |
 | `maestro hierarchy` como comando de terminal | Um teste de uma linha que chama `screen.debug()` |
-| `--device-locale` | `context.setLocale('de-DE')` antes de o app ser iniciado, veja [Rode o app em outro idioma](/mobile#run-the-app-in-another-language) |
+| `--device-locale` | `context.setLocale('de-DE')` antes de o app ser iniciado, veja [Rode o app em outro idioma](/reference/mobile#setlocale) |
 | Maestro Cloud | Sua [CI](/ci) com um [provedor de dispositivos hospedados](/mobile#hosted-devices) |
 | `properties` do JUnit, um caminho JUnit com `--output` | Ids em tags ou no título; copie `.e2e/junit.xml` depois da execução |
 
@@ -221,7 +221,7 @@ deixado de fora de propósito.
 - O Maestro concede todas as permissões quando inicia o app. O e2e não
   concede nenhuma que você não nomeie, então um fluxo portado encontra prompts
   do sistema que o Maestro nunca mostrou. Defina
-  [`app.permissions: 'all'`](/mobile#launch-arguments-and-permissions), ou
+  [`app.permissions: 'all'`](/reference/mobile#launch-arguments-and-permissions), ou
   nomeie cada uma com `grant`, `deny` e `reset` para `allow`, `deny` e `unset`
   do Maestro. Em um simulador iOS, `'all'` deixa de fora as notificações, que
   o simulador se recusa a definir: aceite esse prompt com

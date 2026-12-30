@@ -322,7 +322,7 @@ laporan dan penyamaran secret.
 | `bstack:options.local`, `lt:options.tunnel` | Arahkan aplikasi ke backend yang dapat dijangkau perangkat cloud |
 | `appium:appActivity`, `appWaitActivity`, `startActivity()` | `screen.navigate(url)`, atau `client.apps.open` lewat [`unstable_raw`](/reference/mobile#unstable_raw) |
 | `appium:processArguments.env` | Berikan argumen peluncuran dan baca di aplikasi |
-| `appium:language`, `appium:locale`, `mobile: configureLocalization` pada perangkat lokal | Di simulator iOS atau perangkat Android, `context.setLocale('fr-FR')` sebelum aplikasi diluncurkan. Di iPhone fisik, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`. Lihat [Jalankan aplikasi dalam bahasa lain](/mobile#run-the-app-in-another-language) |
+| `appium:language`, `appium:locale`, `mobile: configureLocalization` pada perangkat lokal | Di simulator iOS atau perangkat Android, `context.setLocale('fr-FR')` sebelum aplikasi diluncurkan. Di iPhone fisik, `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`. Lihat [Jalankan aplikasi dalam bahasa lain](/reference/mobile#setlocale) |
 | `appium:disableWindowAnimation`, `reduceMotion` | Di Android, `client.settings.update` lewat [`unstable_raw`](/reference/mobile#unstable_raw) |
 
 </Accordion>

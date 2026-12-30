@@ -179,7 +179,7 @@ direncanakan sengaja ditinggalkan.
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | Tujuan `agent.act`, atau `screen.swipe({ from, to })` pada slider |
 | `permissions` untuk `health`, `homekit`, `speech`, `faceid`, `userTracking`; nilai `always`, `inuse`, `limited` | Ketuk tombol di prompt, atau `context.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | `client.apps.push()`, `client.interactions.pinch()` pada [`unstable_raw`](/reference/mobile#unstable_raw) |
-| `launchApp({ languageAndLocale })` | `context.setLocale('fr-FR')` sebelum aplikasi diluncurkan, lihat [Jalankan aplikasi dalam bahasa lain](/mobile#run-the-app-in-another-language) |
+| `launchApp({ languageAndLocale })` | `context.setLocale('fr-FR')` sebelum aplikasi diluncurkan, lihat [Jalankan aplikasi dalam bahasa lain](/reference/mobile#setlocale) |
 | `device.reverseTcpPort()` | Jalankan `adb reverse` di langkah CI |
 | `.getAttributes()` | `.textContent()`, `.inputValue()`, `.getAttribute()`, `.isEnabled()`, `.isVisible()`, `.isChecked()`, `.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`. `toHaveScreenshot` menjaga status bar tetap |
