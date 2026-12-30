@@ -10,6 +10,7 @@ import {
   type EngineLaunchOptions,
   type EngineRuntime,
   type EngineStartOptions,
+  withTimeout,
 } from '@e2e-dev/core/engine';
 import { Ffmpeg } from '@e2e-dev/dom';
 import type { CdpEndpointResolver, CdpTarget } from '../browser-connection.ts';
@@ -27,15 +28,24 @@ import { translateCdpError } from './errors.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from './launch.ts';
 import { ChromiumConnection } from './shared-browser.ts';
 import { ChromiumSurface } from './surface.ts';
+import { SpareContext } from './targets.ts';
 import { startWatchdog, type Watchdog } from './watchdog.ts';
 
 const BROWSER_LAUNCH_TIMEOUT_MS = 60_000;
+
+const SPARE_CLOSE_TIMEOUT_MS = 2_000;
 
 export interface ChromiumPersistentBinding {
   readonly provision: CdpEndpointResolver;
   readonly reconnect: CdpEndpointResolver;
   readonly usedContexts?: Set<string>;
   readonly lease?: BrowserLease;
+}
+
+interface PendingSpare {
+  readonly connection: LaunchedChromium['connection'];
+  readonly opening: Promise<SpareContext>;
+  readonly forget: () => void;
 }
 
 interface EndpointSource {
@@ -57,6 +67,8 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
   private readonly handles = new Set<ChromiumSurface>();
   private readonly members = new Set<ChromiumSurface>();
   private scratch: Promise<{ readonly dir: string; readonly watchdog: Watchdog }> | undefined;
+  private launches = 0;
+  private spare: PendingSpare | undefined;
   private disposed = false;
 
   private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>, app: ResolvedWebApp) {
@@ -95,6 +107,7 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
 
   async launch(options: EngineLaunchOptions<WebLaunchOptions>): Promise<ChromiumSurface> {
     if (this.disposed) throw new EngineError('INVALID_STATE', 'the worker was disposed', { retryable: false });
+    this.launches += 1;
     const handle = await ChromiumSurface.open(this, options);
     if (this.disposed) {
       await handle.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }).catch(() => undefined);
@@ -102,6 +115,46 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     }
     this.handles.add(handle);
     return handle;
+  }
+
+  prepareSpare({ connection }: LaunchedChromium): void {
+    if (!this.reusesHeadlessChromium() || this.launches < 2) return;
+    if (this.disposed || this.spare !== undefined || connection.isClosed()) return;
+    const opening = SpareContext.open(connection);
+    const drop = (): void => {
+      if (this.spare === spare) this.spare = undefined;
+    };
+    const spare: PendingSpare = { connection, opening, forget: connection.onClose(drop) };
+    this.spare = spare;
+    opening.catch(() => {
+      spare.forget();
+      drop();
+    });
+  }
+
+  private reusesHeadlessChromium(): boolean {
+    const { settings } = this;
+    if (settings.browserName !== 'chromium' || settings.viewport === null || this.headed) return false;
+    return !this.remote && !settings.dedicatedProcess && !isPersistent(settings);
+  }
+
+  async takeSpare({ connection }: LaunchedChromium, signal: AbortSignal): Promise<SpareContext | undefined> {
+    const { spare } = this;
+    if (spare === undefined || spare.connection !== connection) return undefined;
+    this.spare = undefined;
+    spare.forget();
+    try {
+      const ready = await raceAbort(spare.opening, signal, 'opening browser context');
+      if (ready.usable) return ready;
+    } catch {
+    }
+    void this.closeSpare(spare);
+    return undefined;
+  }
+
+  private async closeSpare({ opening, forget }: PendingSpare): Promise<void> {
+    forget();
+    await opening.then((spare) => spare.dispose(), () => undefined);
   }
 
   async attemptDir(): Promise<string> {
@@ -139,6 +192,11 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
     this.ffmpeg.dispose();
     const tasks = [
       ...[...this.handles].map((handle) => () => handle.dispose({ signal: options.signal })),
+      async () => {
+        const { spare } = this;
+        this.spare = undefined;
+        if (spare !== undefined) await withTimeout(raceAbort(this.closeSpare(spare), options.signal, 'closing the spare tab'), SPARE_CLOSE_TIMEOUT_MS, () => new Error('the spare tab did not close in time')).catch(() => undefined);
+      },
       () => raceAbort(this.connection.dispose(), options.signal, 'closing the browser'),
       async () => this.leases?.dispose(options),
     ];

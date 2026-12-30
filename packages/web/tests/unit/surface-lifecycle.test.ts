@@ -1,8 +1,9 @@
 import { secrets } from '@e2e-dev/core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { VideoRecorder as ChromiumVideo } from '../../src/chromium/video.ts';
 import { launchChromium } from '../../src/chromium/launch.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
+import { SpareContext } from '../../src/chromium/targets.ts';
 import { chromiumOf, fakeChromium, driverOf, call, openHandle, startWorker, type OpenedHandle, type RecordedStep, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 1_000 });
@@ -59,6 +60,112 @@ describe('surface lifecycle', () => {
     await expect(surface.reset(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-2' }, '');
     expect(() => chromiumOf(surface).cookieJar()).toThrow(/^the context this browser belongs to has closed$/);
+  });
+
+  describe('with a spare tab opening behind the running handle', () => {
+    let release!: (failure?: Error) => void;
+    let commands: MockInstance<typeof browser.connection.send>;
+
+    beforeEach(async () => {
+      const { connection } = browser;
+      const send = connection.send.bind(connection);
+      const held = new Promise<void>((resolve, reject) => { release = (failure) => (failure === undefined ? resolve() : reject(failure)); });
+      commands = vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+        if (method === 'Target.createTarget' && (params as { background?: boolean }).background === true) await held;
+        return send(method, params, session);
+      });
+      const second = await openHandle(worker);
+      await second.handle.openApp(undefined, operation());
+      await vi.waitFor(() => expect(commands).toHaveBeenCalledWith('Target.createTarget', expect.objectContaining({ browserContextId: 'context-4', background: true }), ''));
+      await second.close();
+    });
+
+    it('waits for the spare and hands it to the next handle', async () => {
+      const opening = openHandle(worker);
+      release();
+      const next = await opening;
+      expect(chromiumOf(next.handle).cookieJar().browserContextId).toBe('context-4');
+    });
+
+    it('keeps the spare from a handle at the native window size', async () => {
+      release();
+      const native = await openHandle(worker, { overrides: { viewport: null } });
+      expect(chromiumOf(native.handle).cookieJar().browserContextId).not.toBe('context-4');
+      const next = await openHandle(worker);
+      expect(chromiumOf(next.handle).cookieJar().browserContextId).toBe('context-4');
+    });
+
+    it('opens its own context when the spare fails', async () => {
+      const opening = openHandle(worker);
+      release(new Error('context limit'));
+      const next = await opening;
+      expect(chromiumOf(next.handle).cookieJar().browserContextId).not.toBe('context-4');
+      expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-4' }, '');
+      await next.handle.openApp(undefined, operation());
+    });
+
+    it('disposes a spare whose launch was cancelled', async () => {
+      const controller = new AbortController();
+      const taking = vi.spyOn(worker, 'takeSpare');
+      const opening = openHandle(worker, { signal: controller.signal });
+      await vi.waitFor(() => expect(taking).toHaveBeenCalled());
+      controller.abort();
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+      release();
+      await vi.waitFor(() => expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-4' }, ''));
+    });
+
+    it('disposes the spare with the worker', async () => {
+      const disposing = worker.dispose({ signal: AbortSignal.timeout(1_000) });
+      release();
+      await disposing;
+      expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-4' }, '');
+    });
+
+    it('forgets the spare when its browser closes', async () => {
+      browser.connection.close();
+      release();
+      const replacement = fakeChromium('default');
+      vi.mocked(launchChromium).mockResolvedValue(replacement);
+      const next = await openHandle(worker);
+      expect(chromiumOf(next.handle).cookieJar().root).toBe(replacement.connection.root);
+      await next.handle.openApp(undefined, operation());
+    });
+  });
+
+  it.each([
+    ['crashes', (targetId: string) => browser.connection.session(targetId).emit('Inspector.targetCrashed', {})],
+    ['detaches', (targetId: string) => browser.connection.detachSession(targetId)],
+  ])('finds a spare unusable when its tab %s before the create command answers', async (_case, lose) => {
+    const { connection } = browser;
+    const send = connection.send.bind(connection);
+    vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+      const result = await send(method, params, session);
+      if (method === 'Target.createTarget') lose((result as { targetId: string }).targetId);
+      return result;
+    });
+    const spare = await SpareContext.open(connection);
+    expect(spare.usable).toBe(false);
+  });
+
+  it.each([
+    ['a single launch', {}, {}, 1],
+    ['another browser', { browser: 'firefox' }, {}, 2],
+    ['the native window size', { viewport: null }, {}, 2],
+    ['a dedicated browser', {}, { dedicatedProcess: true }, 2],
+  ] as const)('opens no spare tab for %s', async (_case, options, overrides, launches) => {
+    const own = fakeChromium('default');
+    vi.mocked(launchChromium).mockResolvedValue(own);
+    const commands = vi.spyOn(own.connection, 'send');
+    const started = await startWorker({ app: { url: 'http://127.0.0.1:3000/' }, ...options });
+    for (let count = 0; count < launches; count += 1) {
+      const { handle } = await openHandle(started.worker, { overrides });
+      await handle.openApp(undefined, operation());
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const contexts = commands.mock.calls.filter(([method]) => method === 'Target.createBrowserContext');
+    await started.worker.dispose({ signal: AbortSignal.timeout(1_000) });
+    expect(contexts).toHaveLength(launches);
   });
 
   it('keeps the close in turn through video finalization even when the caller times out', async () => {

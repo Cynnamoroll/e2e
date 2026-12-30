@@ -79,7 +79,7 @@ import { CdpRefRegistry, measureCdpViewportIntersection, observePage, type ReadS
 import { attachPersistentChromium, recoveryFailed, verifyRecoveredPage, type CdpPersistentIdentity } from './recovery.ts';
 import { chromiumScreensOf } from './screens.ts';
 import { exportStorageState, importStorageState } from './storage.ts';
-import { releaseTarget, TargetRouter } from './targets.ts';
+import { releaseTarget, TargetRouter, type SpareContext } from './targets.ts';
 import { UploadStaging } from './uploads.ts';
 import { VideoRecorder } from './video.ts';
 import { ChromiumConnection } from './shared-browser.ts';
@@ -154,6 +154,7 @@ interface Binding {
   readonly infos: Map<string, Protocol.Target.TargetInfo>;
   readonly waiters: Map<string, (sessionId: string) => void>;
   readonly pages: Map<string, CdpPage>;
+  blankTarget: SpareContext | undefined;
   opening: Protocol.Target.AttachedToTargetEvent[] | undefined;
   readonly windowOpens: Map<string, ViewportSize | undefined>;
   readonly offs: (() => void)[];
@@ -477,17 +478,19 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private async openContext(browser: LaunchedChromium, state: StorageSnapshot | undefined, signal: AbortSignal): Promise<Binding> {
     const { root } = browser.connection;
     if (signal.aborted) throw callAborted(signal, 'opening browser context');
-    const { browserContextId } = await root.send('Target.createBrowserContext', { disposeOnDetach: true });
+    const spare = state === undefined && this.viewport !== null ? await this.worker.takeSpare(browser, signal) : undefined;
+    if (spare === undefined && signal.aborted) throw callAborted(signal, 'opening browser context');
+    const { browserContextId } = spare ?? await root.send('Target.createBrowserContext', { disposeOnDetach: true });
     try {
       if (this.disposed) throw invalidState('the context this browser belongs to has closed');
       if (signal.aborted) throw callAborted(signal, 'opening browser context');
       if (state !== undefined) await importStorageState(browser.connection, browserContextId, state, TargetRouter.of(browser.connection), signal);
       if (signal.aborted) throw callAborted(signal, 'opening browser context');
-      const binding = await this.bind(browser, browserContextId, browserContextId, undefined);
+      const binding = await this.bind(browser, browserContextId, browserContextId, undefined, spare);
       for (const { origin } of state?.origins ?? []) binding.origins.add(new URL(origin).origin);
       return binding;
     } catch (cause) {
-      await root.send('Target.disposeBrowserContext', { browserContextId }).catch(() => undefined);
+      await (spare === undefined ? root.send('Target.disposeBrowserContext', { browserContextId }).catch(() => undefined) : spare.dispose());
       throw cause;
     }
   }
@@ -499,7 +502,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     });
   }
 
-  private async bind(browser: LaunchedChromium, contextId: string, commandContextId: string | undefined, identity: CdpPersistentIdentity | undefined): Promise<Binding> {
+  private async bind(browser: LaunchedChromium, contextId: string, commandContextId: string | undefined, identity: CdpPersistentIdentity | undefined, spare?: SpareContext): Promise<Binding> {
     const { connection } = browser;
     if (this.settings.touchscreen && browser.browser !== 'chromium') {
       throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `web({ touchscreen: true }) is only supported on Chromium, and the connected browser is ${BROWSER_TITLES[browser.browser]}`);
@@ -542,12 +545,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       infos: new Map(),
       waiters: new Map(),
       pages,
+      blankTarget: spare,
       opening: identity === undefined ? undefined : [],
       windowOpens: new Map(),
       offs: [],
     };
     const router = TargetRouter.of(connection);
-    binding.offs.push(router.own(contextId, (event) => this.attached(binding, event)));
+    const attached = (event: Protocol.Target.AttachedToTargetEvent): void => this.attached(binding, event);
+    if (spare !== undefined) this.ownTargets.add(spare.targetId);
+    binding.offs.push(spare === undefined ? router.own(contextId, attached) : spare.claim(attached));
     try {
       if (identity !== undefined) await this.replayRoutes(network);
       if (this.offline) await network.setOffline(true);
@@ -794,6 +800,22 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   private async createPage(binding: Binding): Promise<CdpPage> {
+    const { blankTarget } = binding;
+    binding.blankTarget = undefined;
+    const prepared = blankTarget?.handOver();
+    if (prepared !== undefined) {
+      try {
+        return await this.openBlank(binding, prepared);
+      } catch (cause) {
+        if (!binding.browser.isConnected()) throw cause;
+      }
+    } else if (blankTarget !== undefined) {
+      await this.closeBlank(binding, blankTarget.targetId);
+    }
+    return this.openBlank(binding, await this.createTarget(binding));
+  }
+
+  private async createTarget(binding: Binding): Promise<string> {
     const { root } = binding.browser.connection;
     const creating = root.send('Target.createTarget', {
       url: 'about:blank',
@@ -804,14 +826,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     });
     this.creating.add(creating);
     void creating.then(() => this.creating.delete(creating), () => this.creating.delete(creating));
-    const targetId = await creating;
+    return creating;
+  }
+
+  private async openBlank(binding: Binding, targetId: string): Promise<CdpPage> {
     try {
       const sessionId = await this.sessionOf(binding, targetId);
       return await this.setUpPage(binding, targetId, sessionId, { runInitScriptsNow: true });
     } catch (cause) {
-      await root.send('Target.closeTarget', { targetId }).catch(() => undefined);
+      await this.closeBlank(binding, targetId);
       throw cause;
     }
+  }
+
+  private async closeBlank(binding: Binding, targetId: string): Promise<void> {
+    await binding.browser.connection.root.send('Target.closeTarget', { targetId }).catch(() => undefined);
   }
 
   private async nextPage(binding: Binding): Promise<CdpPage> {
@@ -1548,6 +1577,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       async (current) => {
         if (current.screenId === undefined || current.screenId === FIRST_SCREEN) await this.reopenLocalContext(current.signal);
         await this.navigating(current, (page, checkRouteAbort) => page.navigate(resolved, { waitUntil, settleScripts, timeoutMs: current.timeoutMs, signal: current.signal, checkRouteAbort, appUnreachable: !this.offline }), { openPage: true, settleScripts });
+        if (this.dedicated === undefined && this.binding !== undefined) this.worker.prepareSpare(this.binding.browser);
       },
       translateCdpError,
       'full',
