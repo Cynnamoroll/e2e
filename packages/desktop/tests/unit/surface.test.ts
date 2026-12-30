@@ -407,6 +407,31 @@ describe('DesktopSurface: reading', () => {
     expect(reads.slice(-2)).toEqual([true, false]);
   });
 
+  it("reads the text inside a matched table, group, row, or window, with its text field values, but not a status item's, and matches no container by text", async () => {
+    const bounds = { x: 0, y: 0, width: 400, height: 300 };
+    const cell = (child: Record<string, unknown>) => ({ role: 'cell', bounds, children: [child] });
+    const row = {
+      role: 'row',
+      bounds,
+      children: [
+        cell({ role: 'textfield', value: 'Alice', ref_id: '@s:e1', available_actions: ['SetValue'], bounds }),
+        cell({ role: 'textfield', ref_id: '@s:e2', states: ['secure'], available_actions: ['SetValue'], bounds }),
+        cell({ role: 'statictext', value: 'Admin', bounds }),
+      ],
+    };
+    const table = { role: 'table', ref_id: '@s:e3', bounds, children: [row] };
+    const group = { role: 'group', name: 'Notes', bounds, children: [{ role: 'statictext', value: 'Saved', bounds }, { role: 'statictext', value: 'Draft', states: ['offscreen'], bounds }] };
+    const popover = { role: 'popover', children: [{ role: 'statictext', value: '25:00 left' }] };
+    const items = { snapshot_id: 't', tree: { role: 'application', children: [{ role: 'menubar', children: [{ ref_id: '@t:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], children: [popover] }] }] } };
+    const { surface } = await launched({ snapshot: [screen('w-mine', { name: 'Users', bounds, children: [table, group] })], statusItems: [ok(items)] }, { observe: false });
+    const textOf = async (role: string) => (await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: role, exact: true } } }, operation())).map((node) => node.text);
+    expect(await textOf('table')).toEqual(['Alice Admin']);
+    expect(await textOf('row')).toEqual(['Alice Admin']);
+    expect(await textOf('group')).toEqual(['Saved']);
+    expect(await textOf('window')).toEqual(['Alice Admin Saved']);
+    expect(await surface.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Alice', exact: false } } }, operation())).toEqual([]);
+  });
+
   it("reads a window's title from the driver's list, and lists the app's windows", async () => {
     const { surface } = await launched({ listWindows: [windows(() => [{ id: 'w-mine', title: 'Spike Form', is_focused: true }]), windows(() => [{ id: 'w-mine', title: 'Spike Form', is_focused: true }, { id: 'w-prefs', title: 'Preferences' }, { id: 'w-untitled' }])] }, { observe: false });
     expect(await surface.screens({ signal, timeoutMs: 5_000 })).toMatchObject({ activeId: 'w-mine', screens: [

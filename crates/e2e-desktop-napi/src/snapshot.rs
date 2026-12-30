@@ -591,7 +591,7 @@ impl Walk {
             push(&mut out, "ScrollTo");
         }
         // SwiftUI gives every scroll area the page actions, also one whose content fits: only a scroll bar says a scroll
-        // area scrolls. A viewport swipe goes to the first node offered Scroll, so one that cannot scroll must not be.
+        // area scrolls. A viewport swipe goes to a node offered Scroll, so one that cannot scroll must not be.
         let (vertical, horizontal) = if role == "scrollarea" {
             (
                 read.vertical_bar || crate::actions::scroll_bar(element, true).is_some(),
@@ -600,7 +600,7 @@ impl Walk {
         } else {
             (has("AXScrollDownByPage") || has("AXScrollUpByPage"), has("AXScrollLeftByPage") || has("AXScrollRightByPage"))
         };
-        // A viewport swipe goes to the first node that scrolls along its axis: a carousel does not take a swipe down.
+        // A viewport swipe goes to a node that scrolls along its axis: a carousel does not take a swipe down.
         let mut axes = Vec::new();
         if vertical {
             axes.push("vertical");

@@ -294,6 +294,41 @@ describe('SessionTestLines', () => {
     expect(noteOf(await session.run('tap', { target: 'n4' }))).toBe('Test line: await screen.getByTestId("star").tap();');
   });
 
+  it('reads the test id off a live container the engine reads the text inside of, though its observation shows none', async () => {
+    const folders: Fake = { id: 'n60', role: 'group', testId: 'folders', y: 100 };
+    const mail: Fake = { id: 'n62', role: 'group', testId: 'mail', y: 300 };
+    const session = await harness({
+      screen: [folders, mail],
+      matches: { 'getByRole("group")': [{ ...folders, text: 'Inbox' }, { ...mail, text: 'Hello' }], 'getByTestId("mail")': [{ ...mail, text: 'Hello' }] },
+    });
+    expect(noteOf(await session.run('tap', { target: 'n62' }))).toBe('Test line: await screen.getByTestId("mail").tap();');
+  });
+
+  it('prints no test line for twin rows whose live text adds the values of their fields, rather than pick one', async () => {
+    const row = (id: string, testId: string, y: number): Fake => ({ id, role: 'row', name: 'Users', text: 'Admin', testId, y, children: [{ id: `${id}-admin`, text: 'Admin', y }] });
+    const alice = row('n68', 'alice', 100);
+    const bob = row('n69', 'bob', 140);
+    const named = await harness({
+      screen: [alice, bob],
+      matches: {
+        'getByRole("row", name: "Users")': [{ ...alice, text: 'Alice Admin' }, { ...bob, text: 'Bob Admin' }],
+        'getByTestId("alice")': [{ ...alice, text: 'Alice Admin' }],
+        'getByTestId("bob")': [{ ...bob, text: 'Bob Admin' }],
+      },
+    });
+    expect(noteOf(await named.run('tap', { target: 'n68' }))).toMatch(/^No test line: /);
+  });
+
+  it('tells apart cards by the text they show, after the live screen swapped them', async () => {
+    const alice: Fake = { id: 'n64', role: 'article', text: 'Alice', testId: 'alice', y: 100, children: [{ id: 'n65', text: 'Alice', y: 100 }] };
+    const bob: Fake = { id: 'n66', role: 'article', text: 'Bob', testId: 'bob', y: 140, children: [{ id: 'n67', text: 'Bob', y: 140 }] };
+    const session = await harness({
+      screen: [alice, bob],
+      matches: { 'getByRole("article")': [{ ...bob, y: 100 }, { ...alice, y: 140 }], 'getByTestId("alice")': [{ ...alice, y: 140 }], 'getByTestId("bob")': [{ ...bob, y: 100 }] },
+    });
+    expect(noteOf(await session.run('tap', { target: 'n64' }))).toBe('Test line: await screen.getByTestId("alice").tap();');
+  });
+
   it('finds a control nothing names by its role alone, and says when a node has nothing to find it by', async () => {
     const quantity: Fake = { id: 'n40', role: 'spinbutton', y: 80 };
     const only = await harness({ screen: [quantity, save], matches: { 'getByRole("spinbutton")': [quantity] } });

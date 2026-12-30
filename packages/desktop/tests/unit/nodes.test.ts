@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolveExpression, type SemanticNode } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { projectSnapshot, withStatusItems, type RawSnapshot } from '../../src/nodes.ts';
+import { projectSnapshot, withStatusItems, type RawNode, type RawSnapshot } from '../../src/nodes.ts';
 
 function load(name: string): RawSnapshot {
   return JSON.parse(readFileSync(new URL(`../fixtures/snapshots/${name}.json`, import.meta.url), 'utf8')) as RawSnapshot;
@@ -305,6 +305,35 @@ describe('projectSnapshot', () => {
     );
     const [carousel, list] = screen.root.children ?? [];
     expect(screen.scrollTargets).toEqual({ vertical: list?.ref.id, horizontal: carousel?.ref.id });
+  });
+
+  it("swipes the innermost pane under the window's center, past a sidebar first in the tree and a wide pane its scrolled parent clips", () => {
+    const pane = (name: string, ref: string, x: number, width: number, children: readonly RawNode[] = []): RawNode => ({
+      role: 'scrollarea',
+      name,
+      ref_id: ref,
+      available_actions: ['Scroll'],
+      scroll_axes: ['vertical'],
+      bounds: { x, y: 100, width, height: 600 },
+      children,
+    });
+    const screen = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'Mail',
+          bounds: { x: 100, y: 100, width: 800, height: 600 },
+          children: [
+            pane('Folders', '@s:e1', 100, 150),
+            pane('Messages', '@s:e2', 250, 650, [pane('Preview', '@s:e3', 400, 300)]),
+            pane('Tags', '@s:e4', 750, 150, [pane('Tag strip', '@s:e5', 100, 650)]),
+          ],
+        },
+      },
+      minter(),
+    );
+    expect(screen.bindings.get(screen.scrollTargets!.vertical!)).toMatchObject({ ref: '@s:e3', name: 'Preview' });
   });
 
   it("swipes a status item's popover on an axis the window has nothing to scroll on, and the window's node on the other", () => {

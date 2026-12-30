@@ -568,9 +568,11 @@ export class SessionTestLines {
     const count = nodes.length;
     const target = listed.node;
     if (matches.length === count) {
-      const self = identityOf(target);
-      const alike = matches.flatMap((match, index) => (identityOf(match, this.options.redact) === self ? [index] : []));
-      const twins = twinsOf(within, target);
+      const text = clean(target.text);
+      const withText = text !== undefined && text !== clean(target.name);
+      const self = identityOf(target, withText);
+      const alike = matches.flatMap((match, index) => (identityOf(match, withText, this.options.redact) === self ? [index] : []));
+      const twins = twinsOf(within, target, withText);
       if (alike.length === twins.length) {
         const turn = twins.indexOf(target);
         if (twins.length === 1 || movedTogether(twins, alike.map((index) => matches[index]!))) return { count, index: alike[turn]!, certain: true, matches };
@@ -666,17 +668,17 @@ function centeredIn(match: SemanticNode, target: ExecutorNode): boolean {
   return x >= box.x - BOX_SLACK && x <= box.x + box.width + BOX_SLACK && y >= box.y - BOX_SLACK && y <= box.y + box.height + BOX_SLACK;
 }
 
-function identityOf(node: ExecutorNode | SemanticNode, redact: (text: string) => string = (text) => text): string {
+function identityOf(node: ExecutorNode | SemanticNode, withText: boolean, redact: (text: string) => string = (text) => text): string {
   const field = (value: string | undefined) => clean(value === undefined ? undefined : redact(value)) ?? '';
-  return [node.role ?? '', field(node.name), field(node.text), field(node.attributes?.['placeholder'])].join('\u0000');
+  return [node.role ?? '', field(node.name), withText ? field(node.text) : '', field(node.attributes?.['placeholder'])].join('\u0000');
 }
 
-function twinsOf(root: ExecutorNode, target: ExecutorNode): readonly ExecutorNode[] {
-  const self = identityOf(target);
+function twinsOf(root: ExecutorNode, target: ExecutorNode, withText: boolean): readonly ExecutorNode[] {
+  const self = identityOf(target, withText);
   const frame = JSON.stringify(target.framePath ?? []);
   const twins: ExecutorNode[] = [];
   const walk = (node: ExecutorNode): void => {
-    if (identityOf(node) === self && JSON.stringify(node.framePath ?? []) === frame) twins.push(node);
+    if (identityOf(node, withText) === self && JSON.stringify(node.framePath ?? []) === frame) twins.push(node);
     for (const child of node.children ?? []) walk(child);
   };
   walk(root);

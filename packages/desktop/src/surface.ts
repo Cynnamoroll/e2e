@@ -37,7 +37,7 @@ import { launchArgumentList, type DesktopApp } from './app.ts';
 import type { WindowsRead } from './launch-report.ts';
 import { QUIT, STATUS_ITEMS_UNREAD, windowReadable } from './launch-wait.ts';
 import { ancestors, bounded, holds, pressable, sameNode, wholeInReadWithItemsOutOfView } from './node-checks.ts';
-import { ROOT_ID, projectSnapshot, withStatusItems, type NodeBinding, type ProjectOptions, type ProjectedScreen, type RawSnapshot } from './nodes.ts';
+import { ROOT_ID, projectSnapshot, withStatusItems, withSubtreeText, type NodeBinding, type ProjectOptions, type ProjectedScreen, type RawSnapshot } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, windowPng } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
@@ -881,7 +881,7 @@ export class DesktopSurface {
     }
     this.points.taken(read.where, pointIn(screen));
     this.remember(matches.flatMap((match) => screen.bindings.get(match.ref.id) ?? []));
-    return matches;
+    return matches.map(withSubtreeText);
   }
 
   private binding(ref: NodeRef, where: CallWindow): NodeBinding {

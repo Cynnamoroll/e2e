@@ -686,6 +686,10 @@ chrome (Close, Minimize, Zoom) is left out.
 - Only an app with no open windows, and on macOS no
   [status item](#status-items), reads as empty. A window that can't be
   read never reads as empty, so `not.toBeVisible()` can't pass on it.
+- The text of a row, cell, table, list, group, pane, or window, which
+  `toHaveText()`, `toContainText()`, and `textContent()` read, is the text
+  shown inside it: static text, headings, and text field values, not
+  password fields or hidden nodes.
 - After [`app.close()`](#close), a locator
   fails at once with `APP_NOT_OPEN`, so a negative assertion can't pass on an
   app that is not running.
