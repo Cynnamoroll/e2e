@@ -294,6 +294,20 @@ describe('locator action options', () => {
     expect(at).toStrictEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }]);
   });
 
+  it('dragTo points a role target that matches nothing, as a drop zone the press shows, at queries that match hidden nodes', async () => {
+    const { screen, performed } = await boxScreen();
+    const hint = 'a role query never matches a hidden element, so locate a drop target that stays hidden until the source is pressed with getByTestId() or screen.locator()';
+    await expect(screen.getByLabel('Agree').dragTo(screen.getByRole('region', { name: 'Archive' }), { timeout: 1_000 })).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      message: expect.stringContaining(hint),
+    });
+    await expect(screen.getByLabel('Agree').dragTo(screen.getByTestId('archive'), { timeout: 1_000 })).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      message: expect.not.stringContaining(hint),
+    });
+    expect(performed).toEqual([]);
+  });
+
   it('longPress sends a duration from 100 through 10000 and none when unset, so the engine default holds', async () => {
     const { screen, actions } = await boxScreen();
     const box = screen.getByLabel('Agree');

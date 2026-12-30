@@ -1463,6 +1463,11 @@ With touchscreen emulation on ([web](/reference/web#touchscreen),
 [Electron](/reference/electron#touchscreen)), `dragTo` sends touch events and
 doesn't start HTML drag and drop (`draggable="true"`).
 
+If the drop target is in the page but hidden until the source is pressed,
+locate it with `getByTestId()` or `screen.locator()`: a role query skips hidden
+elements, so `dragTo` fails with `LOCATOR_NOT_FOUND` before the press. A target
+that the press adds to the page can't be found either way.
+
 | Throws | When |
 | --- | --- |
 | `INVALID_LOCATOR` | `target` is not a runner locator, or was made by another target's screen. |

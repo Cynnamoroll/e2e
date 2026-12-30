@@ -41,6 +41,7 @@ import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, readsFieldV
 import { createKeyboard } from './keyboard.ts';
 import {
   describeExpression,
+  expressionHints,
   filterExpression,
   indexExpression,
   roleQuery,
@@ -606,7 +607,9 @@ class LocatorImpl extends QueriesImpl implements Locator {
       'dragTo',
       async (deadline) => ({
         kind: 'dragTo',
-        target: await this.context.engine.resolveExactlyOne(internals.expression, deadline),
+        target: await this.context.engine.resolveExactlyOne(internals.expression, deadline).catch((cause: unknown) => {
+          throw hintHiddenDropTarget(cause, internals.expression);
+        }),
       }),
       options,
     );
@@ -784,6 +787,14 @@ class LocatorImpl extends QueriesImpl implements Locator {
     if (guardSecure) denySecureRead([node], this.label);
     return node;
   }
+}
+
+function hintHiddenDropTarget(cause: unknown, target: LocatorExpression): unknown {
+  if (!(cause instanceof TestError) || cause.code !== 'LOCATOR_NOT_FOUND' || expressionHints(target).role === undefined) return cause;
+  return new TestError(cause.code, withHint(cause.message, 'a role query never matches a hidden element, so locate a drop target that stays hidden until the source is pressed with getByTestId() or screen.locator()'), {
+    ...(cause.details === undefined ? {} : { details: cause.details }),
+    ...(cause.cause === undefined ? {} : { cause: cause.cause }),
+  });
 }
 
 function requireScrollEdge(edge: unknown): asserts edge is ScrollEdge {
