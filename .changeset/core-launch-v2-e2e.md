@@ -1,9 +1,18 @@
 ---
 'e2e': patch
+'@e2e-dev/core': patch
 ---
 
-Close a client at the end of a block with `await using guest = await launch({ name: 'guest' })`. On the test's own context, `await using` does nothing.
+Add the `launch` fixture to open more users, or another configured target, in the same test.
 
-Pass a storage `Blob` or a saved session to the [`launch` fixture](https://e2e.com/docs/reference/context#launch). Its `signal` cancels opening and later operations.
+```ts
+test('approves the login', { targets: ['web'] }, async ({ screen, launch }) => {
+  const phone = await launch({ name: 'phone', target: 'ios' });
+  await screen.navigate('/login');
+  await phone.app.open();
+  await phone.screen.getByRole('button', 'Approve').tap();
+  await expect(screen.getByText('Welcome')).toBeVisible();
+});
+```
 
-Use `defineExecutor` to type a custom step executor and `builtInAgent` to build the default executor from `e2e/agent`.
+Each client has its own `screen`, `agent`, storage, video, and recordings, and its steps appear in the test's report. Pass `session` to start signed in. See [launch](https://e2e.com/docs/reference/context#launch).

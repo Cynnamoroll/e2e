@@ -2,4 +2,9 @@
 'e2e': patch
 ---
 
-Fix one Ctrl-C force-stopping `e2e run` when it was started through `npm test` or `npx e2e run` with bash as the shell (the macOS default). In a terminal, npm forwards the signal on top of the terminal's own, and the copy that arrives within a few milliseconds no longer counts as a second press; signals sent without a terminal are handled as before.
+Fix how a run stops:
+
+- One Ctrl-C under `npm test` or `npx` no longer force-stops the run.
+- `afterEach` hooks and the report still run when a package in the config exits on signals.
+- Closing the terminal shuts down like Ctrl-C.
+- `server()` waits until its process exits, and does not leave it running after a service throws.

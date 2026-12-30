@@ -3,7 +3,7 @@
 '@e2e-dev/core': patch
 ---
 
-Add a `tools` option on `agent.act` to scope `defineTool` tools to a single step.
+Add a `tools` option on `agent.act` for a tool that only one step needs, and let configured tools use running `services`.
 
 ```ts
 await agent.act('enter the verification code', {
@@ -11,4 +11,4 @@ await agent.act('enter the verification code', {
 });
 ```
 
-Custom executors declaring `tools: true` receive them on `step.tools`. See [Project tools](https://e2e.com/docs/tools#pass-a-tool-to-one-call).
+In the config, write a tool as `({ services }) => defineTool(...)` to reach a service. See [Project tools](https://e2e.com/docs/tools#pass-a-tool-to-one-call).

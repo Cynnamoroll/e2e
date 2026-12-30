@@ -2,4 +2,10 @@
 '@e2e-dev/desktop': patch
 ---
 
-Fix `toHaveText()`, `toContainText()`, and `textContent()` on a desktop table, list, group, pane, or window, which read only its name, and on a row or cell, which left out the values of its text fields. They now read the text shown inside it, so `not.toContainText()` no longer passes while a row shows the text.
+Fix text and state reads on desktop:
+
+- `toHaveText()` on a table, list, row, or window reads the text inside it, not only its name.
+- Very long macOS lists no longer fail with `LOCATOR_NOT_FOUND`.
+- `not.toBeVisible()` fails when the window cannot be read, instead of passing.
+- `press()` fails when the shortcut's menu item is disabled.
+- `fill()` accepts decimal values on sliders.

@@ -1,15 +1,14 @@
 ---
-'@e2e-dev/web': patch
-'@e2e-dev/core': patch
 'e2e': patch
-'@e2e-dev/mobile': patch
-'@e2e-dev/desktop': patch
+'@e2e-dev/core': patch
+'@e2e-dev/web': patch
 ---
 
-Add `{ within }` to `screen.locator(selector, { within })` to scope CSS or XPath queries inside another locator.
+Add `{ within }` to `screen.locator()` on the web, to search with CSS or XPath inside another locator.
 
 ```ts
+const row = screen.getByRole('row').filter({ hasText: 'Coffee' });
 const price = screen.locator('td.price', { within: row });
 ```
 
-For engine authors: custom locator expressions accept optional `scope` and `customLocator(screen, expression, { within })` scopes engine locators; `@e2e-dev/web` now requires `@e2e-dev/core` and `e2e` 0.27.0+. See [locator](https://e2e.com/docs/reference/web#locator).
+See [locator](https://e2e.com/docs/reference/web#locator).

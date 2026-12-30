@@ -2,7 +2,7 @@
 '@e2e-dev/mobile': minor
 ---
 
-**Breaking:** Change `videoTouches` default on `mobile()` from `true` to `false`.
+**Breaking:** Turn off touch markers in mobile videos by default.
 
 #### Migration
 

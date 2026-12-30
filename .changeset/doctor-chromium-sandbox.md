@@ -1,5 +1,5 @@
 ---
-"@e2e-dev/web": patch
+'@e2e-dev/web': patch
 ---
 
-Fix `e2e doctor` passing `web({ chromiumSandbox: true })` on a Linux host where the Chromium sandbox cannot start. The `browser` check now fails and names the option, so the problem shows up before `e2e run`.
+Add `e2e doctor` checks for the Chromium sandbox, a display for `--headed`, the system glibc for Firefox, `E2E_DOWNLOAD_HOST`, and an empty `app.basicAuth.password`.

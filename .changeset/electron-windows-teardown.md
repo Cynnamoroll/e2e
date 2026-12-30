@@ -2,4 +2,4 @@
 '@e2e-dev/electron': patch
 ---
 
-Fix `EPERM` errors on Windows when `context.storage.clear()` or test teardown deletes app data that Electron's helper processes still hold open.
+Fix `EPERM` errors on Windows when the test's app data is deleted, and `app.open()` failing with a relative `TMPDIR`.

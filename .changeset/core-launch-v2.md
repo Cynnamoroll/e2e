@@ -2,60 +2,42 @@
 '@e2e-dev/core': minor
 ---
 
-**Breaking:** `launch()` returns an isolated context. Use `await using context = await launch(web({ app }))` for a single client. For explicit cleanup, call `context.dispose()`. Use `app.close()` when you plan to reopen the app. To share an engine, create a lazy owner with `prepare()` and pass it to each launch.
-
-```ts
-import { launch, prepare } from '@e2e-dev/core';
-import { web } from '@e2e-dev/web/engine';
-
-const app = { url: 'https://shop.example.com' };
-await using runtime = prepare(web({ app }));
-await using alice = await launch(runtime, { name: 'alice' });
-await using bob = await launch(runtime, { name: 'bob', overrides: { locale: 'pl-PL' } });
-```
-
-The first launch starts the runtime. Each client closes independently. Closing the runtime closes any remaining clients.
+**Breaking:** Return one isolated context from `launch()` instead of a host with sessions, and take the app in the engine call.
 
 #### Migration
 
 ```diff
 - import { launch } from '@e2e-dev/core';
++ import { launch, secrets } from '@e2e-dev/core';
+  import { web } from '@e2e-dev/web/engine';
+
 - await using host = await launch(web(), { app: { url }, secrets: { PASSWORD } });
 - await using session = await host.newSession();
 - await session.app.open('/login');
 - await session.screen.getByLabel('Password').fill(host.secret('PASSWORD'));
-+ import { launch, secrets } from '@e2e-dev/core';
 + await using context = await launch(web({ app: { url } }), { secrets: { PASSWORD } });
 + await context.screen.navigate('/login');
 + await context.screen.getByLabel('Password').fill(secrets.get('PASSWORD'));
 ```
 
-Configure named agents and replay on `launch()`. Each context records verified steps under its name.
+To share one browser between users, prepare the engine once:
 
-```diff
-- const agent = createAgent(session, { model, cache });
-- await agent.act('Apply the coupon', { cacheKey: 'checkout' });
-+ await using checkout = await launch(web({ app: { url } }), { agents: { default: { model } }, cache, name: 'checkout' });
-+ await checkout.screen.navigate('/cart');
-+ await checkout.agent.act('Apply the coupon');
-+ await checkout.screen.getByText('Discount applied').waitFor();
+```ts
+await using browser = prepare(web({ app: { url } }));
+await using alice = await launch(browser, { name: 'alice' });
+await using bob = await launch(browser, { name: 'bob', overrides: { locale: 'pl-PL' } });
 ```
 
 | Removed | Use |
 | --- | --- |
-| `Host`, `Session`, `SessionContext`, `SessionControls`, `SessionMembers`, `CoreFixtures` | `Context` |
-| `NewSessionOptions`, `host.newSession()` | `ContextOptions`, `launch(runtime, options)` |
-| `session.saveState()`, `SessionState`, `SessionStateKeyOptions` | `context.storage.get()`, then `launch(engine, { storage })` |
-| `newSession({ state })` | `launch(engine, { storage })` |
-| `SessionState.export({ key })`, `SessionState.import(data, { key })` | the plaintext `Blob`: encrypt it yourself before you write it anywhere. Bytes read back restore with no secrets to redact. |
-| `session.context.name`, `session.context.target` | none: a `launch()` context has neither. `context.platform` names the platform. |
-| `host.secret()` | `secrets.get(name)` |
-| `createAgent()`, `CreateAgentOptions` | `context.agent`, `AgentConfig` |
-| `act({ cacheKey })` | `launch(engine, { name })` |
-| `LaunchApp` | the engine factory's `app` option, such as `web({ app: { url } })` |
-| `Expectable` | Removed. Use `expect.poll()` with an engine read. |
-| `WebResponse` | Import from `@e2e-dev/core/engine` or `e2e`. |
-| `CoreAgent`, `UncheckedAgent`, `CachingAgent`, `CachingActOptions` | `Agent`, `ActOptions` |
+| `createAgent(session, { model, cache })` | `launch(engine, { agents: { default: { model } }, cache })`, then `context.agent` |
+| `act({ cacheKey })` | the context's name: `launch(engine, { name })` |
+| `session.saveState()`, `newSession({ state })` | `context.storage.get()`, `launch(engine, { storage })` |
+| `SessionState.export({ key })` and `SessionState.import()` | the plain `Blob` from `storage.get()`. Encrypt it yourself before you write it anywhere. |
 | `session.setDefaultTimeout()` | `launch(engine, { timeout })` |
-| `launch({ env })`, `launch({ handleSignals })` | `process.env`, and your own `SIGINT` handler that aborts `launch(engine, { signal })` |
-| deprecated aliases on a session, such as `session.browser` | the engine's members on `context` |
+| `launch({ onNotice })` | `launch(engine, { onEvent })`, for events with `type: 'notice'` |
+| `launch({ env })` | `process.env` |
+| `launch({ handleSignals })` | your own `SIGINT` handler that aborts `launch(engine, { signal })` |
+| `Host`, `Session`, `CoreFixtures` types | `Context` |
+
+`launch()` from `@e2e-dev/core` is now independent of the test runner. Inside a test, use the [`launch` fixture](https://e2e.com/docs/reference/context#launch) so the runner closes the client and reports its steps. To share recordings between localhost and preview deployments, set [`appIdentity` and `environment`](https://e2e.com/docs/reference/core#appidentity).

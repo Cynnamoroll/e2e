@@ -1,5 +1,5 @@
 ---
-"e2e": patch
+'e2e': patch
 ---
 
-Restore automatic e2e MCP server registration in the Claude Code plugin (remove any project-level `e2e init --mcp` entry to avoid duplicate tools).
+Fix the Claude Code plugin to register the e2e MCP server again. Remove an entry added by `e2e init --mcp` to avoid duplicate tools. The agent skill now uses `npx --no-install e2e`, so it never downloads a missing package.

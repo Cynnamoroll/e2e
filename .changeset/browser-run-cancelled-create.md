@@ -1,5 +1,6 @@
 ---
 '@e2e-dev/browser-run': patch
+'@e2e-dev/kernel': patch
 ---
 
-Fix `browserRun()` leaving a Cloudflare browser running when a run is cancelled or another worker slot fails while Cloudflare is still starting it. The browser is now deleted once Cloudflare returns it, instead of billing until `keepAlive` ends it.
+Fix a hosted browser that kept running, and billing, when a run was cancelled while the browser was still starting.

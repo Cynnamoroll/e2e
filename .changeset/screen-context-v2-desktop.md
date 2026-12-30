@@ -2,13 +2,15 @@
 '@e2e-dev/desktop': minor
 ---
 
-**Breaking:** Remove the `desktop` fixture and its `Desktop`, `DesktopWindow`, and `WindowMatcher` types.
+**Breaking:** Replace the `desktop` fixture with `app`, `context`, and `screen`, and take the app in `desktop({ app })`.
 
 #### Migration
 
-Use `app.open({ restart: true })` to restart. Replace `app.clearState()` with `context.storage.clear()`, then `app.open()`. Take screenshots and control recordings through `screen`.
-
-Open the app before using a screen. Use `screen.keyboard` for `desktop.keyboard` and `app.close()` for `desktop.closeApp()`. Replace `windows()` with `context.screens()` and `window({ title })` with `context.waitForScreen({ title })`. Use `context.platform` for the OS.
+```diff
+- engine: desktop(),
+- app: { bundleId: 'com.example.notes' },
++ engine: desktop({ app: { bundleId: 'com.example.notes' } }),
+```
 
 ```diff
 - test('opens settings', async ({ desktop, screen }) => {
@@ -22,3 +24,14 @@ Open the app before using a screen. Use `screen.keyboard` for `desktop.keyboard`
 +   await app.close();
   });
 ```
+
+| Removed | Use |
+| --- | --- |
+| `desktop.windows()` | `context.screens()` |
+| `desktop.window({ title })` | `context.waitForScreen({ title })` |
+| `desktop.waitForWindow(trigger)` | `context.waitForScreen(trigger)` |
+| `desktop.keyboard` | `screen.keyboard` |
+| `desktop.closeApp()` | `app.close()` |
+| `desktop.platform` | `context.platform` |
+
+`@e2e-dev/desktop` now requires `e2e` and `@e2e-dev/core` 0.27.0 or newer. See the [desktop reference](https://e2e.com/docs/reference/desktop).

@@ -6,13 +6,9 @@
 '@e2e-dev/browserstack': minor
 ---
 
-**Breaking:** Require `@e2e-dev/mobile` 0.14.0 or newer.
-
-BrowserStack and Limrun now load their providers from `@agent-device/browserstack` and `@agent-device/limrun`.
+**Breaking:** Require `@e2e-dev/mobile` 0.14.0 or newer, and upgrade `agent-device` to 0.22.21.
 
 #### Migration
-
-Update the mobile engine alongside your provider.
 
 ```diff
 - "@e2e-dev/mobile": "^0.13.1"

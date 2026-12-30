@@ -1,11 +1,13 @@
 ---
-'@e2e-dev/core': patch
 'e2e': patch
+'@e2e-dev/core': patch
 ---
 
-Fix edge cases in agent `params`, `scroll_to`, `attachScreenshot`, and large tool results.
+Fix agent steps:
 
-- Allow shared non-cyclic objects in agent `params` (e.g. `{ billing: address, shipping: address }`).
-- Scope `scroll_to` on a container id (`#n42`) to that list instead of matching text elsewhere on screen.
-- Number duplicate `attachScreenshot` labels (`evidence-2.png`) instead of overwriting earlier images.
-- Truncate object tool results over 16 KiB instead of failing unless `toModelOutput` is set.
+- Keep `agent.act` within `maxInputTokens` with large `params`, and within `maxModelCalls` on its last turn.
+- Shorten the history on Anthropic's context limit error instead of failing, and report a 429 from Amazon Bedrock as `MODEL_PROVIDER_FAILED`.
+- Let a step repeat one action on purpose, such as "increment the counter seven times".
+- Insert text at the caret when the agent's `type` tool gets `replace: false`.
+- Fail when the agent types into a native `<select>`, instead of reporting success.
+- Report invalid agent settings as `INVALID_CONFIG` instead of `POLICY_DENIED`.

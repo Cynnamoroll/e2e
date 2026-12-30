@@ -2,7 +2,7 @@
 '@e2e-dev/desktop': minor
 ---
 
-**Breaking:** Stop reading off-screen row contents in macOS lists and tables until scrolled into view.
+**Breaking:** Read only the rows that a macOS list or table draws. Rows outside the visible part have no content until you scroll to them.
 
 #### Migration
 

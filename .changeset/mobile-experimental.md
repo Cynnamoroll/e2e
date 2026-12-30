@@ -2,12 +2,6 @@
 '@e2e-dev/mobile-experimental': minor
 ---
 
-**Release:** Add `@e2e-dev/mobile-experimental`, an experimental iOS and Android engine that drives devices through a native driver in the test process, with no daemon.
+**Release:** Add `@e2e-dev/mobile-experimental`, an experimental iOS and Android engine that drives local devices without a separate daemon. For most projects, keep using `@e2e-dev/mobile`.
 
-```ts
-import { mobile } from '@e2e-dev/mobile-experimental';
-
-targets: [{ name: 'iphone', engine: mobile({ platform: 'ios', app: { bundleId: 'com.apple.Preferences' } }) }];
-```
-
-It takes the same options as `@e2e-dev/mobile` for local devices, on macOS, Linux x64 (glibc), and Windows x64. To run an Android app on macOS or Linux without an emulator, set `device: 'apksim:<instance>'`, which uses the Android CLI's `apksim`; the app then runs as you with no sandbox. Its API can change in any release, so pin an exact version. See [the package README](https://github.com/e2e-inc/e2e/tree/main/packages/mobile-experimental#readme).
+Its API can change in any release, so pin an exact version. See [the README](https://github.com/e2e-inc/e2e/tree/main/packages/mobile-experimental#readme) for what it supports.

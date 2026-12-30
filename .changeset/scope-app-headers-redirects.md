@@ -2,9 +2,9 @@
 '@e2e-dev/web': minor
 ---
 
-**Breaking:** Send `app.headers` on a redirect only when it lands on the app's origin or one in `app.credentialOrigins`, matching `app.basicAuth`.
+**Breaking:** Send `app.headers` only to the app's origin and to `app.credentialOrigins`, also after a redirect.
 
-They are no longer forwarded when a redirect leaves those origins, such as to an identity provider, or when `app.url` on `http:` or an apex domain redirects to `https:` or `www`. A redirect from another origin back to an allowed one now carries them.
+They are no longer forwarded to an identity provider, or when `app.url` redirects from `http:` to `https:` or to `www`.
 
 #### Migration
 
@@ -20,4 +20,4 @@ Use the final URL as `app.url`, or list each redirect target that needs the head
   });
 ```
 
-See [`credentialOrigins`](https://e2e.com/docs/reference/web#credentialorigins).
+A header the browser sets itself, such as `Cookie` or `Referer`, now fails with `INVALID_CONFIG`. Use `context.setCookies()` for cookies. See [`credentialOrigins`](https://e2e.com/docs/reference/web#credentialorigins).

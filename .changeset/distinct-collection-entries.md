@@ -2,10 +2,9 @@
 'e2e': patch
 ---
 
-Fix `toEqual`, `toMatchObject`, and `toHaveProperty` accepting a `Set` or `Map` whose entries do not pair up one-to-one. Each entry now needs its own match in the other collection, in any order.
+Fix value matchers that passed on different values:
 
-This departs from Jest and Vitest, where one entry can match several, so an assertion that relied on that now fails:
-
-```ts
-expect(new Set([{ sku: 'A' }, { sku: 'A' }])).toEqual(new Set([{ sku: 'A' }, { sku: 'B' }])); // passed before, fails now
-```
+- `toEqual` and `toMatchObject` need a separate match for every `Set` and `Map` entry. This is stricter than Jest and Vitest.
+- `ArrayBuffer` and `DataView` compare by their bytes.
+- `toMatchObject` compares `RegExp`, `URL`, `URLSearchParams`, `Headers`, `FormData`, and symbol keys instead of accepting any value.
+- `toHaveLength`, `toHaveCount`, and number matchers fail at once with `INVALID_ARGUMENT` when the expected value is not a number.

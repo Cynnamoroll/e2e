@@ -2,18 +2,15 @@
 '@e2e-dev/mobile': minor
 ---
 
-**Breaking:** Require `device` or `--device` (`E2E_DEVICE`) in CI when more free booted devices match than this run's worker slots (`min(workers, runnable work units)`), failing with `INVALID_CONFIG` and listing each matching device.
-
-Local runs without `device` now log each selected device's ID alongside its name and list any other free booted devices.
+**Breaking:** Fail in CI with `INVALID_CONFIG` when more booted devices match a mobile target than the run has workers, instead of picking one.
 
 #### Migration
 
-Set `device` on the mobile target or pass `--device` (`E2E_DEVICE`) in CI jobs that boot multiple devices:
+Name the device in jobs that boot several:
 
 ```diff
-  targets: [{
-    name: 'ios',
--   engine: mobile({ platform: 'ios', app: { bundleId: 'com.example.app' } }),
-+   engine: mobile({ platform: 'ios', device: process.env.E2E_IOS_DEVICE, app: { bundleId: 'com.example.app' } }),
-  }]
+- npx e2e run --target ios
++ npx e2e run --target ios --device "$SIMULATOR_UDID"
 ```
+
+You can also set `device` on `mobile()` or `E2E_DEVICE`. Local runs print the ID of each device they pick.

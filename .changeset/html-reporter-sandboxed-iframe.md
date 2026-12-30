@@ -2,14 +2,13 @@
 '@e2e-dev/html-reporter': patch
 ---
 
-Add `htmlReport()` and `media: 'screenshots'` for rendering a compact self-contained HTML report in memory (such as for `github({ artifact: htmlReport() })`), and fix hash navigation, search, embedded screenshots, and fullscreen controls inside sandboxed `srcdoc` iframes.
+Add `htmlReport()` to render the report in memory, and `media: 'screenshots'` for a smaller file.
 
 ```ts
-import { htmlReport, htmlReporter } from '@e2e-dev/html-reporter';
-import { github } from '@e2e-dev/github';
+import { htmlReporter } from '@e2e-dev/html-reporter';
 
 export default {
-  reporters: ['list', htmlReporter({ media: 'screenshots' }), github({ artifact: htmlReport() })],
+  reporters: ['list', htmlReporter({ media: 'screenshots' })],
 };
 ```
 

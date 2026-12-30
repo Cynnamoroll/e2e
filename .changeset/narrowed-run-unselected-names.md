@@ -2,4 +2,12 @@
 'e2e': patch
 ---
 
-Fix `e2e run <file>` and `e2e list <file>` failing with `COLLECTION_ERROR` when a file the run did not name pins an agent or a target the config does not define. That file is now skipped with a notice, as one that fails to import is, and the named tests run.
+Fix smaller problems in the CLI:
+
+- `e2e run <file>` works when another file names a target or agent the config does not define.
+- `e2e run` stops with `INVALID_CONFIG` instead of deleting tests inside its own output directories.
+- `--last-failed` no longer ignores an unhandled rejection, or stays failed because of a target you removed.
+- `e2e cache clear` continues after a file it cannot delete.
+- `e2e explore` redacts secrets in its report, and prints valid JSON when the config logs.
+- Bun projects get `bunx e2e` in suggested commands.
+- The package includes `CHANGELOG.md`, so you can read breaking changes locally.

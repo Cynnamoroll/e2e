@@ -2,7 +2,7 @@
 '@e2e-dev/decision': patch
 ---
 
-Let `decisionFilter` judge diffs up to 450 kB when you enable Jev's long context.
+Add support for diffs up to 450 kB in `decisionFilter`, when you turn on Jev's long context.
 
 ```ts
 decisionFilter({

@@ -2,10 +2,10 @@
 '@e2e-dev/desktop': patch
 ---
 
-Add `desktop({ attach: true })` to attach to an already-running macOS app without quitting it on close.
+Add `desktop({ attach: true })` to test a macOS app that is already running, without quitting it at the end.
 
 ```ts
-desktop({ attach: true, app: { bundleId: 'com.apple.finder' } })
+desktop({ attach: true, app: { bundleId: 'com.apple.finder' } });
 ```
 
-macOS-only; requires `e2e` and `@e2e-dev/core` 0.27.0+.
+See the [desktop reference](https://e2e.com/docs/reference/desktop).

@@ -2,41 +2,32 @@
 '@e2e-dev/web': minor
 ---
 
-**Breaking:** Remove Playwright (`playwright-core`) from `@e2e-dev/web` and run Chromium, Firefox, and WebKit directly over CDP.
+**Breaking:** Drive Chromium, Firefox, and WebKit directly over CDP, and remove the `playwright-core` dependency.
 
-- Chromium downloads a pinned Chrome for Testing build. Firefox and WebKit download pinned standalone `e2e-browser` CDP builds from `downloads.e2e.com`, verified with SHA-256. Both run headless on macOS arm64, Linux x64, Linux arm64, and Windows x64 (also used on Windows arm64); other hosts, `--headed`, and `touchscreen: true` fail with `UNSUPPORTED_CAPABILITY`.
-- On Linux, Firefox requires glibc 2.39 or newer (Ubuntu 24.04+), and WebKit requires a non-root user and unprivileged user namespaces.
-- Firefox and WebKit fail with `UNSUPPORTED_CAPABILITY` for `file:` app URLs. WebKit also fails with `UNSUPPORTED_CAPABILITY` when you set `timezoneId`.
-- `web({ browser: 'firefox', webMcp: true })` now fails with `INVALID_CONFIG` (`webMcp` is Chromium-only), and Firefox `app.permissions` no longer accepts `local-network-access`, `push`, or `screen-wake-lock`.
-- `surfaceOf(context)` now returns a `CdpLiveSurface` instead of `PlaywrightLiveSurface`. `page()` and `browser()` return a `CdpSession`, and `contextId()` and `targetId()` return the context and target IDs.
-- The browser cache moves from `PLAYWRIGHT_BROWSERS_PATH` and `ms-playwright` to `E2E_BROWSERS_PATH`. The defaults are `~/.cache/e2e/browsers` on Linux, `~/Library/Caches/e2e/browsers` on macOS, and `%LOCALAPPDATA%\e2e\browsers` on Windows.
+Chromium is a pinned Chrome for Testing build. Firefox and WebKit are pinned standalone builds from `downloads.e2e.com`, checked with SHA-256.
 
 #### Migration
 
-Use `screen` and `context` methods or send CDP commands through `surfaceOf`.
-
-```diff
-- const page = surfaceOf(context)!.page();
-- const title = await page.title();
-+ const session = surfaceOf(context)!.page();
-+ const { result } = await session.send<{ result: { value: string } }>('Runtime.evaluate', {
-+   expression: 'document.title',
-+ });
-```
-
-Update the browser cache path in CI.
+Update the browser cache in CI:
 
 ```diff
 - path: ~/.cache/ms-playwright
-- key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 + path: ~/.cache/e2e/browsers
-+ key: e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 ```
 
-If you set `PLAYWRIGHT_BROWSERS_PATH`, set `E2E_BROWSERS_PATH` instead.
+- Set `E2E_BROWSERS_PATH` instead of `PLAYWRIGHT_BROWSERS_PATH`, and `E2E_DOWNLOAD_HOST` instead of `PLAYWRIGHT_DOWNLOAD_HOST`. To download through a proxy, set `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY`.
+- Firefox and WebKit run headless on macOS arm64, Linux x64 and arm64, and Windows x64. `--headed`, other hosts, and `file:` app URLs fail with `UNSUPPORTED_CAPABILITY`. Use Chromium there.
+- On Linux, Firefox needs glibc 2.39 or newer (Ubuntu 24.04), and WebKit needs a non-root user and unprivileged user namespaces.
+- `webMcp` works only in Chromium. WebKit no longer supports `timezoneId`. Firefox no longer accepts the `local-network-access`, `push`, and `screen-wake-lock` permissions.
+- `surfaceOf()` takes a context instead of an engine and returns CDP sessions instead of Playwright objects:
 
-Replace `PLAYWRIGHT_DOWNLOAD_HOST` with `E2E_DOWNLOAD_HOST` for browser mirrors. Set `NODE_USE_ENV_PROXY=1` alongside `HTTPS_PROXY` for browser downloads through a proxy.
+```diff
+- const title = await surfaceOf(engine)!.page().title();
++ const session = surfaceOf(context)!.page();
++ const { result } = await session.send<{ result: { value: string } }>('Runtime.evaluate', { expression: 'document.title' });
+```
 
-Serve local apps over HTTP or HTTPS for Firefox and WebKit, and remove `timezoneId` from WebKit targets.
+- A Chromium locator with more than 50,000 candidate elements fails with `ENGINE_FAILURE`. Narrow it with `.first()`, `{ within }`, or a more specific selector.
+- A cookie set with a `url` now defaults to the RFC 6265 path: `https://example.com/api/login` gives `/api`, not `/api/`. Pass `domain` and `path` to choose another.
 
 See [Installing browsers](https://e2e.com/docs/reference/web#installing-browsers) and [surfaceOf](https://e2e.com/docs/reference/web#surfaceof).

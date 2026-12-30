@@ -2,13 +2,6 @@
 'e2e': patch
 ---
 
-Add `telemetry: false` in `e2e.config.ts` to disable anonymous usage telemetry project-wide.
+Add `telemetry: false` in `e2e.config.ts` to turn off anonymous usage telemetry for a whole project.
 
-```ts
-export default defineConfig({
-  telemetry: false,
-  targets: [/* ... */],
-});
-```
-
-See [telemetry](https://e2e.com/docs/reference/config#telemetry).
+Telemetry is now sent by a background process, so commands exit without waiting for it. It also counts results per browser and more kinds of errors. See [Telemetry](https://e2e.com/docs/telemetry).

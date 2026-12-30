@@ -1,9 +1,8 @@
 ---
 'e2e': minor
-'@e2e-dev/core': minor
 ---
 
-**Breaking:** Change `request` to return a Fetch `Response` as soon as headers arrive. The call timeout ends there. Read the body once, or call `clone()` before reading.
+**Breaking:** Return a standard Fetch `Response` from `request`, as soon as the headers arrive.
 
 #### Migration
 
@@ -12,23 +11,14 @@
 - const type = response.headers['content-type'];
 - const cookies = response.headers['set-cookie']?.split('\n');
 - const bytes = await response.body();
-- const orders = await response.json();
 + const type = response.headers.get('content-type');
 + const cookies = response.headers.getSetCookie();
-+ const copy = response.clone();
-+ const bytes = Buffer.from(await response.bytes());
-+ const orders = await copy.json();
++ const bytes = await response.clone().bytes();
+  const orders = await response.json();
 ```
 
-Fetch's `json()` does not accept a type argument. Replace `response.json<T>()` with `response.json()`, then validate the result with `toMatchSchema`.
+- Read the body once, or call `clone()` first. `timeout` ends when the headers arrive.
+- `json()` takes no type argument. Validate the result with `toMatchSchema`.
+- `request.fetch` keeps the method's case, as Fetch does. Use `request.patch()` instead of `method: 'patch'`.
 
-Upgrade `@e2e-dev/web` with `e2e`. Browser responses still use `WebResponse`. Engines that return `WebResponse` must now supply `ok` and `statusText`.
-
-```diff
-  return {
-    status,
-+   ok: status >= 200 && status <= 299,
-+   statusText: message ?? '',
-```
-
-See [response readers](https://e2e.com/docs/reference/request#response).
+`request` also accepts every Fetch body, including `FormData` and streams, plus `params` and `signal`. A failed call has an [`APIRequestError.kind`](https://e2e.com/docs/reference/request#telling-failures-apart) that tells timeouts, network failures, refused redirects, and aborts apart. In `e2e mcp`, `run_code` can use `request`.

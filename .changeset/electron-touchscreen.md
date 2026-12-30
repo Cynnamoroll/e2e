@@ -1,15 +1,11 @@
 ---
-"@e2e-dev/electron": patch
+'@e2e-dev/electron': patch
 ---
 
-Add `electron({ touchscreen: true })` to emulate a touchscreen in every window and every frame of an Electron app.
-
-`tap()`, `doubleTap()`, `screen.tapAt()`, and `screen.doubleTapAt()` send touch input, while `click()`, `dblclick()`, `hover()`, `secondaryTap()`, and `screen.mouse` stay mouse input. On Electron 45 and newer, `navigator.maxTouchPoints` reads `1`; older releases read `0`.
+Add `electron({ touchscreen: true })` to send taps, long presses, drags, and swipes as touch input.
 
 ```ts
-export default defineConfig({
-  targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' }, touchscreen: true }) }],
-});
+targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' }, touchscreen: true }) }],
 ```
 
-See [touchscreen](https://e2e.com/docs/reference/electron#touchscreen).
+`click()`, `hover()`, and `screen.mouse` stay mouse input. See [touchscreen](https://e2e.com/docs/reference/electron#touchscreen).

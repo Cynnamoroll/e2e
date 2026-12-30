@@ -2,4 +2,4 @@
 '@e2e-dev/argent-cloud': patch
 ---
 
-Accept `agent-device` 0.22.21 and bump `argent-cloud` to 1.10.2.
+Bump `argent-cloud` to 1.10.2, and accept `agent-device` 0.22.21.

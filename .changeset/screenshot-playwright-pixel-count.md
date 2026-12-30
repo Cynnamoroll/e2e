@@ -3,4 +3,9 @@
 '@e2e-dev/core': patch
 ---
 
-Fix `toHaveScreenshot()` counting different pixels differently from Playwright, so a `threshold`, `maxDiffPixels`, or `maxDiffPixelRatio` tuned for Playwright now gives the same result in e2e. For example, a small color change that Playwright passes at the default `threshold: 0.2` no longer fails.
+Fix `toHaveScreenshot`:
+
+- Count different pixels the same way as Playwright, so its `threshold` and `maxDiffPixels` values carry over.
+- Compare the whole element when it is taller than the viewport, and scroll it into view again when the page shifts.
+- Cover a masked element that is hidden but still takes space.
+- Give tests whose titles differ only in symbols, such as `theme C` and `theme C++`, separate files when the screenshot has no name.

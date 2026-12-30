@@ -2,4 +2,4 @@
 'e2e': patch
 ---
 
-Harden `e2e login` and OAuth token refresh (strip terminal escapes from provider messages, reject token redirects, keep unsaved refreshed tokens in memory, and restrict `opencodeConsole()` to `https://opencode.ai`).
+Fix `e2e login` and token refresh to reject redirects of token requests, strip terminal escapes from provider messages, and keep a refreshed token in memory when it cannot be saved. `opencodeConsole()` accepts only `https://opencode.ai`.

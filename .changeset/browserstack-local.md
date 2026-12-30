@@ -2,7 +2,7 @@
 '@e2e-dev/browserstack': patch
 ---
 
-Add `local` and `localIdentifier` options to `browserstack()` so leased devices route traffic through a `BrowserStackLocal` tunnel running on the test runner.
+Add `local` and `localIdentifier` to `browserstack()` to send device traffic through a `BrowserStackLocal` tunnel on the machine that runs the tests.
 
 ```ts
 browserstack({

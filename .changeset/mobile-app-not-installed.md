@@ -2,4 +2,4 @@
 '@e2e-dev/mobile': patch
 ---
 
-Report `TEST_SETUP_FAILED` when agent-device identifies a missing app during `app.open()`, `context.storage.clear()`, `app.open({ app })`, `screen.navigate()` to a link that launches an app, or `context.setPermission()`. The error names the app and explains how to install it with `app.install(path)`.
+Fix the error for an app that is not installed, which now fails with `TEST_SETUP_FAILED` and says how to install it. `e2e doctor` checks that an iOS `app.appPath` is a simulator build.

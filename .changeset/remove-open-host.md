@@ -1,5 +1,4 @@
 ---
-'@e2e-dev/core': minor
 'e2e': minor
 ---
 
@@ -7,4 +6,9 @@
 
 #### Migration
 
-Replace `openHost` with `launch()` from `@e2e-dev/core` and `createAgent()` from `@e2e-dev/core/agent`. Contexts from `launch()` no longer expire after 24.9 days.
+```diff
+- import { openHost } from 'e2e/runner';
++ import { launch } from '@e2e-dev/core';
+```
+
+Call `launch(engine, { agents: { default: { model } } })`, then use `context.screen` and `context.agent`. See [@e2e-dev/core](https://e2e.com/docs/core).

@@ -1,5 +1,6 @@
 ---
 '@e2e-dev/lightpanda': patch
+'@e2e-dev/moli': patch
 ---
 
-Fix `lightpanda()` sometimes leaving the binary's stderr out of the error when the binary exits before its CDP server answers.
+Fix errors from a browser binary that exits before it is ready, which now include what it printed.

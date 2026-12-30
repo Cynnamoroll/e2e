@@ -2,4 +2,4 @@
 '@e2e-dev/desktop': patch
 ---
 
-Add support for macOS menu bar status items (exposed as `menuitem` under `menubar`) and menu-bar-only apps with no window or Dock icon.
+Add support for macOS menu bar items and apps that have no window or Dock icon. A menu bar item is a `menuitem` inside `menubar`.

@@ -1,6 +1,6 @@
 ---
-"e2e": patch
-"@e2e-dev/html-reporter": patch
+'e2e': patch
+'@e2e-dev/html-reporter': patch
 ---
 
-Add machine-overload warnings (CPU, memory, event loop delay, container throttling) to terminal, markdown, and HTML reports, recorded as `run.systemLoad` in `report.json`.
+Add a warning to terminal, markdown, and HTML reports when the machine was short of CPU or memory during the run. `report.json` has the numbers in `run.systemLoad`.

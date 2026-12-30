@@ -1,5 +1,5 @@
 ---
-"@e2e-dev/web": patch
+'@e2e-dev/web': patch
 ---
 
 Add `web({ touchscreen: true })` to emulate a touchscreen in Chromium.

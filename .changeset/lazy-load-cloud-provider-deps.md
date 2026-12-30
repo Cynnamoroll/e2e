@@ -4,4 +4,4 @@
 '@e2e-dev/limrun': patch
 ---
 
-Reduce config and CLI startup time when importing `notte()`, `e2b()`, and `limrun()` by deferring runtime dependencies until a run uses them.
+Speed up config loading by loading the provider's SDK only when a run uses it.

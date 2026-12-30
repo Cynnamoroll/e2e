@@ -1,9 +1,9 @@
 ---
-"@e2e-dev/acp": patch
-"@e2e-dev/core": patch
+'@e2e-dev/acp': patch
+'@e2e-dev/core': patch
 ---
 
-Add `devin()` and `antigravity()` ACP presets for running agent steps on Devin CLI and Antigravity CLI.
+Add the `devin()` and `antigravity()` presets to run agent steps on Devin CLI and Antigravity CLI.
 
 ```ts
 import { antigravity, devin } from '@e2e-dev/acp';
@@ -14,4 +14,4 @@ agents: {
 }
 ```
 
-Also redacts `WINDSURF_API_KEY` and `GEMINI_API_KEY`.
+`WINDSURF_API_KEY` and `GEMINI_API_KEY` are redacted. See [Use your coding agent](https://e2e.com/docs/subscriptions#use-your-coding-agent).

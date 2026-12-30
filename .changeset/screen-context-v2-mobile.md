@@ -2,26 +2,40 @@
 '@e2e-dev/mobile': minor
 ---
 
-**Breaking:** Launch the app with `app.open()` or open a link with `screen.navigate(url)`, and manage the install through `app`.
-
-`app.open()` starts the app or brings it forward. Pass `app.open({ app: 'com.apple.Preferences' })` to open another installed app for one call. Plain `app.open()`, `app.close()`, `app.install()`, and `context.storage.clear()` still use the pinned app. Passing `launchArguments` or `permissions` while the selected app runs fails with `INVALID_ARGUMENT` unless you pass `restart: true`. `screen.navigate(url)` takes a path against `app.linkBase`, an `http(s)` URL, or a custom scheme, and launches the app on the first call; `file:`, `data:`, `javascript:`, `intent:`, `content:`, and similar schemes are refused.
+**Breaking:** Replace the `device` fixture with `context`, `app`, and `screen`, and take the app in `mobile({ app })`.
 
 #### Migration
 
-Replace `app.open(path)` with `screen.navigate(path)`, `app.restart()` with `app.open({ restart: true })`, and `app.back()` or `context.back()` with `screen.back()`. Replace the removed `context.openApp(id)` with `app.open({ app: id })` and `context.closeApp()` with `app.close()` for the pinned app.
+```diff
+- engine: mobile({ platform: 'ios' }),
+- app: { bundleId: 'com.example.shop' },
++ engine: mobile({ platform: 'ios', app: { bundleId: 'com.example.shop' } }),
+```
 
 ```diff
-- test('opens an order', async ({ device }) => {
+- test('opens an order', async ({ device, screen }) => {
 -   await device.installApp(path);
 -   await device.openLink('shopapp://orders/42');
-+ test('opens an order', async ({ app, screen }) => {
+-   await device.setAppearance('dark');
++ test('opens an order', async ({ app, context, screen }) => {
 +   await app.install(path);
 +   await screen.navigate('shopapp://orders/42');
++   await context.setAppearance('dark');
   });
 ```
 
-- Replace the `device` fixture and `Device` type with `context` and `MobileContext` for device settings. Install and manage apps with `app.install()`, `app.uninstall()` and `app.isInstalled()`.
-- Use `screen.back()`, `screen.locator()` and `screen.keyboard` for input. Replace `device.dismissKeyboard()` with `screen.keyboard.dismiss()` and `device.isKeyboardShown()` with `screen.keyboard.isShown()`.
-- `context.storage.clear()` leaves the app closed; call `app.open()` to relaunch it.
+| Removed | Use |
+| --- | --- |
+| `app.open(path)`, `device.openLink(url)` | `screen.navigate(url)` |
+| `device.openApp(id)` | `app.open({ app: id })` |
+| `device.closeApp()` | `app.close()` |
+| `device.installApp()`, `uninstallApp()`, `isAppInstalled()` | `app.install()`, `app.uninstall()`, `app.isInstalled()` |
+| `device.back()`, `locator()`, `viewport()` | the same names on `screen` |
+| `device.dismissKeyboard()`, `isKeyboardShown()` | `screen.keyboard.dismiss()`, `screen.keyboard.isShown()` |
+| any other `device` method | the same name on `context` |
 
-Use `screen.viewport()` for the dimensions of the screen where you tap. It replaces `device.viewport()`.
+- Start every test with `app.open()` or `screen.navigate()`. The engine no longer opens the app before the run.
+- `app.open({ launchArguments, permissions })` fails with `INVALID_ARGUMENT` while the app runs, unless you add `restart: true`.
+- `screen.navigate()` refuses `file:`, `data:`, `javascript:`, and similar schemes.
+
+`@e2e-dev/mobile` now requires `e2e` and `@e2e-dev/core` 0.27.0 or newer. See the [mobile reference](https://e2e.com/docs/reference/mobile).

@@ -1,5 +1,10 @@
 ---
 'e2e': patch
+'@e2e-dev/html-reporter': patch
 ---
 
-The markdown summary (`summary.md`, and the pull request comment `@e2e-dev/github` posts) and each test's `trace.md` show a `|` inside code as written. A code span escaped it as `\|` everywhere, but GitHub drops that backslash only in a table cell, so a failure line read `` `locator.tap getByText(/Sign in\|Log in/)` ``. Table cells still escape it.
+Fix reports that showed the wrong details:
+
+- The markdown summary listed screenshots of other tests in a `serial` group, blamed a member for a sibling's failure, and divided cached tokens by input plus output.
+- The reason for a skipped `serial` member named the wrong test.
+- `e2e merge-reports` counted setup runs on other shards as retries in CTRF.

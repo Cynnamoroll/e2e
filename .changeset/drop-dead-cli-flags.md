@@ -1,14 +1,5 @@
 ---
-'e2e': minor
+'e2e': patch
 ---
 
-**Breaking:** Remove `--artifacts <dir>` from `e2e run` and `e2e explore`, and deprecate `e2e mcp --headless`.
-
-#### Migration
-
-```diff
-- npx e2e run --artifacts out/artifacts
-+ npx e2e run --output out
-```
-
-`e2e mcp --headless` now warns on stderr and will be removed no earlier than April 1, 2027.
+Deprecate `e2e mcp --headless`. The flag has no effect, prints a warning, and will be removed no earlier than April 1, 2027.

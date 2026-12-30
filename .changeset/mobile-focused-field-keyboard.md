@@ -1,12 +1,12 @@
 ---
-"@e2e-dev/mobile": patch
+'@e2e-dev/mobile': patch
 ---
 
-Add `context.keyboard.type(text)`, `context.keyboard.press(key)`, and `Backspace` support on iOS and Android.
+Add `screen.keyboard.type()` and `screen.keyboard.press()` to type into the focused field, with `Backspace` on iOS and Android.
 
 ```ts
-await context.keyboard.type('hello');
-await context.keyboard.press('Backspace');
+await screen.keyboard.type('hello');
+await screen.keyboard.press('Backspace');
 ```
 
-Locator `press` also now focuses search fields, editable combo boxes, and unclassified iOS fields (Flutter/Compose) before typing.
+See the [mobile reference](https://e2e.com/docs/reference/mobile).

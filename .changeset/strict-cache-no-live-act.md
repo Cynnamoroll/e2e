@@ -1,10 +1,18 @@
 ---
-'@e2e-dev/core': minor
 'e2e': minor
+'@e2e-dev/core': minor
 ---
 
-**Breaking:** Fail `agent.act` with `REPLAY_MISSING` (exit 2) instead of calling a model when a recording is missing or unusable under `cache.strict` / `--strict-cache`.
+**Breaking:** Fail `agent.act()` with `REPLAY_MISSING` (exit code 2) under `--strict-cache` or `cache.strict` when a recording is missing or incomplete, instead of calling the model.
 
 #### Migration
 
-Record all `agent.act` steps before running with `--strict-cache`, or run uncached tests without `--strict-cache`. `agent.assert`, `agent.waitFor`, `agent.extract`, `e2e explore`, and `e2e mcp` still call models.
+Record every `agent.act()` step before a strict run, or run tests without recordings separately:
+
+```diff
+- npx e2e run --strict-cache
++ npx e2e run --strict-cache --exclude-tag live
++ npx e2e run --tag live
+```
+
+`agent.assert`, `agent.waitFor`, `agent.extract`, `e2e explore`, and `e2e mcp` still call models. See [Fail on a stale recording](https://e2e.com/docs/cache#fail-on-a-stale-recording).
