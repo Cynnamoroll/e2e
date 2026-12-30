@@ -12,6 +12,7 @@ export { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_ROOTS_KEY, MODAL_ORDER_I
 export type { IsolatedReaderScripts } from './document-scripts.ts';
 export { urlPattern } from './url-glob.ts';
 export { unreachableReason } from './unreachable.ts';
+export { withoutIndexes } from './without-indexes.ts';
 export { browserApp, type BrowserApp } from './browser-app.ts';
 export { browserCacheDirectory } from './browser-cache.ts';
 export { Ffmpeg } from './ffmpeg.ts';

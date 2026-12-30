@@ -1,4 +1,4 @@
-import { FIRST_SCREEN, TestError, type EngineScreenList, type NodeRef } from '@e2e-dev/core/engine';
+import { FIRST_SCREEN, TestError, type EngineScreenList, type LocatorExpression, type NodeRef } from '@e2e-dev/core/engine';
 import { invalidState, notActionable, stale } from './errors.ts';
 import type { PageTarget } from './page.ts';
 
@@ -31,6 +31,7 @@ export class Windows {
   private firstSerial: number | undefined;
   private nextSerial = 1;
   private readonly crashed = new Set<PageTarget>();
+  private readonly locators = new Map<string, LocatorExpression>();
 
   private get shown(): AppWindow | undefined {
     return this.shownWindow;
@@ -72,6 +73,7 @@ export class Windows {
 
   clear(): void {
     this.crashed.clear();
+    this.locators.clear();
     this.byPage.clear();
     this.shown = undefined;
     this.history = [];
@@ -159,6 +161,15 @@ export class Windows {
     const { window } = where;
     if (window.page.generation !== Number(match[2])) throw stale(`node ${ref.id} is in a document the window no longer shows`);
     return { window, node: match[3]! };
+  }
+
+  rememberLocator(refs: readonly NodeRef[], expression: LocatorExpression): void {
+    if (refs.length === 1) this.locators.set(refs[0]!.id, expression);
+    else for (const ref of refs) this.locators.delete(ref.id);
+  }
+
+  locatorOf(ref: NodeRef): LocatorExpression | undefined {
+    return this.locators.get(ref.id);
   }
 
   show(index: number): AppWindow {

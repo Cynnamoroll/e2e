@@ -99,6 +99,31 @@ describe('check()', () => {
     await expect(context.screen.getByRole('status')).toHaveText('Internal true; Listed true; Held false;');
   });
 
+  it('reads the ARIA checkbox that replaces the clicked one, and counts the click done when what the locator finds now has no checked state or is another item of a positional locator', async () => {
+    const page = `<body>
+      <div role="checkbox" aria-checked="false" tabindex="0" onclick="const next = this.cloneNode(true); next.setAttribute('aria-checked', 'true'); this.replaceWith(next)">Saved copy</div>
+      <div role="checkbox" aria-checked="false" tabindex="0" onclick="this.replaceWith(this.cloneNode(true))">Stale copy</div>
+      <div role="checkbox" aria-checked="false" tabindex="0" data-testid="terms" onclick="this.outerHTML = '<p data-testid=terms>Accepted</p>'">Terms</div>
+      <ul id="list"><li><div role="checkbox" aria-checked="false" tabindex="0" onclick="this.parentElement.remove()">Alpha</div></li>
+      <li><div role="checkbox" aria-checked="false" tabindex="0" onclick="this.parentElement.remove()">Beta</div></li></ul></body>`;
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('checkbox', 'Saved copy').check();
+    await expect(screen.getByRole('checkbox', 'Saved copy')).toBeChecked();
+
+    await expect(screen.getByRole('checkbox', 'Stale copy').check(REFUSAL_WAIT)).rejects.toThrow(/did not check it/);
+    await expect(screen.getByRole('checkbox', 'Stale copy')).not.toBeChecked();
+
+    await screen.getByTestId('terms').check(REFUSAL_WAIT);
+    await expect(screen.getByText('Accepted')).toHaveCount(1);
+
+    await screen.locator('#list [role=checkbox]').first().check();
+    await expect(screen.getByRole('checkbox', 'Alpha')).toHaveCount(0);
+    await expect(screen.getByRole('checkbox', 'Beta')).not.toBeChecked();
+  });
+
   it('checks the control that a label\'s text names, and reports why when the page undoes the click', async () => {
     const page = `<body>
       <label><input type="checkbox">Plain</label>

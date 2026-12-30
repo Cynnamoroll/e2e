@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { performOnNode, pressKey, type ActionContext } from '../../src/actions.ts';
 import { Budget, withBudget } from '../../src/budget.ts';
 import { Connection } from '@e2e-dev/dom/cdp';
@@ -15,6 +15,7 @@ import { answeringSession } from './helpers/session.ts';
 const made: string[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const directory of made.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -130,6 +131,75 @@ describe('selectOption', () => {
 
     await expect(selected).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('the option is not enabled') });
     expect(called).not.toContain('selectOption');
+  });
+});
+
+function checkAfterReplacement({ checked, navigates = false, late = false, torn = false }: { readonly checked: boolean; readonly navigates?: boolean; readonly late?: boolean; readonly torn?: boolean }): Promise<void> {
+  let clicked = false;
+  let page: PageTarget | undefined;
+  page = new PageTarget('1', answeringSession((method) => {
+    if (method === 'Input.dispatchMouseEvent' && !clicked) {
+      clicked = true;
+      if (navigates) page?.documentChanged();
+    }
+    if (method === 'DOM.getContentQuads') return { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] };
+    if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+    if (method === 'Runtime.evaluate') return { result: { value: true } };
+    return {};
+  }), 'file:///1.html');
+  const windows = new Windows();
+  const window = windows.add(page)!;
+  const answers: { readonly [K in keyof NodeOps]?: ReturnType<NodeOps[K]> } = { checkState: { kind: 'toggle', native: false }, checkEnabled: { ok: true }, hitTest: { ok: true }, readCheckedAsLeft: null };
+  const devtools = new (class extends DevTools {
+    override followLabel(_page: PageTarget, backendNodeId: number): Promise<number> {
+      return Promise.resolve(backendNodeId);
+    }
+
+    override backendNodeOf(): Promise<number> {
+      return Promise.resolve(2);
+    }
+
+    override async callOn<K extends keyof NodeOps>(_page: PageTarget, backendNodeId: number, name: K, ..._args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+      if (name === 'readChecked') {
+        if (backendNodeId === 2) return checked as ReturnType<NodeOps[K]>;
+        if (clicked) throw new Error('No node with given id found');
+        return false as ReturnType<NodeOps[K]>;
+      }
+      const answer = answers[name];
+      if (answer === undefined) throw new Error(`the test has no answer for ${name}`);
+      return answer;
+    }
+  })();
+  const context: ActionContext = {
+    devtools,
+    windows,
+    projectRoot: '/',
+    screen: undefined,
+    touchscreen: false,
+    chromiumMajor: undefined,
+    located: {
+      ref: { id: `1.${page.generation}.n1`, revision: '' },
+      expression: { kind: 'custom', type: 'selector', value: '#box' },
+      locate: () => {
+        if (late) vi.setSystemTime(Date.now() + 20_000);
+        if (torn) return Promise.reject(new Error('Execution context was destroyed.'));
+        return Promise.resolve([{ id: `1.${page.generation}.n2`, revision: '' }]);
+      },
+    },
+  };
+  const budget = new Budget({ timeoutMs: late ? 10_000 : 2_000, signal: new AbortController().signal, origin: 'test' }, 'check');
+  return performOnNode(context, window, 1, { kind: 'check' }, budget);
+}
+
+describe('check', () => {
+  it('passes when the last read before the deadline finds the control that replaced the clicked one checked', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await expect(checkAfterReplacement({ checked: true, late: true })).resolves.toBeUndefined();
+  });
+
+  it('counts a click that loads another document as done, and reads no lookalike control in the new document', async () => {
+    await expect(checkAfterReplacement({ checked: false, navigates: true })).resolves.toBeUndefined();
+    await expect(checkAfterReplacement({ checked: false, torn: true })).resolves.toBeUndefined();
   });
 });
 

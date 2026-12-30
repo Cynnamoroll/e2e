@@ -324,6 +324,7 @@ export class ElectronSurface {
       const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced), operation.signal);
       if (located === undefined) throw invalidState('the app has no open window');
       if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
+      this.windowList.rememberLocator(located.nodes.map((node) => node.ref), expression);
       return located.nodes;
     });
   }
@@ -407,7 +408,9 @@ export class ElectronSurface {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
     await this.act(operation, action.kind, window, async (budget) => {
       this.windowList.bind(ref, operation.screenId);
-      return await performOnNode(this.actions(operation), window, await this.devtools.backendNodeOf(window.page, node), action, budget);
+      const expression = this.windowList.locatorOf(ref);
+      const located = expression === undefined ? undefined : { ref, expression, locate: async (part: LocatorExpression) => (await locateIn(this.devtools, window, part, this.readContext())).nodes.map((each) => each.ref) };
+      return await performOnNode({ ...this.actions(operation), ...(located === undefined ? {} : { located }) }, window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 

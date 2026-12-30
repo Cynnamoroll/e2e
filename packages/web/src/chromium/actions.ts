@@ -5,7 +5,7 @@ import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -23,7 +23,6 @@ import {
   type EngineTypeOptions,
   type KeyModifier,
   type LocatorAction,
-  type LocatorExpression,
   type NodeRef,
   type PointerAction,
   type ScrollDirection,
@@ -583,31 +582,6 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
 async function noticeTabClosed({ page, frameId }: Step, cause: unknown): Promise<void> {
   if (frameId === page.mainFrame || page.isClosed() || !(isStaleProtocolError(cause) || isDisconnectedError(cause))) return;
   await page.session.send('Runtime.evaluate', { expression: '0', returnByValue: true }).catch(() => undefined);
-}
-
-function withoutIndexes(expression: LocatorExpression): LocatorExpression {
-  switch (expression.kind) {
-    case 'index':
-      return withoutIndexes(expression.source);
-    case 'query': {
-      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
-      return scope === undefined || scope === expression.scope ? expression : { ...expression, scope };
-    }
-    case 'filter': {
-      const source = withoutIndexes(expression.source);
-      return source === expression.source ? expression : { ...expression, source };
-    }
-    case 'custom': {
-      const source = expression.source === undefined ? undefined : withoutIndexes(expression.source);
-      const scope = expression.scope === undefined ? undefined : withoutIndexes(expression.scope);
-      return source === expression.source && scope === expression.scope ? expression : { ...expression, ...(source === undefined ? {} : { source }), ...(scope === undefined ? {} : { scope }) };
-    }
-    case 'union': {
-      const left = withoutIndexes(expression.left);
-      const right = withoutIndexes(expression.right);
-      return left === expression.left && right === expression.right ? expression : { ...expression, left, right };
-    }
-  }
 }
 
 const homeKey = ({ frameId, registryId }: Pick<RefHome, 'frameId' | 'registryId'>): string => `${frameId}\n${registryId}`;
