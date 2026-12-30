@@ -646,7 +646,7 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
         session.fill(&fill(sensitive, Some(1)), &call(5000)).unwrap();
         let sent = sent.lock().unwrap();
         let focuses: Vec<_> = sent.iter().filter(|(operation, _)| *operation == Operation::Focus as u8).collect();
-        assert!(focuses.len() == 2 && focuses.iter().all(|(_, arguments)| arguments.len() == 13 && arguments[12] == flag));
+        assert!(focuses.len() == 2 && focuses.iter().all(|(_, arguments)| arguments.len() == 17 && arguments[12] == flag));
         // What a plain field holds is read, and what a secret's does is not.
         let is_entry = |operation: u8| operation != Operation::Focus as u8 && (sensitive || operation != Operation::Tree as u8);
         let texts: Vec<_> = sent.iter().filter(|(operation, _)| is_entry(*operation)).cloned().collect();
@@ -759,6 +759,7 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
             secure: node.secure,
             bundle_id: None,
             content: None,
+            by_identifier: false,
         };
         let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
         let outcome = session.fill(&fill, &call(if expected.len() == 2 { 5000 } else { 1000 }));
@@ -803,6 +804,7 @@ fn a_focused_field_takes_no_text_behind_an_overlay_or_under_another_parent() {
         secure: false,
         bundle_id: None,
         content: None,
+        by_identifier: false,
     };
     let fill = FillParams { point: node.rect.center(), target: Some(target.clone()), text: "".into(), sensitive: true, key_delay_ms: None };
     let failure = session.fill(&fill, &call(300)).unwrap_err();
@@ -837,7 +839,7 @@ fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
                 }
                 if [Operation::Touch, Operation::Focus, Operation::Bind, Operation::SetText].map(|sent| sent as u8).contains(&operation) {
                     // The device checks that the field it taps is of the app the element is in.
-                    assert!(operation != Operation::Focus as u8 || arguments[13..] == *b"dev.app");
+                    assert!(operation != Operation::Focus as u8 || arguments[17..] == *b"dev.app");
                     log.lock().unwrap().push(operation);
                 }
                 if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
@@ -854,6 +856,7 @@ fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
             secure: node.secure,
             bundle_id: Some("dev.app".into()),
             content: None,
+            by_identifier: false,
         };
         let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
         plain.store(true, Ordering::SeqCst);
@@ -969,6 +972,7 @@ fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
         secure: false,
         bundle_id: None,
         content: None,
+        by_identifier: false,
     };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
     let failure = session.tap(&tap, &call(200)).unwrap_err();
@@ -1038,6 +1042,7 @@ fn a_tap_on_a_notification_that_just_came_in_waits_until_android_takes_it() {
         secure: false,
         bundle_id: title.bundle_id.clone(),
         content: None,
+        by_identifier: false,
     };
     session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(5000)).unwrap();
     let touched = touched_after.lock().unwrap();
@@ -1069,6 +1074,7 @@ fn a_tap_goes_to_the_button_that_shows_and_not_to_its_faded_copy() {
         secure: false,
         bundle_id: None,
         content: None,
+        by_identifier: false,
     };
     session.tap(&TapParams { point: button.rect.center(), target: Some(target) }, &call(1000)).unwrap();
 }
@@ -1104,6 +1110,7 @@ fn frames_that_look_the_same_hold_a_tap_only_until_the_last_change_showed() {
         secure: false,
         bundle_id: None,
         content: None,
+        by_identifier: false,
     };
     let tap = TapParams { point: node.rect.center(), target: Some(target) };
     session.changed_at = Instant::now() - Duration::from_secs(60);
@@ -1111,6 +1118,505 @@ fn frames_that_look_the_same_hold_a_tap_only_until_the_last_change_showed() {
     assert_eq!(waits.load(Ordering::SeqCst), 0, "the change showed, and nothing moved since");
     session.tap(&tap, &call(5000)).unwrap();
     assert_eq!(waits.load(Ordering::SeqCst), 1, "what the first tap leads to did not show yet");
+}
+
+/// An animation that never ends keeps the screen drawing, so a tap that waited for it to stop would wait a second every time.
+#[test]
+fn a_screen_that_draws_on_by_itself_holds_a_tap_once_and_a_new_window_holds_the_next() {
+    let waits = Arc::new(AtomicUsize::new(0));
+    let (waited, dialog) = (waits.clone(), Arc::new(AtomicBool::new(false)));
+    let shown = dialog.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[("Submit", [0, 1000, 1080, 1100])]);
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                // The id of its one window.
+                tree[27..31].copy_from_slice(&(1 + i32::from(shown.load(Ordering::SeqCst))).to_be_bytes());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(1).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    watched(&mut session, &tree);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 0, "it drew for longer than a transition takes");
+    dialog.store(true, Ordering::SeqCst);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 1, "a window that came may still be on its way");
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    session.drawing = Drawing::default();
+    session.drawing.note(&tree, Instant::now() - Duration::from_secs(5));
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 2, "nobody looked for longer than a transition takes, and one may have begun since");
+}
+
+/// The wait for the screen to stop drawing lasts as long as a transition may, so the look after it comes that long after the
+/// one before. The wait itself watched the screen draw all the while.
+#[test]
+fn a_wait_that_saw_the_screen_draw_to_its_end_tells_the_next_tap_not_to_wait() {
+    let waits = Arc::new(AtomicUsize::new(0));
+    let waited = waits.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[("Submit", [0, 1000, 1080, 1100])]);
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(0).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    session.tap(&tap, &call(5000)).unwrap();
+    let asked = waits.load(Ordering::SeqCst);
+    assert!(asked > 0, "the first tap waits for the screen");
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), asked);
+}
+
+/// A wait watched the screen only from when it began. A look from long before says nothing of the time in between, so a
+/// short wait that saw the screen draw makes no animation of a transition that may have begun since.
+#[test]
+fn a_short_wait_that_saw_the_screen_draw_does_not_join_a_look_from_long_before_it() {
+    let waits = Arc::new(AtomicUsize::new(0));
+    let waited = waits.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[("Submit", [0, 1000, 1080, 1100])]);
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(0).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    session.drawing.note(&tree, Instant::now() - Duration::from_secs(5));
+    assert!(!session.settle(&SettleParams { quiet_ms: 64, timeout_ms: 20 }, &call(5000)).unwrap().settled);
+    let asked = waits.load(Ordering::SeqCst);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert!(waits.load(Ordering::SeqCst) > asked, "nobody looked for longer than a transition takes before the wait began");
+}
+
+/// A list that a swipe flung draws until it comes to rest, which can take longer than any transition, and at the end it
+/// creeps by less than two reads can tell apart. A tap then only stops it, so it waits as it does for a transition, however
+/// long the screen was seen to draw. Once a fling has ended, what still draws is the app's own animation again.
+#[test]
+fn a_screen_that_draws_after_a_swipe_holds_a_tap_until_a_fling_has_ended() {
+    let waits = Arc::new(AtomicUsize::new(0));
+    let waited = waits.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[("Submit", [0, 1000, 1080, 1100])]);
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(1).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    let swipe = SwipeParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 200.0 }, duration_ms: 100 };
+    session.swipe(&swipe, &call(5000)).unwrap();
+    watched(&mut session, &tree);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 1, "the list that the swipe flung may be what draws");
+    session.drawing.flung(Instant::now() - Duration::from_secs(3));
+    watched(&mut session, &tree);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 1, "no fling goes on for three seconds");
+}
+
+/// A row of a list that a swipe flung goes on at a steady pace for a while, as a control does that glides by itself, and a
+/// tap that met it on its way would only stop the list. So it is waited for until a fling has ended, and a control that
+/// glides when no finger moved before is met.
+#[test]
+fn a_row_that_goes_on_after_a_swipe_is_not_met_on_its_way_before_a_fling_has_ended() {
+    let touches = Arc::new(AtomicUsize::new(0));
+    let touched = touches.clone();
+    let began = Instant::now();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                // It goes down by 200 pixels a second.
+                let top = 200 + (began.elapsed().as_millis() / 5) as i32;
+                let mut tree = screen(420, &[("Row", [0, top, 1080, top + 200])]);
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Touch as u8 => {
+                touched.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(touches.load(Ordering::SeqCst), 1, "nothing set it going, so it glides by itself");
+    let swipe = SwipeParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 200.0 }, duration_ms: 100 };
+    session.swipe(&swipe, &call(5000)).unwrap();
+    let failure = session.tap(&tap, &call(2000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert_eq!(touches.load(Ordering::SeqCst), 1, "the swipe may have flung it, and no fling has ended yet");
+}
+
+/// A tree says of an element whether something is over its center. One that never stops is touched ahead of that, and a
+/// button that stays just in front of it there would take the tap. So it is read again, and is a covered element when the
+/// time runs out.
+#[test]
+fn a_control_that_never_stops_takes_no_tap_where_something_is_over_it_ahead() {
+    let covered = Arc::new(AtomicBool::new(true));
+    let (touches, over) = (Arc::new(AtomicUsize::new(0)), covered.clone());
+    let touched = touches.clone();
+    let began = Instant::now();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                // It goes down by 400 pixels a second, and what is over it begins a pixel below its center.
+                let top = 200 + (began.elapsed().as_millis() * 2 / 5) as i32;
+                let (row, ahead) = (("Row", [0, top, 1080, top + 200]), ("Ahead", [0, top + 101, 1080, top + 400]));
+                let mut tree = if over.load(Ordering::SeqCst) { screen(420, &[row, ahead]) } else { screen(420, &[row]) };
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Touch as u8 => {
+                touched.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
+    assert!(node.hittable, "nothing is over its center");
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    let failure = session.tap(&tap, &call(2500)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.contains("something covers the element"), "{}", failure.message);
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+    covered.store(false, Ordering::SeqCst);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(touches.load(Ordering::SeqCst), 1, "nothing is over it where it is heading");
+}
+
+/// The device takes one point for all the taps of a double tap, and a control that never stops has left the point by the
+/// second one. So only one tap meets it on its way, and more of them wait for it to hold still.
+#[test]
+fn a_control_that_never_stops_takes_no_two_taps_in_a_row() {
+    let touches = Arc::new(AtomicUsize::new(0));
+    let touched = touches.clone();
+    let began = Instant::now();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                // It goes down by 400 pixels a second.
+                let top = 200 + (began.elapsed().as_millis() * 2 / 5) as i32;
+                let mut tree = screen(420, &[("Row", [0, top, 1080, top + 200])]);
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Touch as u8 => {
+                touched.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let twice = MultiTapParams { point: node.rect.center(), count: 2, target: Some(target) };
+    let outcome = session.multi_tap(&twice, &call(2500));
+    assert_eq!(touches.load(Ordering::SeqCst), 0, "the second tap would go where the control was");
+    let failure = outcome.unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.ends_with("the element never stopped moving"), "{}", failure.message);
+}
+
+/// What a tap ends with on a row that glides with a button just ahead of its center for 1.6 seconds, and is `later` from
+/// then on: its bits, and where its top is. The tap finds it covered where it is heading after about a second.
+fn covered_ahead_and_then(later: (u32, Option<i32>)) -> DriverFailure {
+    use protocol::bits::CLICKABLE;
+    let began = Instant::now();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| {
+            if operation != Operation::Tree as u8 {
+                return Vec::new();
+            }
+            let glides = began.elapsed() < Duration::from_millis(1600);
+            // It goes down by 400 pixels a second.
+            let top = 200 + (began.elapsed().as_millis().min(1600) * 2 / 5) as i32;
+            let (bits, top) = if glides { (CLICKABLE, top) } else { (CLICKABLE | later.0, later.1.unwrap_or(top)) };
+            let row = (bits, "android.widget.Button", "Row", [0, top, 1080, top + 200]);
+            // What is over it begins a pixel below its center while it glides, and stays where that ended.
+            let ahead = if glides { top + 101 } else { 941 };
+            let mut tree = window_of(420, &[row, (CLICKABLE, "android.widget.Button", "Ahead", [0, ahead, 1080, ahead + 300])]);
+            tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+            tree
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let failure = session.tap(&TapParams { point: node.rect.center(), target: Some(target) }, &call(2200)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    failure
+}
+
+/// What was over an element where it was heading is why it took no tap only while it is still on its way. One that the app
+/// has disabled since took none because it is disabled.
+#[test]
+fn a_control_that_was_covered_ahead_and_is_disabled_since_took_no_tap_for_being_disabled() {
+    let failure = covered_ahead_and_then((protocol::bits::ENABLED, None));
+    assert!(failure.message.ends_with("the element is disabled"), "{}", failure.message);
+}
+
+/// And one that has left the screen since took none because it is off the screen.
+#[test]
+fn a_control_that_was_covered_ahead_and_left_the_screen_since_took_no_tap_for_being_off_it() {
+    let failure = covered_ahead_and_then((0, Some(2350)));
+    assert!(failure.message.ends_with("the element is off the screen"), "{}", failure.message);
+}
+
+/// A spinner that ran for longer than a transition takes says nothing of what the app shows once it is done. That comes into
+/// the same window while the screen draws as before, and may still be on its way.
+#[test]
+fn a_screen_that_drew_on_by_itself_holds_a_tap_once_other_things_are_on_it() {
+    let (waits, loaded) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (waited, shown) = (waits.clone(), loaded.clone());
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let spinner = (0, "android.widget.ProgressBar", "", [440, 400, 640, 600]);
+                let rows = [(0, "android.widget.TextView", "Order 1", [0, 400, 1080, 500]), (0, "android.widget.TextView", "Order 2", [0, 500, 1080, 600])];
+                let open = (protocol::bits::CLICKABLE, "android.widget.Button", "Open", [0, 1000, 1080, 1100]);
+                // A view is known by its place in the list here, so two rows are other views than one spinner.
+                let mut tree = if shown.load(Ordering::SeqCst) { window_of(420, &[rows[0], rows[1], open]) } else { window_of(420, &[spinner, open]) };
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(1).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Open")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    watched(&mut session, &tree);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 0, "the spinner drew for longer than a transition takes");
+    loaded.store(true, Ordering::SeqCst);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 1, "what came in its place may still be on its way");
+}
+
+/// Looks at the screen every half second for the last one and a half, as a session does that polls it.
+fn watched(session: &mut AndroidSession, tree: &Tree) {
+    for ago in [1500, 1000, 500] {
+        session.drawing.note(tree, Instant::now() - Duration::from_millis(ago));
+    }
+}
+
+/// The device asks about the fields before it taps one. On a screen that draws on by itself a field may have left the place
+/// it was read at by then: one that never stops has, and so has one that was read twice where it turns back. So the device
+/// gets the view of such a field to tap, and none on a screen that holds still, nor for what is no field itself.
+#[test]
+fn a_field_on_a_screen_that_draws_on_is_tapped_by_its_view_and_one_on_a_still_screen_at_its_place() {
+    use protocol::bits::EDITABLE;
+    const STILL: usize = 0;
+    const DRAWS: usize = 1;
+    const MOVES: usize = 2;
+    let (state, focuses) = (Arc::new(AtomicUsize::new(STILL)), Arc::new(Mutex::new(Vec::new())));
+    let (shown, asked) = (state.clone(), focuses.clone());
+    let began = Instant::now();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| {
+            if operation == Operation::Tree as u8 {
+                let state = shown.load(Ordering::SeqCst);
+                let top = if state == MOVES { 200 + (began.elapsed().as_millis() / 5) as i32 } else { 200 };
+                let field = (EDITABLE, "android.widget.EditText", "", [0, top, 1080, top + 100]);
+                let mut tree = window_of(420, &[field, (0, "android.view.View", "Search", [0, 1000, 1080, 1100])]);
+                if state != STILL {
+                    // It drew a frame just now.
+                    tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                }
+                return tree;
+            }
+            if operation == Operation::Focus as u8 {
+                asked.lock().unwrap().push(i32::from_be_bytes(arguments[13..17].try_into().unwrap()));
+            }
+            if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let fill_of = |node: RawNode| FillParams {
+        point: node.rect.center(),
+        text: "moving field".into(),
+        sensitive: true,
+        key_delay_ms: None,
+        target: Some(NodeTarget {
+            role: node.role,
+            identifier: node.identifier,
+            label: node.label,
+            rect: node.rect,
+            parent: None,
+            secure: false,
+            bundle_id: None,
+            content: None,
+            by_identifier: false,
+        }),
+    };
+    let [_, field, bar] = tree::shown_nodes(&tree, &session.geometry).try_into().unwrap();
+    let view = field.view_id.unwrap() as i32;
+    let (field, bar) = (fill_of(field), fill_of(bar));
+    session.fill(&field, &call(5000)).unwrap();
+    state.store(DRAWS, Ordering::SeqCst);
+    let draws = session.agent.tree(false, &call(5000)).unwrap();
+    watched(&mut session, &draws);
+    session.fill(&field, &call(5000)).unwrap();
+    session.fill(&bar, &call(5000)).unwrap();
+    state.store(MOVES, Ordering::SeqCst);
+    session.fill(&field, &call(5000)).unwrap();
+    assert_eq!(*focuses.lock().unwrap(), [0, view, 0, view]);
 }
 
 #[test]

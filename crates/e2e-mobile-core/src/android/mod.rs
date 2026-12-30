@@ -26,7 +26,7 @@ use adb::{Device, Listed};
 use agent::Agent;
 pub(crate) use apksim::Apksim;
 use control::StandIn;
-use input::{Notifications, Screen, keycode};
+use input::{Drawing, Notifications, Screen, keycode};
 use protocol::{Arguments, Hello, KeyGoal, Operation, Reader, Tree};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -198,6 +198,7 @@ struct AndroidSession {
     display_switched: bool,
     /// When this session last changed something, by whatever way.
     changed_at: Instant,
+    drawing: Drawing,
     /// The apps whose name was asked for, and the name if they have one.
     app_names: HashMap<String, Option<String>>,
     /// The app this session opened and did not end since.
@@ -225,6 +226,7 @@ impl AndroidSession {
         let mut gaps = Vec::new();
         loop {
             let tree = self.agent.tree(true, call)?;
+            self.drawing.note(&tree, Instant::now());
             let now = tree::gaps(&tree);
             let is_the_apps_own = now == gaps && !now.iter().any(|gap| matches!(gap, Gap::Window(_)));
             if now.is_empty() || is_the_apps_own || started.elapsed() >= TEARS {
@@ -258,6 +260,7 @@ impl AndroidSession {
             geometry,
             display_switched: false,
             changed_at: Instant::now(),
+            drawing: Drawing::default(),
             app_names: HashMap::new(),
             opened: None,
             notifications: Notifications::default(),
@@ -390,11 +393,15 @@ impl MobileSession for AndroidSession {
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.swipe_between(params, call))
+        let outcome = self.changing(|session| session.swipe_between(params, call));
+        self.drawing.flung(Instant::now());
+        outcome
     }
 
     fn drag(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.drag_between(params, call))
+        let outcome = self.changing(|session| session.drag_between(params, call));
+        self.drawing.flung(Instant::now());
+        outcome
     }
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {

@@ -4,6 +4,7 @@ use super::device::{LinkPrompt, is_running};
 use crate::ios_tree::{self, ElementType, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled};
 use crate::types::*;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 /// Raw values of `XCUIElementType`.
@@ -303,6 +304,15 @@ pub fn drops_touches(elements: &[Element]) -> bool {
     elements.first().is_some_and(|app| app.in_transition) && (!has(TABS) || has(PUSHED) || presents(elements))
 }
 
+/// Tells the windows of an app, and what is presented or pushed in them, from any others. A view controller that comes or
+/// goes changes it at once, and an animation of a view, of which UIKit says the same, does not.
+pub fn controllers(elements: &[Element]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let holds = |element: &&Element| element.kind == WINDOW || element.class == PRESENTATION || element.class == PUSHED;
+    elements.iter().filter(holds).for_each(|holder| holder.address.hash(&mut hasher));
+    hasher.finish()
+}
+
 /// Whether some window shows a view controller over its first one.
 fn presents(elements: &[Element]) -> bool {
     let mut windows = elements.chunk_by(|_, next| next.kind != WINDOW);
@@ -531,6 +541,42 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
 
 pub fn name(kind: u16) -> &'static str {
     ElementType::from_raw(kind.into()).name()
+}
+
+/// Whether a tap at `point` goes to the element that `read` lists as its node `node`, by all that decides where a tap on
+/// it goes. What `Tree::taps` says holds for the point it names, and an element that never stops is touched ahead of that.
+/// So the element is read once more as one that takes its taps at `point`, which stays the answer only where a tap is
+/// one on it. A slider is tapped at its center whatever it says, so it is read as one that lies around `point`.
+///
+/// `Tree::taps` names the center of an element that takes no tap as well, and `point` may be that center. `hittable`
+/// tells the two apart, but not of an element that is disabled, so it is read as one that is enabled: the answer is of the
+/// tap, and not of what the element does with it.
+pub fn takes_tap_at(elements: &[Element], viewport: ViewportSize, node: usize, point: Point) -> bool {
+    let Some(at) = element_of(elements, viewport, node) else { return true };
+    let mut asked = elements.to_vec();
+    let element = &mut asked[at];
+    let Rect { x, y, .. } = element.frame;
+    if element.kind == SLIDER {
+        let center = element.frame.center();
+        element.frame = Rect { x: x + point.x - center.x, y: y + point.y - center.y, ..element.frame };
+    } else {
+        element.activation = Some(Point { x: point.x - x, y: point.y - y });
+    }
+    element.traits &= !(1 << trait_bit::NOT_ENABLED);
+    // One that is off the screen where it lies around `point` is not listed, and the node is another element then.
+    if element_of(&asked, viewport, node) != Some(at) {
+        return false;
+    }
+    let tree = read(&asked, viewport, false);
+    let reaches = tree.nodes.get(node).is_some_and(|node| node.hittable);
+    reaches && tree.taps.get(node).is_some_and(|tap| (tap.x - point.x).abs() < 0.01 && (tap.y - point.y).abs() < 0.01)
+}
+
+/// Which element `read` lists as its node `node`.
+fn element_of(elements: &[Element], viewport: ViewportSize, node: usize) -> Option<usize> {
+    let (on_screen, _) = on_screen(elements, viewport.rect());
+    let mut listed = elements.iter().enumerate().filter(|(at, element)| on_screen[*at] && element.class != SCROLL_INDICATOR);
+    listed.nth(node).map(|(at, _)| at)
 }
 
 /// Whether a user can act on the element, or needs it to place one that they can.
@@ -1043,6 +1089,7 @@ pub fn back_button(nodes: &[RawNode]) -> Option<NodeTarget> {
         secure: false,
         bundle_id: None,
         content: None,
+        by_identifier: false,
     })
 }
 
@@ -1477,6 +1524,63 @@ mod tests {
         assert_eq!(hittable, ["back", "shown", "back twin"]);
     }
 
+    /// A read says where a tap on an element goes. One that never stops is touched ahead of that, where something else
+    /// may be over it.
+    #[test]
+    fn a_point_of_an_element_takes_its_tap_only_where_nothing_is_over_it() {
+        let glider = el(2, BUTTON, "Glide", [20.0, 185.0, 350.0, 34.0]);
+        let elements = [app().as_slice(), &[glider.clone(), el(2, POPOVER, "", [300.0, 150.0, 90.0, 100.0])]].concat();
+        let tree = read(&elements, SCREEN, false);
+        let node = tree.nodes.iter().position(|node| node.label.as_deref() == Some("Glide")).unwrap();
+        let (middle, ahead) = (Point { x: 195.0, y: 202.0 }, Point { x: 330.0, y: 202.0 });
+        assert_eq!(tree.taps[node], middle);
+        assert!(takes_tap_at(&elements, SCREEN, node, middle));
+        assert!(!takes_tap_at(&elements, SCREEN, node, ahead), "the popover is over it there");
+        assert!(takes_tap_at(&[app().as_slice(), &[glider]].concat(), SCREEN, node, ahead));
+    }
+
+    /// A slider takes its taps at its center and not where it says, so it is asked about as one that has gone on to the
+    /// point. Bounds of a slider that glides under the edge of a popover.
+    #[test]
+    fn a_point_of_a_slider_takes_its_tap_only_where_nothing_is_over_it() {
+        let slider = el(2, SLIDER, "Level", [20.0, 185.0, 350.0, 34.0]);
+        let elements = [app().as_slice(), &[slider.clone(), el(2, POPOVER, "", [196.0, 150.0, 194.0, 100.0])]].concat();
+        let tree = read(&elements, SCREEN, false);
+        let node = tree.nodes.iter().position(|node| node.label.as_deref() == Some("Level")).unwrap();
+        let (middle, ahead) = (Point { x: 195.0, y: 202.0 }, Point { x: 196.6, y: 202.0 });
+        assert_eq!(tap(&tree, "Level"), Some(middle));
+        assert!(takes_tap_at(&elements, SCREEN, node, middle));
+        assert!(!takes_tap_at(&elements, SCREEN, node, ahead), "the popover is over it there");
+        assert!(takes_tap_at(&[app().as_slice(), std::slice::from_ref(&slider)].concat(), SCREEN, node, ahead));
+        // Around a point outside its list it is not listed, and the button that comes next takes its place in the tree.
+        let list = el(2, SCROLL_VIEW, "", [0.0, 100.0, 390.0, 150.0]);
+        let next = el(2, BUTTON, "Next", [20.0, 300.0, 350.0, 34.0]);
+        let elements = [app().as_slice(), &[list, Element { depth: 3, ..slider }, next]].concat();
+        let tree = read(&elements, SCREEN, false);
+        let node = tree.nodes.iter().position(|node| node.label.as_deref() == Some("Level")).unwrap();
+        assert_eq!(tap(&tree, "Next"), Some(Point { x: 195.0, y: 317.0 }));
+        assert!(!takes_tap_at(&elements, SCREEN, node, Point { x: 195.0, y: 317.0 }), "that is where a tap on the button goes");
+    }
+
+    /// A read names the center of an element that takes no tap, and the point that is asked about may be that center.
+    /// A button that says it takes its taps left of its middle, which a popover is over.
+    #[test]
+    fn the_center_of_an_element_takes_no_tap_where_something_is_over_it() {
+        let button = Element { activation: Some(Point { x: 173.4, y: 17.0 }), ..el(2, BUTTON, "Glide", [20.0, 185.0, 350.0, 34.0]) };
+        let over = el(2, POPOVER, "", [194.5, 150.0, 195.5, 100.0]);
+        let (says, center) = (Point { x: 193.4, y: 202.0 }, Point { x: 195.0, y: 202.0 });
+        let disabled = Element { traits: button.traits | 1 << trait_bit::NOT_ENABLED, ..button.clone() };
+        // One that is disabled takes no tap for that, and not for what is over it.
+        for (glider, hittable) in [(button, true), (disabled, false)] {
+            let elements = [app().as_slice(), &[glider, over.clone()]].concat();
+            let tree = read(&elements, SCREEN, false);
+            let node = tree.nodes.iter().position(|node| node.label.as_deref() == Some("Glide")).unwrap();
+            assert_eq!(tap(&tree, "Glide").is_some(), hittable);
+            assert!(takes_tap_at(&elements, SCREEN, node, says));
+            assert!(!takes_tap_at(&elements, SCREEN, node, center), "the popover is over its center");
+        }
+    }
+
     fn tap(tree: &Tree, label: &str) -> Option<Point> {
         let at = tree.nodes.iter().position(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
         tree.nodes[at].hittable.then_some(tree.taps[at])
@@ -1738,6 +1842,10 @@ mod tests {
         assert!(drops_touches(&app([switches(), vec![part(8, PUSHED)]].concat())), "pushed in a tab");
         assert!(drops_touches(&app([switches(), vec![part(2, PRESENTATION)]].concat())), "presented over the tabs");
         assert!(drops_touches(&app(vec![])), "no tabs");
+        let sheet = Element { address: "0x51".into(), ..part(2, PRESENTATION) };
+        let button = Element { address: "0x52".into(), ..part(3, "UIButton") };
+        assert_ne!(controllers(&app(vec![])), controllers(&app(vec![sheet.clone()])), "a sheet came");
+        assert_eq!(controllers(&app(vec![sheet.clone()])), controllers(&app(vec![sheet, button])), "a view of it did");
         let settled: Vec<_> = app(vec![part(2, PRESENTATION)]).into_iter().map(|part| Element { in_transition: false, ..part }).collect();
         assert!(!drops_touches(&settled));
     }

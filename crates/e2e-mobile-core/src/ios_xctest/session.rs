@@ -9,7 +9,7 @@ use crate::call::Call;
 use crate::driver::MobileSession;
 use crate::frames::{Thumbnail, wait_until_still};
 use crate::ios_tree::{NO_WAY_OUT, NO_WAY_OUT_HINT, alert_button, alert_button_by_place, cancel_button, put_behind, subtree_ends};
-use crate::settle::{BOUNDS_GAP, BoundsTracker, Seen, wait_until_in_place};
+use crate::settle::{BOUNDS_GAP, BoundsTracker, Hold, Seen, wait_until_in_place};
 use crate::types::*;
 use crate::typing::{Kept, incomplete, kept};
 use serde::Deserialize;
@@ -75,6 +75,8 @@ const DROPPED: Duration = Duration::from_secs(5);
 /// How far apart the taps of several land at most. The runner sends them as one stream, 120 ms apart, where XCTest
 /// can send one. Elsewhere each is an event of its own, which testmanagerd answers some 230 ms after its lift.
 const TAP_EVERY: Duration = Duration::from_millis(260);
+/// As long as a list goes on after a fling: one of UIKit's rests within about three seconds.
+const COASTS: Duration = Duration::from_secs(3);
 /// How long the banner of a notification that took a press may stay.
 const BANNER_LEAVES: Duration = Duration::from_secs(1);
 /// How long a system alert gets to leave after a tap on it.
@@ -120,6 +122,8 @@ pub struct Session {
     behind: Option<Vec<RawNode>>,
     /// When SpringBoard last had no banner.
     no_banner: Option<Instant>,
+    /// Until when a list that this session set going may coast.
+    coasts_until: Option<Instant>,
 }
 
 /// What an action does until the input goes out can be done again; what fails later cannot.
@@ -160,7 +164,7 @@ impl Session {
             }
             Ok(link)
         });
-        Self { client: Client::new(link, Some(restart)), host, app: None, web: false, scale, video: None, behind: None, no_banner: None }
+        Self { client: Client::new(link, Some(restart)), host, app: None, web: false, scale, video: None, behind: None, no_banner: None, coasts_until: None }
     }
 
     /// A session on a runner that may still record for a run that was killed. Nobody else ends that recording, and until
@@ -370,19 +374,42 @@ impl Session {
 
     /// The same, with the screen that it was found on.
     fn placed(&mut self, target: &NodeTarget, call: &Call) -> Outcome<(Point, RawSnapshot)> {
+        self.held(target, 1, call).map(|(hold, screen)| (hold.rect.center(), screen))
+    }
+
+    /// Where a tap reaches an element and whether it never stopped, with the screen that it was found on. More than one of
+    /// the `touches` wait for it to hold still.
+    fn held(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Hold, RawSnapshot)> {
         let system = target.bundle_id.as_deref() == Some(SPRINGBOARD);
         let mut screen = self.sight(system, call)?;
         let mut read = true;
-        let rect = wait_until_in_place(BoundsTracker::new(screen.viewport), call, || {
-            if !std::mem::take(&mut read) {
-                screen = self.sight(system, call)?;
+        let mut listed = None;
+        // A row of a list that this session flung slows down on a steady course, and a touch that met it on its way would
+        // only stop the list. So until a fling has ended no element is met on its way.
+        let coasts_until = self.coasts_until;
+        let tracker_of = |viewport| coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
+        let mut tracker = tracker_of(screen.viewport).for_touches(touches);
+        let hold = loop {
+            let hold = wait_until_in_place(tracker, call, || {
+                if !std::mem::take(&mut read) {
+                    screen = self.sight(system, call)?;
+                }
+                let found = target.find(&screen.nodes, screen.app_bundle_id.as_deref());
+                listed = found.map(|node| node.index as usize);
+                Ok(found.map(Seen::from))
+            })?;
+            // One that is met on its way is touched ahead of where it was read, and the read tells only of its center that
+            // neither the keyboard nor a bar is over it. Where one is, it is read again.
+            let hidden = hold.moves && listed.is_some_and(|node| !tree::takes_tap_at(&screen, node, hold.rect.center()));
+            if !hidden {
+                break hold;
             }
-            Ok(target.find(&screen.nodes, screen.app_bundle_id.as_deref()).map(Seen::from))
-        })?;
-        if tree::is_presented(&screen.nodes, rect) {
+            tracker = tracker_of(screen.viewport).after_cover_ahead();
+        };
+        if !hold.moves && tree::is_presented(&screen.nodes, hold.rect) {
             self.come_in(call)?;
         }
-        Ok((rect.center(), screen))
+        Ok((hold, screen))
     }
 
     /// Waits for a system alert that took a tap at `pressed` to go, and for the app under it to be in front again. An alert
@@ -456,8 +483,9 @@ impl Session {
     }
 
     /// Taps a field until it has the focus, and answers the screen then. An app that still loads loses the first tap, and a
-    /// second one on a field only moves its caret. A secret goes to the field at the point and to no other.
-    fn focus(&mut self, before: &RawSnapshot, point: Point, sensitive: bool, call: &Call) -> Outcome<RawSnapshot> {
+    /// second one on a field only moves its caret. `only` says why the text may go to the field at the point and to no
+    /// other, when it may not: it is a secret, or the field never stops, so that a neighbour may have taken its tap.
+    fn focus(&mut self, before: &RawSnapshot, point: Point, only: Option<&str>, call: &Call) -> Outcome<RawSnapshot> {
         let had = in_focus(before).map(|at| Naming::of(before, at));
         let aimed = app_of(before, before.nodes.iter().rposition(|node| node.rect.contains(point)));
         let wanted = field_at(before, point).map(|at| Naming::of(before, at));
@@ -486,8 +514,8 @@ impl Session {
             found = after_input(self.watch(FOCUS, call, focused))?;
         }
         if let Some((right, screen)) = found {
-            if sensitive && !right {
-                let why = format!("{}: a tap on the element gave another field the focus, and a secret goes to no other field", call.label());
+            if let Some(only) = only.filter(|_| !right) {
+                let why = format!("{}: a tap on the element gave another field the focus, and {only}", call.label());
                 return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, why).with_hint("fill the field that takes the focus").delivered());
             }
             return Ok(screen);
@@ -1147,7 +1175,10 @@ impl MobileSession for Session {
 
     fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let count = params.count.max(1);
-        let point = self.aim(params.point, params.target.as_ref(), call)?;
+        let point = match &params.target {
+            Some(target) => self.held(target, count, call)?.0.rect.center(),
+            None => params.point,
+        };
         // The runner taps on after the call is over, under whatever the test does next, and answers nothing until it is done.
         let (needs, left) = (TAP_EVERY * count, call.remaining());
         if needs > left {
@@ -1164,16 +1195,28 @@ impl MobileSession for Session {
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
-        self.stroke(params.from, params.to, 0, params.duration_ms, call)
+        let outcome = self.stroke(params.from, params.to, 0, params.duration_ms, call);
+        self.coasts_until = Some(Instant::now() + COASTS);
+        outcome
     }
 
     fn drag(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
         let from = self.aim(params.from, params.target.as_ref(), call)?;
-        self.stroke(from, params.to, params.hold_ms, params.duration_ms, call)
+        let outcome = self.stroke(from, params.to, params.hold_ms, params.duration_ms, call);
+        self.coasts_until = Some(Instant::now() + COASTS);
+        outcome
     }
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
-        let point = self.aim(params.point, params.target.as_ref(), call)?;
+        let (point, moves) = match &params.target {
+            Some(target) => self.held(target, 1, call).map(|(hold, _)| (hold.rect.center(), hold.moves))?,
+            None => (params.point, false),
+        };
+        let only = match (params.sensitive, moves) {
+            (true, _) => Some("a secret goes to no other field"),
+            (false, true) => Some("the element never stops, so the field that took the tap may not be it"),
+            (false, false) => None,
+        };
         let screen = self.look(call)?;
         if !is_meant(&screen, point, params) {
             let why = format!("{}: another element took the place of the field, or it no longer hides its text", call.label());
@@ -1182,7 +1225,7 @@ impl MobileSession for Session {
         if field_at(&screen, point).is_some_and(|at| screen.nodes[at].focused) {
             self.replace_text(&screen, point, params, call)?;
         } else {
-            let screen = self.focus(&screen, point, params.sensitive, call)?;
+            let screen = self.focus(&screen, point, only, call)?;
             after_input(self.replace_text(&screen, point, params, call))?;
         }
         Ok(())
@@ -1312,6 +1355,7 @@ impl MobileSession for Session {
                 secure: false,
                 bundle_id: None,
                 content: None,
+                by_identifier: false,
             };
             // An alert grows as it appears, and a tap on its first frame misses the button.
             (Some(self.place(&target, call)?), format!("a tap on \"{}\"", labels[chosen]))

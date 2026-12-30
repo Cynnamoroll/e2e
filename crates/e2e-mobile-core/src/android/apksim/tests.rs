@@ -7,9 +7,10 @@ use super::socket::Control;
 use super::tree::{FieldId, Frames, Views, cover, listed, read};
 use super::*;
 use crate::android::adb::tests::call;
-use crate::android::input::{FOCUS, keycode};
+use crate::android::input::{FOCUS, Screen, keycode};
 use crate::android::protocol::tests::Wire;
 use crate::android::protocol::{self, Arguments, Node, Operation, bits};
+use crate::android::tree::shown_nodes;
 use crate::call::CancelToken;
 use crate::driver::MobileSession;
 use serde_json::{Value, json};
@@ -1316,4 +1317,53 @@ fn an_alert_is_answered_by_the_button_of_its_dialog() {
     });
     engine.session().alert(AlertAction::Accept, &call(10_000)).unwrap();
     assert_eq!(engine.changes(), ["input tap 874 1259"]);
+}
+
+/// A tree says of a view whether something is over its center. One that never stops is touched ahead of that, and a button
+/// that stays just in front of it there would take the tap. So it is read again, and is a covered element when the time
+/// runs out, as on a device.
+#[test]
+fn a_view_that_never_stops_takes_no_tap_where_something_is_over_it_ahead() {
+    let began = Instant::now();
+    let mut frame = 0;
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => {
+            // It goes down by 400 pixels a second, and what is over it begins a pixel below its center.
+            let top = 200 + (began.elapsed().as_millis() * 2 / 5) as i32;
+            let button = |id: &str, bounds: [i32; 4]| json!({ "class": "android.widget.Button", "id": id, "shown": true, "enabled": true, "clickable": true, "bounds": bounds });
+            let display = json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 });
+            let rows = [button("row", [0, top, 1080, top + 200]), button("ahead", [0, top + 101, 1080, top + 400])];
+            let root = json!({ "class": "android.widget.FrameLayout", "shown": true, "enabled": true, "bounds": [0, 0, 1080, 2400], "children": rows });
+            let window = json!({ "name": "ViewRootImpl@1", "title": "dev.app/dev.app.Main", "type": 1, "frame": [0, 0, 1080, 2400], "focused": true, "appDisplay": display, "root": root });
+            ok(json!({ "display": display, "windows": [window] }).to_string())
+        }
+        "layers" => {
+            // It drew a frame since the last look.
+            frame += 1;
+            ok(json!({ "root": { "id": 0, "children": [{ "id": 3, "buffer": { "frame": frame } }] } }).to_string())
+        }
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let tree = Screen::read_tree(&mut session, &call(5000)).unwrap();
+    let node =
+        shown_nodes(&tree, &Screen::geometry(&session)).into_iter().find(|node| node.identifier.as_deref().is_some_and(|id| id.ends_with("row"))).unwrap();
+    assert!(node.hittable, "nothing is over its center");
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let outcome = session.tap(&TapParams { point: node.rect.center(), target: Some(target) }, &call(2500));
+    assert_eq!(engine.changes(), Vec::<String>::new(), "a tap there is one on what is over it");
+    let failure = outcome.unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.contains("something covers the element"), "{}", failure.message);
 }

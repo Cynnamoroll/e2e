@@ -513,6 +513,20 @@ pub fn is_covered_by_app(tree: &Tree, view: u32) -> bool {
     tree.windows.iter().find_map(|window| Some((window, place(window)?))).is_some_and(|(window, at)| Front::of(tree, window, holds_content).covers(at))
 }
 
+/// Whether something takes a touch at `point`, in pixels, that is meant for the node a snapshot lists as `index`: what a
+/// tree says of a tap at its center, for another point of it. A view that never stops is touched ahead of where it was read.
+/// The place in the list tells the node also where views have no name of their own, as in apksim.
+pub fn is_covered_at(tree: &Tree, index: u32, point: (i32, i32)) -> bool {
+    let mut at = index as usize;
+    for window in back_to_front(tree) {
+        if at < window.nodes.len() {
+            return Front::of(tree, window, |_| true).covers_at(at, point);
+        }
+        at -= window.nodes.len();
+    }
+    false
+}
+
 fn contains(bounds: &Bounds, (x, y): (i32, i32)) -> bool {
     (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y)
 }
@@ -586,6 +600,15 @@ fn is_drawn_over(a: usize, b: usize, nodes: &[Node], parents: &[Option<usize>]) 
         (a, b) = (up_a, up_b);
     }
     nodes[a].drawing_order > nodes[b].drawing_order
+}
+
+impl Front<'_> {
+    /// Whether another window, or a view drawn over the node at `at`, takes a touch at `point`.
+    fn covers_at(&self, at: usize, point: (i32, i32)) -> bool {
+        let Self { nodes, parents, touched, above } = self;
+        above.iter().any(|other| contains(&other.touchable, point))
+            || touched.iter().any(|other| contains(&nodes[*other].bounds, point) && is_drawn_over(*other, at, nodes, parents))
+    }
 }
 
 /// Whether the engine names a node by what is in it, which are the roles in its `NAMED_BY_CONTENT`.

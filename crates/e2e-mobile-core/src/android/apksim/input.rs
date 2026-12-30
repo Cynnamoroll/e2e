@@ -129,7 +129,7 @@ impl ApksimSession {
     }
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
         let pause = Duration::from_millis(DOUBLE_TAP_MS.into());
         for tap in 0..params.count {
             if tap > 0 {

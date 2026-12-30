@@ -270,7 +270,12 @@ bundleId?: string,
 /**
  * The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
  */
-content?: Array<string>, };
+content?: Array<string>,
+/**
+ * The element was asked for by its identifier, which no other had. Its label is then what it says and not who it is,
+ * so one that says something else by now is still the element.
+ */
+byIdentifier?: boolean, };
 
 export type NodeTargetParent = { role: string, identifier?: string, label?: string, };
 

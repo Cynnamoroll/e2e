@@ -581,6 +581,7 @@ fn a_tap_goes_where_the_element_is_once_it_holds_still() {
         secure: false,
         bundle_id: None,
         content: None,
+        by_identifier: false,
     };
     runner.session().tap(&TapParams { point: Point { x: 200.0, y: 720.0 }, target: Some(target) }, &call(5000)).unwrap();
     assert_eq!(runner.requests().pop().unwrap(), json!({ "op": "tap", "x": 200.0, "y": 320.0 }));
@@ -687,7 +688,17 @@ fn a_tap_that_answers_a_system_alert_returns_once_the_app_is_in_front_again() {
 }
 
 fn target(role: &str, identifier: &str, rect: Rect) -> NodeTarget {
-    NodeTarget { role: role.into(), identifier: Some(identifier.into()), label: None, rect, parent: None, secure: false, bundle_id: None, content: None }
+    NodeTarget {
+        role: role.into(),
+        identifier: Some(identifier.into()),
+        label: None,
+        rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    }
 }
 
 #[test]
@@ -707,6 +718,75 @@ fn a_tap_at_an_element_that_is_covered_or_disabled_goes_nowhere() {
         assert!(failure.message.contains(why), "{}", failure.message);
         assert!(runner.ops().iter().all(|op| op == "snapshot"));
     }
+}
+
+/// A button that never stops is touched ahead of where it was read, and a read tells of its center alone that the keyboard
+/// is not over it. Here it glides down at 100 points a second with its center a point above the keyboard at every read, so
+/// where it is heading is under the keys however long a read takes.
+#[test]
+fn a_tap_at_an_element_that_never_stops_goes_nowhere_while_the_keyboard_is_over_where_it_is_heading() {
+    let began = Instant::now();
+    let runner = Runner::start(move |request, _| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        let top = 100.0 + 100.0 * began.elapsed().as_secs_f64();
+        let rows = vec![json!([2, 9, 0, 0, top, 400, 44, "buy", ""]), json!([1, 19, 0, 0, top + 23.0, 400, 300, "", ""])];
+        Answer::Json(screen("com.example.shop", rows))
+    });
+    let buy = target("Button", "buy", Rect { x: 0.0, y: 100.0, width: 400.0, height: 44.0 });
+    let outcome = runner.session().tap(&TapParams { point: Point { x: 200.0, y: 122.0 }, target: Some(buy) }, &call(2200));
+    let taps: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] == "tap").collect();
+    assert_eq!(taps, Vec::<Value>::new(), "a tap there is one on the keyboard");
+    let failure = outcome.unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert_eq!(failure.message, "tap: something covers the element");
+}
+
+/// The runner takes one point for all the taps of a double tap, some 260 ms apart, and a button that never stops has left
+/// the point by the second one. So only one tap meets it on its way, and more of them wait for it to hold still.
+#[test]
+fn an_element_that_never_stops_takes_no_two_taps_in_a_row() {
+    let began = Instant::now();
+    let runner = Runner::start(move |request, _| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        // It glides down at 100 points a second.
+        let top = 100.0 + 100.0 * began.elapsed().as_secs_f64();
+        Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 0, top, 400, 44, "buy", ""])]))
+    });
+    let buy = target("Button", "buy", Rect { x: 0.0, y: 100.0, width: 400.0, height: 44.0 });
+    let outcome = runner.session().multi_tap(&MultiTapParams { point: Point { x: 200.0, y: 122.0 }, count: 2, target: Some(buy) }, &call(2200));
+    let ops = runner.ops();
+    assert!(ops.iter().all(|op| op == "snapshot"), "the second tap would go where the button was: {ops:?}");
+    let failure = outcome.unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.ends_with("the element never stopped moving"), "{}", failure.message);
+}
+
+/// A row of a list that this session flung goes on at a steady pace as it slows down, and a tap that met it on its way
+/// would only stop the list. So nothing is met on its way until a fling has ended.
+#[test]
+fn a_row_that_goes_on_after_a_swipe_is_not_met_on_its_way() {
+    let began = Instant::now();
+    let runner = Runner::start(move |request, _| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        // It goes down at 100 points a second.
+        let top = 100.0 + 100.0 * began.elapsed().as_secs_f64();
+        Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 0, top, 400, 44, "row", ""])]))
+    });
+    let mut session = runner.session();
+    session.swipe(&SwipeParams { from: Point { x: 200.0, y: 300.0 }, to: Point { x: 200.0, y: 600.0 }, duration_ms: 50 }, &call(5000)).unwrap();
+    let row = target("Button", "row", Rect { x: 0.0, y: 100.0, width: 400.0, height: 44.0 });
+    let outcome = session.tap(&TapParams { point: Point { x: 200.0, y: 122.0 }, target: Some(row) }, &call(2200));
+    let ops = runner.ops();
+    assert!(!ops.contains(&"tap".into()), "a tap on it would only stop the list: {ops:?}");
+    let failure = outcome.unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.ends_with("the element never stopped moving"), "{}", failure.message);
 }
 
 /// Under a system alert one look takes several reads, so the time ends inside one of them.
@@ -766,6 +846,37 @@ fn a_secret_never_goes_to_a_field_that_took_the_focus_from_its_own() {
     let runner = two_fields(Some(1));
     let _ = runner.session().fill(&secret(), &call(2000));
     assert!(runner.ops().contains(&"type_text".into()));
+}
+
+/// A field that glides down the screen at 100 points a second, above one that holds still. A tap gives the focus to the one
+/// that `takes` names.
+fn gliding_field(takes: &'static str) -> Runner {
+    let began = Instant::now();
+    let mut focused = "";
+    Runner::start(move |request, _| {
+        if request["op"] == "tap" {
+            focused = takes;
+        }
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        let row = |identifier: &str, y: f64| json!([2, 49, if focused == identifier { 4 } else { 0 }, 20, y, 360, 40, identifier, "", ""]);
+        Answer::Json(screen("com.example.shop", vec![row("name", 100.0 + 100.0 * began.elapsed().as_secs_f64()), row("note", 600.0)]))
+    })
+}
+
+/// A field that never stops is tapped where it is heading, and may have gone another way by then. The field that took the
+/// tap is then a neighbour, which is not one the app handed the focus on to.
+#[test]
+fn a_text_for_a_field_that_never_stops_goes_to_no_field_that_took_its_tap() {
+    let name = || FillParams { target: Some(target("TextField", "name", Rect { x: 20.0, y: 100.0, width: 360.0, height: 40.0 })), ..fill("Ada") };
+    let runner = gliding_field("note");
+    let failure = runner.session().fill(&name(), &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true), "{}", failure.message);
+    assert!(!runner.ops().contains(&"type_text".into()));
+    let runner = gliding_field("name");
+    let _ = runner.session().fill(&name(), &call(5000));
+    assert!(runner.ops().contains(&"type_text".into()), "the field itself got the focus");
 }
 
 #[test]

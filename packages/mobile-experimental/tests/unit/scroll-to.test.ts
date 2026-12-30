@@ -5,6 +5,7 @@ import { above, clipTo, regionSignature } from '../../src/scroll-to.ts';
 import type { ScreenFixture, NodeFixture } from '../helpers/screens.ts';
 import { PHONE, rawNodes, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/screens.ts';
 import { harness, openHandle, type Harness } from '../helpers/harness.ts';
+import { deviceInfo } from '../helpers/fake-driver.ts';
 import { autoAdvanceTimers, sleep } from '../helpers/engine.ts';
 
 beforeEach(autoAdvanceTimers);
@@ -145,6 +146,108 @@ describe('scrollTo on the device surface', () => {
     expect(drags).toBe(1);
   });
 
+  const ROW = 211;
+  const END = 8 * ROW;
+  const onPhone = async (): Promise<Harness> => {
+    const h = harness({ transition: 0 });
+    h.fake.list({ id: '00008110-001A2B3C4D5E6F70', name: 'iPhone', kind: 'device' });
+    await openHandle(h);
+    return h;
+  };
+  const rows = (offset: number, row: (at: number) => Partial<NodeFixture>): ScreenFixture => ({
+    ...SETTINGS_SNAPSHOT,
+    nodes: [
+      SETTINGS_NODES[0]!,
+      ...Array.from({ length: 6 }, (_, depth) => ({ depth: depth + 1, role: 'Other', rect: { x: 0, y: 300, width: PHONE.width, height: 544 } })),
+      ...Array.from({ length: 12 }, (_, at) => ({ depth: 7, role: 'Button', rect: { x: 0, y: at * ROW - offset, width: PHONE.width, height: ROW }, ...row(at) })),
+      { depth: 1, role: 'Other', rect: { x: 0, y: 0, ...PHONE } },
+    ],
+  });
+
+  it('waits out the bounce at the edge of a phone\'s list whose rows rewrite themselves, and knows them by their test ids', async () => {
+    const h = await onPhone();
+    const { root } = await h.handle.observe!({}, operation());
+    let offset = 0;
+    let drags = 0;
+    let beat = 0;
+    let bounce: number[] = [];
+    h.fake.respond('swipe', () => {
+      drags += 1;
+      bounce = offset === END ? [105, 4] : [];
+      offset = Math.min(END, offset + 2 * ROW);
+      return null;
+    });
+    h.fake.respond('snapshot', () => {
+      beat += 1;
+      return rows(offset + (bounce.shift() ?? 0), (at) => ({ label: `Row ${at}, beat ${beat}`, identifier: `row-${at}` }));
+    });
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(drags).toBe(12);
+  });
+
+  it('keeps dragging a phone\'s list that still coasts after a drag while most of the screen around it holds still', async () => {
+    const h = await onPhone();
+    const { root } = await h.handle.observe!({}, operation());
+    let offset = 10;
+    let coast: number[] = [];
+    h.fake.respond('swipe', () => {
+      coast = offset < END ? [372, 300, 250, 150, 60] : [];
+      offset = Math.min(END, offset + 2 * ROW);
+      return null;
+    });
+    h.fake.respond('snapshot', () => rows(offset - (coast.shift() ?? 0), (at) => ({ label: `Row ${at}` })));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(offset).toBe(END);
+  });
+
+  const CARDS = { x: 0, y: 100, width: PHONE.width, height: 600 };
+  const cards = (offset: number, height: number, count: number, more?: boolean): ScreenFixture => ({
+    ...SETTINGS_SNAPSHOT,
+    nodes: [
+      SETTINGS_NODES[0]!,
+      { depth: 1, role: 'Cell', label: 'Cards', rect: CARDS, ...(more === undefined ? {} : { scrollable: true, hiddenBelow: more }) },
+      ...Array.from({ length: count }, (_, at) => {
+        const y = Math.max(CARDS.y, CARDS.y + at * height - offset);
+        const bottom = Math.min(CARDS.y + CARDS.height, CARDS.y + (at + 1) * height - offset);
+        return { depth: 2, role: 'Button', label: `Card ${at}`, rect: { ...CARDS, y, height: bottom - y } };
+      }).filter(({ rect }) => rect.height > 0),
+    ],
+  });
+  const coasting = async (
+    kind: 'emulator' | 'device',
+    [height, count]: readonly [height: number, count: number],
+    [perDrag, perStep]: readonly [perDrag: number, perStep: number],
+    more: boolean,
+  ): Promise<{ readonly offset: number; readonly end: number }> => {
+    const h = harness({ platform: 'android', transition: 0 });
+    h.fake.list({ id: deviceInfo('android').id, kind });
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    const end = count * height - CARDS.height;
+    let from = 100;
+    let flungAt = Number.NEGATIVE_INFINITY;
+    const offset = (): number => Math.min(end, from + perStep * Math.floor(Math.min(1_500, Date.now() - flungAt) / 50));
+    h.fake.respond('swipe', async () => {
+      await sleep(80);
+      from = Math.min(end, offset() + perDrag);
+      flungAt = Date.now();
+      return null;
+    });
+    h.fake.respond('snapshot', () => cards(offset(), height, count, more ? offset() < end : undefined));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    return { offset: offset(), end };
+  };
+
+  it('keeps dragging a list of cards with no test ids, each as tall as the list and cut off at its edges, that still coasts when it is read', async () => {
+    const { offset, end } = await coasting('emulator', [600, 12], [50, 30], false);
+    expect(offset).toBe(end);
+  });
+
+  it.each(['emulator', 'device'] as const)('looks for no rows that change in place while the list of an Android %s says it has more below, so rows that pass by whole rows between reads do not end the scroll', async (kind) => {
+    const { offset, end } = await coasting(kind, [150, 60], [300, 150], true);
+    expect(offset).toBe(end);
+  });
+
   const list = (offset: number, hiddenBelow: boolean): ScreenFixture => {
     const base = scrolled(offset);
     return { ...base, nodes: base.nodes.map((node) => (node.label === 'Scroller' ? { ...node, scrollable: true, hiddenBelow } : node)) };
@@ -193,6 +296,63 @@ describe('scrollTo on the device surface', () => {
     const before = h.fake.calls.length;
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
     expect(h.fake.of('swipe', before)).toHaveLength(3);
+  });
+
+  it.each([
+    ['rewrite themselves at the edge', (drags: number) => scrolled(Math.min(600, drags * 300)), () => `beat ${Math.floor(Date.now() / 100)}`],
+    ['rewrite themselves in a list that says it shows its end', (drags: number) => list(Math.min(200, drags * 100), drags < 2), () => `beat ${Math.floor(Date.now() / 100)}`],
+    ['rewrite themselves about once in the time that a drag takes', (drags: number) => scrolled(Math.min(600, drags * 300)), (_drags: number, ms: number) => `beat ${Math.floor(ms / 700)}`],
+    ['rewrite the second of their two lines', (drags: number) => scrolled(Math.min(600, drags * 300)), () => `line one\nbeat ${Math.floor(Date.now() / 100)}`],
+    ['stay in place while each drag brings the next page', () => scrolled(0), (drags: number) => `page ${Math.min(3, drags)}`],
+  ] as const)('drags until a drag changes nothing but what changes without one, beside a button that pulses, with rows that %s', async (_rows, shows, says) => {
+    const h = await opened();
+    const { root } = await h.handle.observe!({}, operation());
+    let drags = 0;
+    h.fake.respond('swipe', async () => {
+      await sleep(80);
+      drags += 1;
+      return null;
+    });
+    let reads = 0;
+    const from = Date.now();
+    h.fake.respond('snapshot', () => {
+      reads += 1;
+      const base = shows(drags);
+      const nodes = base.nodes.map((node) => {
+        if (node.label === 'Scroller') return { ...node, label: `Scroller, ${says(drags, Date.now() - from)}` };
+        const grown = (reads % 3) * 0.7;
+        const { rect } = node;
+        if (node.label !== 'Back' || rect === undefined) return node;
+        return { ...node, rect: { x: rect.x - grown / 2, y: rect.y - grown / 2, width: rect.width + grown, height: rect.height + grown } };
+      });
+      return { ...base, nodes };
+    });
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(drags).toBe(6);
+  });
+
+  it.each([
+    ['says that it loads when it is first read', [', loading']],
+    ['counts up as it loads over the first two reads', [', 10%', ', 90%']],
+  ] as const)('keeps dragging a pager whose next page %s', async (_says, loading) => {
+    const h = await opened();
+    const { root } = await h.handle.observe!({}, operation());
+    let drags = 0;
+    let readsSinceDrag = 0;
+    h.fake.respond('swipe', async () => {
+      await sleep(80);
+      drags += 1;
+      readsSinceDrag = 0;
+      return null;
+    });
+    h.fake.respond('snapshot', () => {
+      const loads = drags > 0 && drags <= 3 ? (loading[readsSinceDrag] ?? '') : '';
+      readsSinceDrag += 1;
+      const says = `Page ${Math.min(3, drags)}${loads}`;
+      return { ...SETTINGS_SNAPSHOT, nodes: SETTINGS_NODES.map((node) => (node.label === 'Scroller' ? { ...node, label: says } : node)) };
+    });
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'right' }, operation());
+    expect(drags).toBe(6);
   });
 
   it('never reads a truncated capture as unchanged, so a capped tree does not end the scroll', async () => {
@@ -251,8 +411,7 @@ describe('scrollTo on the device surface', () => {
     });
     h.fake.respond('snapshot', async () => {
       await sleep(10);
-      const base = scrolled(0);
-      return { ...base, nodes: base.nodes.map((node) => (node.label === 'About' ? { ...node, label: `About ${(loaded += 1)}` } : node)) };
+      return scrolled(((loaded += 1) % 2) * 250);
     });
     const started = Date.now();
     const failure = await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(900)).catch((cause: unknown) => cause);
@@ -266,8 +425,7 @@ describe('scrollTo on the device surface', () => {
     let loaded = 0;
     h.fake.respond('snapshot', async () => {
       await sleep(60);
-      const base = scrolled(0);
-      return { ...base, nodes: base.nodes.map((node) => (node.label === 'About' ? { ...node, label: `About ${(loaded += 1)}` } : node)) };
+      return scrolled(((loaded += 1) % 2) * 250);
     });
     const before = h.fake.calls.length;
     const failure = await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(1_500)).catch((cause: unknown) => cause);

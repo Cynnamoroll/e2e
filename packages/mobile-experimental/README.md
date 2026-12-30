@@ -314,6 +314,28 @@ covers them. These parts differ:
   and `screen.tapAt()` wait until 650 ms after that read, because iOS drops
   touches on a sheet that is moving in. Without such a read they wait only for
   `transition`.
+- **Screens that never stop moving:** something that moves in a loop, such as a
+  marquee or a pulsing row, doesn't hold up an action on a control that stays in
+  place. The first action after the loop starts waits out `transition` once, and
+  the next ones go out right away. When a test leaves the device alone for more
+  than a second on Android, or three on an iOS simulator, the next action waits
+  again, for up to a second. So does an action on Android in the two and a half
+  seconds after a swipe or a drag, while a list may still be coasting, and the
+  first one after the app shows other views, such as a list in place of a
+  spinner. On an iOS
+  simulator, a change of screen that an app animates for longer than a second
+  reads as an animation that repeats, so a touch can go out before it ends, and
+  the app drops it. A control that itself keeps moving, such as a
+  button that glides back and forth, is pressed where it is heading once it has
+  moved for a second. One that moves too fast for its size, so that the press
+  could land beside it, still fails with `the element never stopped moving`. So
+  do `doubleTap()` and `tap({ count })` with more than one tap, which all go to
+  one point: they wait for the control to hold still. An
+  action on an element found by its test ID goes out
+  even when the element's own text keeps changing, such as a row with a
+  counter. `scrollTo()` reaches the edge of a list whose rows change by
+  themselves, such as rows with a timer or a pulsing dot. In `@e2e-dev/mobile`
+  those changes read as movement and it drags until the timeout.
 - **`context.foregroundApp()` on iOS** reads the device, so after
   `context.home()` it fails with `APP_NOT_OPEN` instead of naming the app the
   test opened.

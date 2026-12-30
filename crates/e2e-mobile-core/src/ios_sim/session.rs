@@ -17,7 +17,7 @@ use crate::call::{Call, CancelToken};
 use crate::driver::{Claim, MobileSession, OpenedSession};
 use crate::frames::Thumbnail;
 use crate::ios_tree::put_behind;
-use crate::settle::{self, BoundsTracker, Placement, Reach, Seen};
+use crate::settle::{self, BoundsTracker, GoingOn, Hold, Placement, Reach, Seen};
 use crate::types::*;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -36,6 +36,10 @@ const MOTION_LIMIT: Duration = Duration::from_millis(400);
 /// How long an aimed touch waits for a view controller to come or go. UIKit's own take about half a second, and one that never
 /// ends must not hold up a test.
 const TRANSITION: Duration = Duration::from_secs(3);
+
+/// How long an app may say that a view controller comes or goes before that tells an animation of a view that repeats: twice
+/// as long as UIKit's own take.
+const REPEATS: Duration = Duration::from_secs(1);
 
 /// How long a swipe back waits for the screen to come in. A push takes about half a second.
 const PUSH_LIMIT: Duration = Duration::from_millis(1000);
@@ -191,6 +195,34 @@ struct State {
     resumed: Cell<Option<Instant>>,
     /// Until when what the last swipe set in motion may go on, until a touch waited for that or the screen was seen at rest.
     in_motion: Option<Instant>,
+    /// The element that is looked for next was just met on its way where something was over it.
+    covered_ahead: bool,
+    transition: Transition,
+    /// Since when the screen went on drawing while a touch waited for it and its element held still, and every look since
+    /// found it drawing. It has an animation of its own then, which no touch waits for again.
+    draws_on: GoingOn<()>,
+}
+
+/// For how long the app has said that it is in a transition. UIKit says so while a view controller comes or goes, when the
+/// app takes no touch, and of every animation of a view as well, so an app with one that repeats says so for as long as it
+/// runs, and takes every touch all the while.
+#[derive(Default)]
+struct Transition {
+    /// Since when every look found it so with the same view controllers, which their app and a sum of them tell apart.
+    said: GoingOn<(i32, u64)>,
+}
+
+impl Transition {
+    /// Takes what a look found. View controllers that changed are on their way from then on, and so are the ones found after
+    /// nobody looked for as long as one may take.
+    fn note(&mut self, drops: bool, controllers: (i32, u64), now: Instant) {
+        self.said.note(drops, controllers, now, TRANSITION);
+    }
+
+    /// Whether the app said so for longer than a view controller takes, which only an animation that repeats does.
+    fn repeats(&self, now: Instant) -> bool {
+        self.said.lasted(REPEATS, now)
+    }
 }
 
 /// The app this session opened last, and its process. What it said behind another app is kept with it, so the next app to
@@ -263,6 +295,8 @@ struct Aim {
     upright: Point,
     /// What was on the screen then, when a target was looked up.
     look: Option<Look>,
+    /// Whether the target never stopped, so that `seen` is where it was heading.
+    moves: bool,
 }
 
 /// Sets the keyboards of a device.
@@ -385,6 +419,9 @@ impl State {
             rested: None,
             resumed: Cell::new(None),
             in_motion: None,
+            covered_ahead: false,
+            transition: Transition::default(),
+            draws_on: GoingOn::default(),
         };
         state.test_input(call)?;
         Ok(state)
@@ -463,6 +500,7 @@ impl State {
         if rests && self.quiet_for() >= AT_REST {
             self.in_motion = None;
         }
+        self.draws_on.hold(self.quiet_for() < AT_REST, Instant::now(), TRANSITION);
         self.rested = if rests { Some((self.screen.thumbnail()?, Instant::now())) } else { None };
         Ok(result)
     }
@@ -598,6 +636,7 @@ impl State {
         } else if let Some(banner) = self.banner(drawn, orientation, call)? {
             elements.list.extend(banner);
         }
+        self.transition.note(tree::drops_touches(&elements.list), (app.pid, tree::controllers(&elements.list)), Instant::now());
         Ok(Look {
             app,
             list: elements.list,
@@ -613,11 +652,16 @@ impl State {
         let started = Instant::now();
         loop {
             let look = self.look(call)?;
-            if !tree::drops_touches(&look.list) || started.elapsed() >= TRANSITION {
+            if !self.waits_for_transition(&look, started) {
                 return Ok(look);
             }
             call.wait(POLL)?;
         }
+    }
+
+    /// Whether a touch that waits since `started` has to wait on: the app drops it while a view controller comes or goes.
+    fn waits_for_transition(&self, look: &Look, started: Instant) -> bool {
+        tree::drops_touches(&look.list) && started.elapsed() < TRANSITION && !self.transition.repeats(Instant::now())
     }
 
     /// An app that is busy gets until the end of the call.
@@ -796,23 +840,29 @@ impl State {
     /// Finds where a touch goes. With a target it waits until the element is there and holds still; UIKit reports where a
     /// moving element will end up, so the screen has to be still too.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Aim> {
+        self.aim_for(point, target, 1, call)
+    }
+
+    /// The same for `touches` in a row, which all go to that one point. More than one wait for an element that never stops
+    /// to hold still: it has left the point by the second one.
+    fn aim_for(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Aim> {
         self.touch_screen_only("touch screen")?;
         let screen = self.screen.clone();
         let started = Instant::now();
-        let (orientation, (seen, look)) = facing_one_way(
+        let (orientation, (seen, look, moves)) = facing_one_way(
             call,
             || screen.orientation(),
             |orientation| {
                 let viewport = self.viewport(orientation);
                 match target {
                     Some(target) => loop {
-                        let Some((point, look)) = self.locate(target, orientation, call)? else { return Ok(None) };
+                        let Some((point, look, moves)) = self.locate(target, touches, orientation, call)? else { return Ok(None) };
                         if started.elapsed() >= PAGE_DRAWN || self.draws_page(&look.list, point, orientation)? {
-                            return Ok(Some((point, Some(look))));
+                            return Ok(Some((point, Some(look), moves)));
                         }
                         call.wait(POLL)?;
                     },
-                    None if viewport.contains(point) => Ok(Some((point, None))),
+                    None if viewport.contains(point) => Ok(Some((point, None, false))),
                     None => Err(DriverFailure::invalid_argument(format!(
                         "({}, {}) is outside the screen of {}x{} points",
                         point.x, point.y, viewport.width, viewport.height
@@ -820,7 +870,7 @@ impl State {
                 }
             },
         )?;
-        Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look })
+        Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look, moves })
     }
 
     /// Whether the screen shows anything of the web page at the point. True where there is none.
@@ -833,13 +883,17 @@ impl State {
         Ok(areas.is_empty() || self.screen.draws_in(&areas, self.scale)?)
     }
 
-    /// Where a tap reaches the target, and the look that found it there. `None` once the interface no longer faces `orientation`.
-    fn locate(&mut self, target: &NodeTarget, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look)>> {
+    /// Where a tap reaches the target, the look that found it there, and whether it never stopped. `None` once the interface
+    /// no longer faces `orientation`.
+    fn locate(&mut self, target: &NodeTarget, touches: u32, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look, bool)>> {
         let viewport = self.viewport(orientation);
         let started = Instant::now();
-        let (mut last, mut tap, mut turned) = (None, None, false);
+        let (mut last, mut tap, mut turned) = (None, None::<(Point, Rect)>, false);
+        // Which node of the tree the target is.
+        let mut listed: Option<usize> = None;
         let mut missing: Option<Instant> = None;
         let in_motion = self.in_motion.take();
+        let covered_ahead = std::mem::take(&mut self.covered_ahead);
         // Nobody watched whether the screen could be drawn on since a swipe, so `come_to_rest` has to ask.
         let rests = in_motion.is_none() && self.is_at_rest()? && self.keeps_up(call)?;
         // Nothing was drawn since the last snapshot, so the element is where that one found it.
@@ -854,12 +908,13 @@ impl State {
             if turned {
                 return Err(DriverFailure::engine("the device turned"));
             }
-            let dropped = tree::drops_touches(&look.list) && started.elapsed() < TRANSITION;
+            let dropped = state.waits_for_transition(&look, started);
             let tree = tree::read(&look.list, viewport, false);
             let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
             let found = target.find(&tree.nodes, app.as_deref());
-            tap = found.map(|node| tree.taps[node.index as usize]);
-            let seen = found.map(Seen::from);
+            listed = found.map(|node| node.index as usize);
+            tap = found.map(|node| (tree.taps[node.index as usize], node.rect));
+            let seen = found.map(|node| Seen { at: Some(tree.taps[node.index as usize]), ..Seen::from(node) });
             last = Some(look);
             if dropped {
                 return Ok(seen.map(|seen| Seen { reach: Reach::Dropped, ..seen }));
@@ -871,27 +926,50 @@ impl State {
             }
             Ok(seen)
         };
-        let still = rests || {
-            let moves = in_motion.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
-            // What a swipe set in motion draws from the moment the finger lifts. What a tap did may take a while to show.
-            let (quiet, already) = if moves.is_zero() { (AT_REST / 2, Duration::ZERO) } else { (AT_REST, self.quiet_since_action()) };
-            let params = SettleParams { quiet_ms: quiet.as_millis() as u32, timeout_ms: moves.max(MOTION_LIMIT).as_millis() as u32 };
-            self.come_to_rest(&params, already, call)?.settled
-        };
+        // Nobody may have looked for as long as a view controller takes to come.
+        self.draws_on.hold(in_motion.is_none() && self.quiet_for() < AT_REST, Instant::now(), TRANSITION);
+        let still = rests
+            || !self.draws_on.lasted(Duration::ZERO, Instant::now()) && {
+                let moves = in_motion.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
+                // What a swipe set in motion draws from the moment the finger lifts. What a tap did may take a while to show.
+                let (quiet, already) = if moves.is_zero() { (AT_REST / 2, Duration::ZERO) } else { (AT_REST, self.quiet_since_action()) };
+                let params = SettleParams { quiet_ms: quiet.as_millis() as u32, timeout_ms: moves.max(MOTION_LIMIT).as_millis() as u32 };
+                self.come_to_rest(&params, already, call)?.settled
+            };
         // What still slides can be too small a part of the screen for that to show, such as a row of cards on an iPad.
         let coasts_until = in_motion.filter(|_| self.quiet_for() < AT_REST);
-        let mut tracker = coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
+        let mut tracker = coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end)).for_touches(touches);
+        if covered_ahead {
+            tracker = tracker.after_cover_ahead();
+        }
         let began = Instant::now();
         let first = if still { read(self) } else { Ok(None) };
-        let rect = first.and_then(|first| match tracker.observe(first, began, Instant::now(), coasts_until.is_none()) {
-            Placement::Still(rect) => Ok(rect),
+        let held = first.and_then(|first| match tracker.observe(first, began, Instant::now(), coasts_until.is_none()) {
+            Placement::Still(rect) => Ok(Hold { rect, moves: false }),
             _ => settle::wait_until_in_place(tracker, call, || read(self)),
         });
         if turned {
             return Ok(None);
         }
-        rect?;
-        Ok(tap.zip(last))
+        let held = held?;
+        if !still && in_motion.is_none() {
+            self.draws_on.note(true, (), Instant::now(), TRANSITION);
+        }
+        // The point in an element that never stops goes along with it, and is still on the element as it was read.
+        let ahead = |(point, read): (Point, Rect)| match held.moves {
+            true => Point { x: point.x + held.rect.x - read.x, y: point.y + held.rect.y - read.y },
+            false => point,
+        };
+        // What a look finds in front of the element, it finds for the point as read. Where something takes the touch ahead
+        // of that, the element is read again.
+        let hidden = |(point, look): (Point, &Look)| listed.is_some_and(|node| !tree::takes_tap_at(&look.list, viewport, node, point));
+        if held.moves && tap.map(ahead).zip(last.as_ref()).is_some_and(hidden) {
+            self.covered_ahead = true;
+            // The time can run out before it is read again, which says nothing of why. What was over it is why then too.
+            let ran_out = |failure: DriverFailure| if failure.code == DriverErrorCode::Timeout { settle::covered(call) } else { failure };
+            return self.locate(target, touches, orientation, call).map_err(ran_out);
+        }
+        Ok(tap.map(ahead).zip(last).map(|(point, look)| (point, look, held.moves)))
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
@@ -956,18 +1034,18 @@ impl State {
         self.fill_field(&text, params, &focused, call)
     }
 
-    fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point)> {
-        let Aim { seen, upright, look, .. } = self.aim(params.point, params.target.as_ref(), call)?;
+    fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point, bool)> {
+        let Aim { seen, upright, look, moves, .. } = self.aim(params.point, params.target.as_ref(), call)?;
         let look = match look {
             Some(look) => look,
             None => self.look(call)?,
         };
-        Ok((look, seen, upright))
+        Ok((look, seen, upright, moves))
     }
 
     /// Gives the focus to the field at a point, which `aim_at_field` found there.
-    fn focus(&mut self, (look, seen, upright): &(Look, Point, Point), sensitive: bool, limit: Duration, call: &Call) -> Outcome<Option<Focused>> {
-        let touch = Touch { before: &look.list, at: *seen, sensitive };
+    fn focus(&mut self, (look, seen, upright, moves): &(Look, Point, Point, bool), sensitive: bool, limit: Duration, call: &Call) -> Outcome<Option<Focused>> {
+        let touch = Touch { before: &look.list, at: *seen, sensitive, moves: *moves };
         self.take_focus(&touch, limit, call, |state| state.hid.press(*upright, TAP, call))
     }
 
@@ -1759,7 +1837,7 @@ impl MobileSession for Session {
         const DOUBLE_TAP: Duration = Duration::from_millis(60);
         let params = params.clone();
         act!(self, call, |state, call| {
-            let aim = state.aim(params.point, params.target.as_ref(), call)?;
+            let aim = state.aim_for(params.point, params.target.as_ref(), params.count, call)?;
             for tap in 0..params.count {
                 if tap > 0 {
                     call.wait(DOUBLE_TAP)?;
@@ -1965,6 +2043,27 @@ mod tests {
         let fails_once = move |_| if tries.replace(tries.get() + 1) == 0 { Err(DriverFailure::engine("no answer")) } else { Ok(()) };
         let mut bar = StatusBar { fixed: true, set: Box::new(fails_once) };
         assert_eq!([bar.free().is_err(), bar.free() == Ok(true), bar.free() == Ok(false)], [true; 3], "it is freed the next time");
+    }
+
+    #[test]
+    fn an_app_in_a_transition_for_longer_than_one_takes_runs_an_animation_that_repeats() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (screen, sheet) = ((7, 1), (7, 2));
+        let mut transition = Transition::default();
+        transition.note(true, screen, at(0));
+        transition.note(true, screen, at(900));
+        assert!(!transition.repeats(at(900)), "a view controller may still be on its way");
+        assert!(transition.repeats(at(1000)));
+        transition.note(true, sheet, at(1100));
+        assert!(!transition.repeats(at(2000)), "a sheet comes in while the animation runs");
+        assert!(transition.repeats(at(2100)));
+        transition.note(false, sheet, at(2200));
+        transition.note(true, sheet, at(2300));
+        assert!(!transition.repeats(at(3200)), "the animation ended in between");
+        transition.note(true, sheet, at(5400));
+        assert!(!transition.repeats(at(6300)), "nobody looked for as long as a view controller may take");
+        assert!(transition.repeats(at(6400)));
     }
 
     #[test]

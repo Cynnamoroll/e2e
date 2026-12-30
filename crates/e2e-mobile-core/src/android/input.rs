@@ -1,12 +1,13 @@
 //! Touches, keys, and text.
 
 use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, app_of, is_covered_by_app, notifications, shown_nodes};
+use super::tree::{Geometry, alert_button, app_of, is_covered_at, is_covered_by_app, notifications, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
-use crate::settle::{BoundsTracker, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
+use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
 use crate::typing::{Kept, is_form_of, kept};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 /// A screen where nothing was drawn for this long is not in the middle of a move.
@@ -19,6 +20,57 @@ const UNSEEN: Duration = Duration::from_millis(200);
 /// A screen that draws on for longer than any transition has an animation of its own. A dialog takes some 450 ms to come in, and
 /// Android tells where it ended up a few frames after the last one, so a wait cut short finds it where it was.
 const STOPS_DRAWING: SettleParams = SettleParams { quiet_ms: 64, timeout_ms: 1_000 };
+
+/// As long as a list goes on after a fling: Android's scrollers end the fastest one within about two and a half seconds.
+const COASTS: Duration = Duration::from_millis(2_500);
+
+/// Since when every look at the screen found it drawing, with the same windows on it and the same views in them. One that
+/// draws on for longer than any transition has an animation of its own, and a touch that waited for it to stop would wait as
+/// long every time.
+#[derive(Debug, Default)]
+pub(super) struct Drawing {
+    /// Kept by a digest of the windows and their views.
+    frames: GoingOn<u64>,
+    /// Until when a list that this session set going may coast. What is drawn until then may be that list.
+    coasts_until: Option<Instant>,
+}
+
+impl Drawing {
+    /// As long as any transition takes.
+    const LONGEST: Duration = Duration::from_millis(STOPS_DRAWING.timeout_ms as u64);
+
+    /// Takes a finger that this session moved over the screen. A list it flung draws until it rests, for longer than a
+    /// transition takes, and creeps at the end: a tap then only stops it. So the time starts over, and the screen draws on by
+    /// itself no sooner than a fling ends.
+    pub(super) fn flung(&mut self, now: Instant) {
+        *self = Self { frames: GoingOn::default(), coasts_until: Some(now + COASTS) };
+    }
+
+    /// Takes what a tree shows. A window that came or went may be on its way, and so may a view that came into one: what an
+    /// app shows once its spinner is done slides or fades in while the screen draws as before. So the time starts over with
+    /// either.
+    pub(super) fn note(&mut self, tree: &Tree, now: Instant) {
+        let mut shown = DefaultHasher::new();
+        for window in &tree.windows {
+            window.id.hash(&mut shown);
+            window.nodes.iter().for_each(|node| node.view.hash(&mut shown));
+        }
+        let draws = tree.quiet_ms.is_some_and(|quiet| quiet < STOPS_DRAWING.quiet_ms);
+        self.frames.note(draws, shown.finish(), now, Self::LONGEST);
+    }
+
+    /// Takes the answer of a wait for the screen that began at `started`: one that saw it still ends the time, and one that
+    /// did not watched it draw all the while, however long that was. Nobody watched before it began, so the look before it
+    /// has to be as near to its beginning as to any other look.
+    fn waited(&mut self, result: &SettleResult, started: Instant) {
+        let now = Instant::now();
+        self.frames.hold(!result.settled, now, Self::LONGEST + now.saturating_duration_since(started));
+    }
+
+    fn goes_on(&self, now: Instant) -> bool {
+        self.coasts_until.is_none_or(|end| now >= end) && self.frames.lasted(Self::LONGEST, now)
+    }
+}
 
 /// How long an element may be missing before it counts as gone. A window that comes in can drop its elements for a moment, and
 /// an answer with time to spare lets the engine look for the element anew.
@@ -140,6 +192,27 @@ pub(super) fn millis(limit: Duration, call: &Call) -> u32 {
     limit.min(call.remaining()).as_millis() as u32
 }
 
+/// What one read of the screen says of a target.
+pub(super) struct Sighting {
+    /// Its box and whether a tap at its center reaches it, when it is there.
+    seen: Option<Seen>,
+    /// Whether nothing on the screen moved.
+    quiet: bool,
+    /// Its view, when it is a text field.
+    view: Option<u32>,
+    tree: Tree,
+    /// Which node of a snapshot of that tree it is.
+    listed: Option<u32>,
+}
+
+impl Sighting {
+    /// Whether something takes a touch at `at`, in pixels, that is meant for the target: what the tree says of a tap at its
+    /// center, for another point of it.
+    fn is_covered_at(&self, at: Point) -> bool {
+        self.listed.is_some_and(|node| is_covered_at(&self.tree, node, (at.x as i32, at.y as i32)))
+    }
+}
+
 /// A screen on which an element is looked for before input goes to it.
 pub(super) trait Screen {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree>;
@@ -154,6 +227,11 @@ pub(super) trait Screen {
 
     /// When this session last changed something, by whatever way.
     fn changed_at(&mut self) -> &mut Instant;
+
+    /// What the looks at the screen say of how long it has drawn. `None` for a screen that nothing watches.
+    fn drawing(&mut self) -> Option<&mut Drawing> {
+        None
+    }
 
     /// Adds to a failure what the session knows about it.
     fn explained(&self, failure: DriverFailure) -> DriverFailure {
@@ -174,45 +252,87 @@ pub(super) trait Screen {
 
     /// Where to act, in pixels: where a tap reaches the target, or the point as given.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Point> {
+        self.aim_for(point, target, 1, call)
+    }
+
+    /// The same for `touches` in a row, which all go to that one point.
+    fn aim_for(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Point> {
         match target {
-            Some(target) => self.aim_at(target, call),
+            Some(target) => Ok(self.aim_at(target, touches, call)?.0),
             None => Ok(self.current_geometry(call)?.pixels(point)),
         }
     }
 
+    /// What tells whether an element holds still. A row of a list that this session flung slows down on a steady course, and
+    /// a touch that met it on its way would only stop the list. So until a fling has ended no element is met on its way, and
+    /// one that creeps is still on its way.
+    fn tracker(&mut self, viewport: ViewportSize) -> BoundsTracker {
+        let coasts_until = self.drawing().and_then(|drawing| drawing.coasts_until);
+        coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end))
+    }
+
     /// Where a tap reaches the target, in pixels. A control can be listed while it still slides in, so its box has to hold
     /// still first: one read tells on a screen where nothing moves. On any other, boxes that agree are not enough, since a
-    /// window that comes in keeps its old ones for a while, and a list that coasts its last pixel takes a tap as a stop.
-    fn aim_at(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
-        let (seen, quiet) = self.place_of(target, call)?;
+    /// window that comes in keeps its old ones for a while, and a list that coasts its last pixel takes a tap as a stop. So
+    /// the screen has to stop drawing too, unless it is known to draw on by itself. There a text field comes with its view:
+    /// one that never stops, or that was read where it turns back, is somewhere else by the time a touch goes out that
+    /// something was asked about first. More than one of the `touches` wait for the control to hold still.
+    fn aim_at(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<u32>)> {
+        let began = Instant::now();
+        let mut read = self.place_of(target, call)?;
         let viewport = self.geometry().viewport();
         let now = Instant::now();
-        if quiet && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(seen, now, now, true) {
-            return Ok(self.geometry().pixels(rect.center()));
+        if read.quiet
+            && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
+        {
+            return Ok((self.geometry().pixels(rect.center()), None));
         }
-        let mut missing: Option<Instant> = seen.is_none().then(Instant::now);
+        let mut missing: Option<Instant> = read.seen.is_none().then(Instant::now);
+        // The read that found the screen in motion is the first of the two that tell whether the element is.
+        let mut first = self.tracker(viewport).for_touches(touches);
+        first.observe(read.seen, began, now, false);
+        call.wait(BOUNDS_GAP.saturating_sub(now.elapsed()))?;
+        let mut tracker = Some(first);
         loop {
-            let held = wait_until_in_place(BoundsTracker::new(viewport), call, || {
-                let seen = self.place_of(target, call)?.0;
-                if seen.is_some() {
+            let held = wait_until_in_place(tracker.take().unwrap_or_else(|| self.tracker(viewport).for_touches(touches)), call, || {
+                read = self.place_of(target, call)?;
+                if read.seen.is_some() {
                     missing = None;
                 } else if missing.get_or_insert_with(Instant::now).elapsed() >= GONE {
                     return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the element is gone from the screen", call.label())));
                 }
-                Ok(seen)
+                Ok(read.seen)
             })?;
+            let at = self.geometry().pixels(held.rect.center());
+            // One that is met on its way is touched ahead of where it was read, and the read tells only of its center that
+            // nothing is over it. Where something is, it is read again.
+            if held.moves && read.is_covered_at(at) {
+                tracker = Some(self.tracker(viewport).after_cover_ahead());
+                continue;
+            }
+            // One that never stops is gone from there by the time the screen was watched.
+            if held.moves || self.drawing().is_some_and(|drawing| drawing.goes_on(Instant::now())) {
+                return Ok((at, read.view));
+            }
             self.wait_still(&STOPS_DRAWING, call)?;
-            if self.place_of(target, call)?.0.is_some_and(|now| now.reach == Reach::Open && in_place(&held, &now.rect)) {
-                return Ok(self.geometry().pixels(held.center()));
+            if self.place_of(target, call)?.seen.is_some_and(|now| now.reach == Reach::Open && in_place(&held.rect, &now.rect)) {
+                return Ok((at, None));
             }
         }
     }
 
-    /// The target's box and whether a tap there reaches it, and whether nothing on the screen moves.
-    fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<(Option<Seen>, bool)> {
+    /// What a read of the screen says of the target.
+    fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Sighting> {
         let tree = self.read_tree(call)?;
         let quiet = self.is_quiet(&tree);
-        Ok((target.find(&shown_nodes(&tree, &self.geometry()), app_of(&tree.windows)).map(Seen::from), quiet))
+        if let Some(drawing) = self.drawing() {
+            drawing.note(&tree, Instant::now());
+        }
+        let nodes = shown_nodes(&tree, &self.geometry());
+        let found = target.find(&nodes, app_of(&tree.windows));
+        let (seen, listed) = (found.map(Seen::from), found.map(|node| node.index));
+        let view = found.filter(|node| node.editable == Some(true)).and_then(|node| node.view_id);
+        Ok(Sighting { seen, quiet, view, tree, listed })
     }
 
     /// Waits for an alert, and answers where the button is that `action` means.
@@ -228,13 +348,14 @@ pub(super) trait Screen {
                 secure: false,
                 bundle_id: None,
                 content: None,
+                by_identifier: false,
             }))
         })?;
         let button = button.ok_or_else(|| {
             DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: no alert is up", call.label()))
                 .with_hint("a dialog an app draws itself is not an alert: tap its button")
         })?;
-        self.aim_at(&button, call)
+        Ok(self.aim_at(&button, 1, call)?.0)
     }
 }
 
@@ -334,7 +455,9 @@ impl Screen for AndroidSession {
             let step = Reader::new(&answer).settled()?;
             frames += step.frames;
             if step.settled || started.elapsed() >= limit {
-                return Ok(SettleResult { settled: step.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames });
+                let result = SettleResult { settled: step.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
+                self.drawing.waited(&result, started);
+                return Ok(result);
             }
             call.check()?;
         }
@@ -342,6 +465,10 @@ impl Screen for AndroidSession {
 
     fn changed_at(&mut self) -> &mut Instant {
         &mut self.changed_at
+    }
+
+    fn drawing(&mut self) -> Option<&mut Drawing> {
+        Some(&mut self.drawing)
     }
 
     /// It is read again when another display may have come on.
@@ -370,7 +497,7 @@ impl AndroidSession {
     }
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
 
@@ -408,9 +535,14 @@ impl AndroidSession {
         {
             return self.replace_text(params, call).map_err(DriverFailure::delivered);
         }
-        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let (at, view) = match &params.target {
+            Some(target) => self.aim_at(target, 1, call)?,
+            None => (self.aim(params.point, None, call)?, None),
+        };
         let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
-        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).text(app);
+        // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
+        let followed = view.map_or(0, |view| view as i32);
+        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(followed).text(app);
         self.agent.request(Operation::Focus, &arguments, call)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_text(params, call).map_err(DriverFailure::delivered)

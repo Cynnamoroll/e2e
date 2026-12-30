@@ -320,6 +320,11 @@ fn lost_focus(call: &Call) -> DriverFailure {
         .with_hint("wait until the form is ready before the fill, and fill fields that move the focus on by themselves one at a time")
 }
 
+fn took_another(call: &Call) -> DriverFailure {
+    let message = "the element never stops, and a tap where it was heading gave another field the focus";
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: {message}", call.label())).with_hint("fill the field once it holds still")
+}
+
 pub fn needs_shift(text: &str) -> bool {
     text.chars().filter_map(us_key).any(|(_, shifted)| shifted)
 }
@@ -352,6 +357,9 @@ pub struct Touch<'a> {
     pub at: Point,
     /// Whether the field gets a secret, which may go to no other.
     pub sensitive: bool,
+    /// Whether the field never stops, so that the tap went to where it was heading. A neighbour may have taken it there, and
+    /// is not a field that the app handed the focus on to.
+    pub moves: bool,
 }
 
 impl Touch<'_> {
@@ -425,13 +433,13 @@ pub trait Keyboard: Sized {
                 // The field that had the focus before only moved (for example, a validation message shifted it).
                 return Ok(false);
             }
-            if touch.sensitive && !touch.is_for(&has_it) {
-                return Err(lost_focus(call));
+            if (touch.sensitive || touch.moves) && !touch.is_for(&has_it) {
+                return Err(if touch.sensitive { lost_focus(call) } else { took_another(call) });
             }
             (field, target) = (Some(now.clone()), has_it);
             Ok(true)
         })?;
-        let took = field.is_some() || (!touch.sensitive && keyboard_is && !keyboard_was);
+        let took = field.is_some() || (!touch.sensitive && !touch.moves && keyboard_is && !keyboard_was);
         Ok(took.then_some(Focused { field, target, newly: true }))
     }
 
@@ -1058,7 +1066,7 @@ mod tests {
             let call = Call::new("fill", Duration::from_secs(60), CancelToken::default());
             let (before, at) = (self.elements(), Point { x: 100.0, y: 25.0 });
             let params = FillParams { point: at, target: None, text: text.into(), sensitive, key_delay_ms: None };
-            let touch = Touch { before: &before, at, sensitive };
+            let touch = Touch { before: &before, at, sensitive, moves: false };
             let taps = |form: &mut Self| {
                 tap(form);
                 Ok(())
@@ -1464,12 +1472,32 @@ mod tests {
         }
     }
 
+    /// A field that never stops is tapped where it is heading. The field that has the focus after that is its neighbour when
+    /// the field went another way, and one the app chose only when the tap was on the field.
+    #[test]
+    fn a_tap_for_a_field_that_never_stops_takes_the_focus_of_no_other_field() {
+        let call = Call::new("fill", Duration::from_secs(5), CancelToken::default());
+        for (moves, takes) in [(true, 1), (true, 0), (false, 1)] {
+            let mut form = Form { focus: 9, ..Form::holding("") };
+            let before = form.shown(&call).unwrap();
+            let touch = Touch { before: &before, at: Point { x: 100.0, y: 25.0 }, sensitive: false, moves };
+            let focused = form.take_focus(&touch, Duration::ZERO, &call, |form| {
+                form.focus = takes;
+                Ok(())
+            });
+            match (moves, takes) {
+                (true, 1) => assert_eq!(focused.err().map(|failure| failure.code), Some(DriverErrorCode::ElementNotActionable)),
+                _ => assert!(focused.is_ok_and(|focused| focused.is_some_and(|focused| focused.newly)), "moves: {moves}, takes: {takes}"),
+            }
+        }
+    }
+
     #[test]
     fn a_previously_focused_field_that_only_moved_is_not_overwritten() {
         let mut form = Form::holding("keep");
         let call = Call::new("fill", Duration::from_secs(5), CancelToken::default());
         let before = form.shown(&call).unwrap();
-        let touch = Touch { before: &before, at: Point { x: 100.0, y: 125.0 }, sensitive: false };
+        let touch = Touch { before: &before, at: Point { x: 100.0, y: 125.0 }, sensitive: false, moves: false };
         let moved = form
             .take_focus(&touch, Duration::from_millis(40), &call, |form| {
                 // Tapping field B leaves focus in field A, which shifts down when a banner appears above it.

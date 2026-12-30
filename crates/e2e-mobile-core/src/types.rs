@@ -468,6 +468,11 @@ pub struct NodeTarget {
     /// The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Vec<String>>,
+    /// The element was asked for by its identifier, which no other had. Its label is then what it says and not who it is,
+    /// so one that says something else by now is still the element.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub by_identifier: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -485,33 +490,41 @@ impl NodeTarget {
     /// `app` is the snapshot's, which owns the nodes that name no other.
     pub fn is_like(&self, node: &RawNode, app: Option<&str>) -> bool {
         let is_in_app = self.bundle_id.is_none() || self.bundle_id.as_deref() == node.bundle_id.as_deref().or(app);
-        is_in_app && node.role == self.role && node.identifier == self.identifier && node.label == self.label && (node.secure || !self.secure)
+        let says_the_same = self.by_identifier || node.label == self.label;
+        is_in_app && node.role == self.role && node.identifier == self.identifier && says_the_same && (node.secure || !self.secure)
     }
 
     /// The node that is this element in a newer snapshot: the same app, role, identifier, label, and content, a password field if it
-    /// was one, and the nearest one when several match, as the rows of a list do.
+    /// was one, and the nearest one when several match, as the rows of a list do. The label is left out for an element that
+    /// was asked for by its identifier, as long as no other has that identifier by now.
     pub fn find<'a>(&self, nodes: &'a [RawNode], app: Option<&str>) -> Option<&'a RawNode> {
-        let from = self.rect.center();
-        let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
-        let nearest = |a: &&RawNode, b: &&RawNode| distance(a).total_cmp(&distance(b));
         let shows_content = |at: usize| self.content.as_ref().is_none_or(|content| content.iter().map(String::as_str).eq(content_of(&nodes[at..])));
         let matches = |node: &&RawNode| self.is_like(node, app);
         let Some(parent) = &self.parent else {
-            return nodes.iter().enumerate().filter(|(at, node)| self.is_like(node, app) && shows_content(*at)).map(|(_, node)| node).min_by(nearest);
+            return self.nearest(nodes.iter().enumerate().filter(|(at, node)| self.is_like(node, app) && shows_content(*at)).map(|(_, node)| node));
         };
         let mut scopes = Vec::new();
-        nodes
-            .iter()
-            .filter(|node| {
-                while scopes.pop_if(|(depth, _)| *depth >= node.depth).is_some() {}
-                let scoped = scopes.last().is_some_and(|(_, matched)| *matched);
-                if node.role == parent.role {
-                    scopes.push((node.depth, node.identifier == parent.identifier && node.label == parent.label));
-                }
-                scoped && !node.invisible && !node.rect.is_empty()
-            })
-            .filter(matches)
-            .min_by(nearest)
+        let scoped = nodes.iter().filter(|node| {
+            while scopes.pop_if(|(depth, _)| *depth >= node.depth).is_some() {}
+            let scoped = scopes.last().is_some_and(|(_, matched)| *matched);
+            if node.role == parent.role {
+                scopes.push((node.depth, node.identifier == parent.identifier && node.label == parent.label));
+            }
+            scoped && !node.invisible && !node.rect.is_empty()
+        });
+        self.nearest(scoped.filter(matches))
+    }
+
+    /// The nearest of the nodes that are like this element. An identifier that one element had when it was asked for may be
+    /// on a second by now, and the label is then all that tells which of them was meant: none says it, none is the element.
+    fn nearest<'a>(&self, like: impl Iterator<Item = &'a RawNode>) -> Option<&'a RawNode> {
+        let from = self.rect.center();
+        let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
+        let mut like: Vec<&RawNode> = like.collect();
+        if self.by_identifier && like.len() > 1 {
+            like.retain(|node| node.label == self.label);
+        }
+        like.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))
     }
 }
 

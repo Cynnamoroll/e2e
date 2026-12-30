@@ -240,32 +240,43 @@ final class Input {
    * Taps the point unless the field there has the focus already, and returns once a field has it. For a secret that is the
    * field at the point and no other, and it is remembered. `aimed` is the app that the point was found in, and empty when
    * that is not known. A field of another app that came to the front has nothing to do with the tap, but a search bar that is
-   * no field itself may open the search of another app.
+   * no field itself may open the search of another app. `view` is the view of a field on a screen that never stops drawing,
+   * or 0. Such a field may have left the point by the time the fields were read, so it is known by its view and tapped where
+   * it is then. Another field may be at the point by then, or get there before the tap lands, and it was not asked for: so
+   * nothing is tapped once that view is gone, and no field but that view gets the text, secret or not.
    */
-  void focus(float x, float y, int timeout, boolean sensitive, String aimed) throws Exception {
+  void focus(float x, float y, int timeout, boolean sensitive, int view, String aimed) throws Exception {
     handed = null;
     AccessibilityNodeInfo before = field();
-    if (before != null && covers(before, x, y)) {
+    if (before != null && isAt(before, x, y, view)) {
       requireOf(aimed, before);
       hand(before, sensitive);
       return;
     }
     AccessibilityNodeInfo wanted = null;
-    for (AccessibilityNodeInfo field : nodes.fields()) if (field.isVisibleToUser() && covers(field, x, y)) wanted = field;
+    for (AccessibilityNodeInfo field : nodes.fields()) if (field.isVisibleToUser() && isAt(field, x, y, view)) wanted = field;
     if (wanted != null) requireOf(aimed, wanted);
     else if (!aimed.isEmpty() && !isUp(aimed)) throw elsewhere();
-    boolean mayOpenApp = wanted == null && !sensitive;
+    boolean mayOpenApp = wanted == null && !sensitive && view == 0;
     CharSequence app = aimed;
     if (aimed.isEmpty() && !mayOpenApp) {
       AccessibilityNodeInfo tapped = wanted == null ? ui.getRootInActiveWindow() : wanted;
       app = tapped == null ? null : tapped.getPackageName();
+    }
+    if (view != 0) {
+      if (wanted == null || !wanted.refresh()) throw new Refusal(Refusal.NO_FIELD, "the field is gone from the screen");
+      Rect now = new Rect();
+      wanted.getBoundsInScreen(now);
+      x = now.exactCenterX();
+      y = now.exactCenterY();
     }
     touch(x, y, 1, 0, 0);
     long deadline = SystemClock.uptimeMillis() + timeout;
     while (true) {
       AccessibilityNodeInfo now = field();
       boolean isOfApp = now != null && (mayOpenApp || app == null || TextUtils.equals(app, now.getPackageName()));
-      if (isOfApp && (covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted))) {
+      boolean isTaken = isOfApp && (view != 0 ? now.hashCode() == view : covers(now, x, y) || now.equals(wanted) || !sensitive && !now.equals(before) && !isThere(wanted));
+      if (isTaken) {
         hand(now, sensitive);
         return;
       }
@@ -378,6 +389,11 @@ final class Input {
       focused = field;
     }
     return focused;
+  }
+
+  /** Whether a field is the one a tap is for: the one at the point, or the one that was read as `view`, whatever point it left. */
+  private static boolean isAt(AccessibilityNodeInfo field, float x, float y, int view) {
+    return view == 0 ? covers(field, x, y) : field.hashCode() == view;
   }
 
   private static boolean covers(AccessibilityNodeInfo node, float x, float y) {

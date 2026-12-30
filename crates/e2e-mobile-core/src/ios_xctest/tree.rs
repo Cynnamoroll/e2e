@@ -464,22 +464,42 @@ fn scroll_bar(node: &RawNode) -> Option<ScrollBar> {
 fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, keyboard: KeyboardInfo, behind_popover: &Range<usize>) {
     let alert = alert(nodes).map(|at| at..ends[at]);
     let bars: Vec<Bar> = (0..nodes.len()).filter_map(|at| Bar::at(nodes, ends, at, viewport)).collect();
-    // The scrollers around the current node, with their depth, frame, and whether they clip to their bounds.
-    let mut around: Vec<(u32, Rect, bool)> = Vec::new();
+    // The scrollers around the current node.
+    let mut around: Vec<Scroller> = Vec::new();
     for (at, node) in nodes.iter_mut().enumerate() {
         while around.last().is_some_and(|(outer, ..)| *outer >= node.depth) {
             around.pop();
         }
-        let center = node.rect.center();
-        let under_keyboard = matches!(keyboard, KeyboardInfo::Visible { frame } if !node.on_keyboard && frame.contains(center));
         let behind_alert = alert.as_ref().is_some_and(|alert| !alert.contains(&at));
-        let under_bar = !around.is_empty() && bars.iter().any(|bar| bar.covers(at, center));
-        let shown = !node.rect.is_empty() && viewport.contains(center) && around.iter().all(|(_, frame, clips)| !*clips || frame.contains(center));
-        node.hittable = node.enabled && shown && !under_keyboard && !behind_alert && !under_bar && !behind_popover.contains(&at);
+        let shown = is_shown_at(node, at, node.rect.center(), (viewport, keyboard), &bars, &around);
+        node.hittable = node.enabled && shown && !behind_alert && !behind_popover.contains(&at);
         if node.scrollable && !node.rect.is_empty() {
             around.push((node.depth, node.rect, !node.overflows));
         }
     }
+}
+
+/// A scroller around a node: its depth, its frame, and whether it clips to its bounds.
+type Scroller = (u32, Rect, bool);
+
+/// Whether a point of the node at `at` is on the screen with nothing of the screen's own over it: not the keyboard, nor a
+/// bar its scroller slides under, nor the edge of a scroller that cuts it off.
+fn is_shown_at(node: &RawNode, at: usize, point: Point, (viewport, keyboard): (ViewportSize, KeyboardInfo), bars: &[Bar], around: &[Scroller]) -> bool {
+    let under_keyboard = matches!(keyboard, KeyboardInfo::Visible { frame } if !node.on_keyboard && frame.contains(point));
+    let under_bar = !around.is_empty() && bars.iter().any(|bar| bar.covers(at, point));
+    let shown = !node.rect.is_empty() && viewport.contains(point) && around.iter().all(|(_, frame, clips)| !*clips || frame.contains(point));
+    shown && !under_keyboard && !under_bar
+}
+
+/// Whether a tap at `point` reaches the node at `at` as one at its center does. One that never stops is touched ahead of
+/// where it was read, and `hittable` says of its center alone that nothing is over it.
+pub fn takes_tap_at(screen: &RawSnapshot, at: usize, point: Point) -> bool {
+    let nodes = &screen.nodes;
+    let ends = subtree_ends(nodes);
+    let bars: Vec<Bar> = (0..nodes.len()).filter_map(|bar| Bar::at(nodes, &ends, bar, screen.viewport)).collect();
+    let scrolls = |outer: &usize| ends[*outer] > at && nodes[*outer].scrollable && !nodes[*outer].rect.is_empty();
+    let around: Vec<Scroller> = (0..at).filter(scrolls).map(|outer| (nodes[outer].depth, nodes[outer].rect, !nodes[outer].overflows)).collect();
+    nodes[at].hittable && is_shown_at(&nodes[at], at, point, (screen.viewport, screen.keyboard), &bars, &around)
 }
 
 /// Marks what is wholly scrolled away or off the screen, since iOS does not say so. What still shows a child is not.

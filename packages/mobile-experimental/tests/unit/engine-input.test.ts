@@ -560,7 +560,7 @@ describe('deterministic actions', () => {
     await h.handle.perform!(button!.ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('tap')).toEqual({
       point: { x: 201, y: 154 },
-      target: { role: 'PopUpButton', identifier: 'actions', label: 'Actions', rect: menu, bundleId: SETTINGS_ID },
+      target: { role: 'PopUpButton', identifier: 'actions', label: 'Actions', rect: menu, bundleId: SETTINGS_ID, byIdentifier: true },
     });
   });
 
@@ -2494,6 +2494,46 @@ describe('deterministic actions', () => {
   });
 
   it.each([
+    ['never comes to rest', 1_000, 0, false, [1_100, 100, 1_100]],
+    ['comes to rest again and again', 1_000, 0, true, [1_100, 100, 1_100]],
+    ['is still being read as the transition window ends', 1_020, 40, true, [1_200, 140, 1_200]],
+  ])('waits out one transition beside a control that never stops moving on a screen that %s, then taps a still control without waiting for it again', async (_, transition, readMs, rests, expected) => {
+    const h = harness({ transition });
+    let x: number | undefined;
+    const glider = (): NodeFixture => {
+      if (x !== undefined) x = (x + 8) % 300;
+      return { depth: 1, role: 'Button', label: 'Glider', identifier: 'glider', rect: { x: x ?? 0, y: 600, width: 72, height: 44 } };
+    };
+    let banner: NodeFixture = { depth: 1, role: 'Button', label: 'Banner', identifier: 'banner', rect: { x: 0, y: 700, width: 390, height: 44 } };
+    h.fake.respond('snapshot', async () => {
+      await sleep(readMs);
+      return settingsWith(glider(), banner);
+    });
+    if (rests) {
+      h.fake.respond('settle', async ({ quietMs }) => {
+        await sleep(quietMs);
+        return { settled: true, waitedMs: quietMs, frames: 0 };
+      });
+    }
+    await openHandle(h);
+    await sleep(transition + 100);
+    const tapsAbout = async (): Promise<number> => {
+      const startedAt = Date.now();
+      await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+      return Date.now() - startedAt;
+    };
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    x = 0;
+
+    const waits = [await tapsAbout(), await tapsAbout()];
+    banner = { ...banner, rect: { x: 0, y: 760, width: 390, height: 44 } };
+    waits.push(await tapsAbout());
+
+    expect(waits).toEqual(expected);
+    expect(h.fake.tapped().slice(-3)).toEqual(['About', 'About', 'About']);
+  });
+
+  it.each([
     ['the last of two when the read that picked it came right after an action', ['covered', 'hittable'], 1, ['covered', 'hittable']],
     ['the first of two when a node before them left after the read', ['banner', 'hittable', 'covered'], 0, ['hittable', 'covered']],
     ['the last of two when a node before them left after the read', ['banner', 'covered', 'hittable'], 1, ['covered', 'hittable']],
@@ -3392,6 +3432,29 @@ describe('a covered target', () => {
     await expect(h.handle.perform!(back.ref, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
 
     expect(h.fake.methods()).not.toContain('tap');
+  });
+
+  it('taps a node asked for by its test id after it was relabelled, and not one asked for by its label', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const relabelled = { ...SETTINGS_SNAPSHOT, nodes: SETTINGS_NODES.map((node) => (node.identifier === 'BackButton' ? { ...node, label: 'Back, 2 new' } : node)) };
+    const locatedAfterATap = async (expression: LocatorExpression): Promise<SemanticNode> => {
+      h.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
+      await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+      const node = await located(h, expression);
+      h.fake.respond('snapshot', () => relabelled);
+      return node;
+    };
+
+    const byLabel = await locatedAfterATap({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Back', exact: true } } });
+    const presses = h.fake.of('tap').length;
+    await expect(h.handle.perform!(byLabel.ref, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    expect(h.fake.of('tap')).toHaveLength(presses);
+
+    const byTestId = await locatedAfterATap(testIdQuery('BackButton'));
+    await h.handle.perform!(byTestId.ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('tap')).toMatchObject({ target: { label: 'Back, 2 new', byIdentifier: true } });
   });
 
   it('fails a covered node from an observation at once, as a step replayed from the cache', async () => {

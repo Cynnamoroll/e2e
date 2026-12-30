@@ -223,13 +223,11 @@ export class SurfaceScroll {
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
     const swipe = { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs };
     let shown = first;
-    const frames = {
-      cameToRest: (limitMs: number) => rest.cameToRestAtEdge(limitMs, input),
-      showsEdge: () => showsEdge(shown.index, region, edge),
-    };
+    const frames = { cameToRest: (limitMs: number) => rest.cameToRestAtEdge(limitMs, input) };
     await dragToEdge({
       holdMs: durationMs + gapMs,
       dragLength: Math.max(Math.abs(dx), Math.abs(dy)),
+      along: dy === 0 ? 'x' : 'y',
       springs: platform === 'ios',
       drag: async (count) => {
         for (let sent = 0; sent < count; sent += 1) {
@@ -242,6 +240,7 @@ export class SurfaceScroll {
         shown = await this.host.readScreen(operation, input);
         return signature(shown);
       },
+      showsEdge: () => showsEdge(shown.index, region, edge),
       ...(seesFrames ? { frames } : {}),
       remainingMs: () => input.remainingMs(),
       wait: (ms) => sleep(ms, signal),

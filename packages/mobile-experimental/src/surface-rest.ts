@@ -4,6 +4,7 @@ import type { ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import {
   bindNode,
+  movedBetween,
   refind,
   sameInputPolicy,
   samePlace,
@@ -87,6 +88,7 @@ export class ScreenRest {
   private replaced: StageChange = 'unknown';
   private launchAction: number | undefined;
   private launchRestUntil: number | undefined;
+  private restless: { readonly cast: string; readonly keys: Set<string> } | undefined;
   private readonly timing: RestTiming;
 
   constructor(
@@ -171,11 +173,22 @@ export class ScreenRest {
   }
 
   noteScreen(screen: Screen, keyboardCheck: boolean): void {
+    this.noteRestless(screen);
     if (this.changesLayout(screen)) this.layoutChangedAt = screen.capture.startedAt;
     this.noteStage(screen);
     this.latestScreen = screen;
     if (!keyboardCheck) this.screenReadAction = screen.capture.action;
     this.unchangedScreen = { screen, at: Date.now() };
+  }
+
+  private noteRestless(screen: Screen): void {
+    const calm = this.latestScreen;
+    const { read } = screen;
+    if (calm === undefined || !this.isPastWindow(calm.read) || read.action !== this.actions) return;
+    const moved = movedBetween(calm, screen);
+    if (moved === undefined || moved.length === 0) return;
+    if (this.restless?.cast !== read.cast) this.restless = { cast: read.cast, keys: new Set() };
+    for (const key of moved) this.restless.keys.add(key);
   }
 
   private noteStage({ read, viewport }: Screen): void {
@@ -252,6 +265,10 @@ export class ScreenRest {
     return read.action === this.actions && read.startedAt - this.lastActionAt >= SAME_SCREEN_READ_MS;
   }
 
+  private isPastWindow(read: ScreenRead): boolean {
+    return read.action === this.actions && read.startedAt - this.lastActionAt >= this.settings.transitionMs;
+  }
+
   afterChange(): RestCondition {
     const { control, launch, inPlace, afterInPlace, afterChange } = this.timing;
     if (this.launchAction === this.actions) return { quietMs: launch, notBefore: 0 };
@@ -295,9 +312,22 @@ export class ScreenRest {
       before.read.complete &&
       entry.read.complete &&
       before.read.keyboardVisible === entry.read.keyboardVisible &&
-      before.read.layout === entry.read.layout &&
+      this.changedNothing(entry, before) &&
       samePlace(entry, before.index) !== undefined;
     return unchanged ? 0 : transitionMs;
+  }
+
+  private changedNothing(entry: NodeBinding, before: Screen): boolean {
+    if (before.read.layout === entry.read.layout) return true;
+    const { latestScreen: now, restless } = this;
+    if (now?.read !== entry.read || restless?.cast !== now.read.cast) return false;
+    return movedBetween(before, now)?.every((key) => restless.keys.has(key)) === true;
+  }
+
+  private keepsMoving(before: Screen | undefined): boolean {
+    const now = this.latestScreen;
+    if (before === undefined || now === undefined || this.rest?.action === this.actions || !this.readsLastAction(before.read)) return false;
+    return before.read.layout !== now.read.layout && movedBetween(before, now) !== undefined;
   }
 
   async waitOutTransition(operation: EngineCall, budget: InputBudget, interval = this.settings.transitionMs, rest?: RestCondition): Promise<void> {
@@ -367,14 +397,30 @@ export class ScreenRest {
   ): Promise<NodeBinding> {
     let current = entry;
     let fresh = !read;
+    let moving = false;
     for (;;) {
       const wait = this.transitionWait(current);
       if (wait === 0 && fresh) return current;
+      const whole = wait >= this.settings.transitionMs;
       const rest = swipesOn ? { quietMs: this.timing.scroll, notBefore: 0 } : this.afterChange();
-      await this.waitOutTransition(operation, budget, wait, wait < this.settings.transitionMs ? undefined : rest);
+      const changed = this.latestScreen;
+      await this.waitOutTransition(operation, budget, wait, whole ? rest : undefined);
       current = await this.relocated(current, operation, budget, input, pick);
       fresh = true;
+      moving ||= whole && wait > 0 && this.keepsMoving(changed);
+      if (moving && !this.isInTransition) {
+        current = await this.watchedPastWindow(current, operation, budget, input, pick);
+        moving = false;
+      }
     }
+  }
+
+  private async watchedPastWindow(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean, pick?: PickNode): Promise<NodeBinding> {
+    const reads = this.isPastWindow(entry.read) ? 1 : 2;
+    if (budget.remainingMs() <= this.pollMs + reads * entry.read.durationMs) return entry;
+    const calm = reads === 1 ? entry : await this.relocated(entry, operation, budget, input, pick);
+    await this.link.timed('wait.stability', sleep(this.pollMs, operation.signal));
+    return this.relocated(calm, operation, budget, input, pick);
   }
 
   async steadied(

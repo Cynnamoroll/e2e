@@ -13,18 +13,27 @@ const BOUNCE_POLL_MS = 100;
 
 const REST_CAP_MS = 2_000;
 
+const MOST_DRIFT = 1;
+
+const OWN_CHANGES_AT_EDGE = 2;
+const OWN_CHANGES_UNSEEN_EDGE = 3;
+
 export const EDGE_DIRECTION: Readonly<Record<ScrollEdge, ScrollDirection>> = { top: 'up', bottom: 'down', left: 'left', right: 'right' };
 
 interface EdgeDevice {
   readonly holdMs: number;
   readonly dragLength: number;
+  readonly along: Axis;
   readonly springs: boolean;
   drag(count: number): Promise<void>;
   read(): Promise<string | undefined>;
+  showsEdge(): boolean | undefined;
   remainingMs(): number;
   wait(ms: number): Promise<void>;
-  readonly frames?: { cameToRest(limitMs: number): Promise<boolean>; showsEdge(): boolean | undefined };
+  readonly frames?: { cameToRest(limitMs: number): Promise<boolean> };
 }
+
+type Axis = 'x' | 'y';
 
 export async function dragToEdge(device: EdgeDevice, before: string | undefined): Promise<void> {
   let last = before;
@@ -49,15 +58,26 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
     let still = true;
     readMs = Date.now() - readStarted;
     const { frames } = device;
-    const atEdge = frames?.showsEdge();
+    const atEdge = frames === undefined ? undefined : device.showsEdge();
     const moreAhead = !device.springs && atEdge === false;
     if (after === last ? !moreAhead || doubted : atEdge === true || (!moreAhead && bounces(last, after, device.dragLength * MOST_BOUNCE))) {
       const waitMs = Math.min(REST_CAP_MS, device.remainingMs() - readMs);
       if (frames !== undefined && waitMs > 0 && (await frames.cameToRest(waitMs))) after = await device.read();
       else if (frames !== undefined || after !== last) ({ last: after, still } = await readStill(device, after, readMs));
     }
+    if (still && after !== last && device.showsEdge() !== false) {
+      const place = await changedInPlace(device, last, after, Math.min(REST_CAP_MS, Date.now() - dragStarted), readMs);
+      if (place?.at === 'rest') {
+        after = place.shown;
+        last = place.shown;
+      } else if (place?.at === 'move') {
+        ({ last: after, still } = await readStill(device, place.shown, readMs));
+      } else if (place !== undefined) {
+        after = place.shown;
+      }
+    }
     if (still && after !== undefined && after === last) {
-      if (doubted || frames?.showsEdge() !== false) return;
+      if (doubted || frames === undefined || device.showsEdge() !== false) return;
       doubted = true;
     } else {
       doubted = false;
@@ -72,28 +92,101 @@ async function readStill(device: EdgeDevice, first: string | undefined, readMs: 
   while (Date.now() < until && device.remainingMs() > BOUNCE_POLL_MS + readMs) {
     await device.wait(BOUNCE_POLL_MS);
     const next = await device.read();
-    if (next === last) return { last, still: true };
+    if (next === last || alike(partsOf(last), partsOf(next), device.along)) return { last: next, still: true };
     last = next;
   }
   return { last, still: false };
 }
 
+async function changedInPlace(
+  device: EdgeDevice,
+  before: string | undefined,
+  shown: string | undefined,
+  limitMs: number,
+  readMs: number,
+): Promise<{ readonly at: 'rest' | 'move' | 'changed'; readonly shown: string } | undefined> {
+  const was = partsOf(before);
+  let now = partsOf(shown);
+  if (was === undefined || now === undefined || !alike(was, now, device.along)) return undefined;
+  const started = Date.now();
+  const ownChanges = device.showsEdge() === true ? OWN_CHANGES_AT_EDGE : OWN_CHANGES_UNSEEN_EDGE;
+  const changes = now.map((fields) => fields.map((): FieldChanges => ({ count: 0, at: started, paceMs: 0 })));
+  const watchUntil = (): number => {
+    let until = started + limitMs;
+    for (const { count, at, paceMs } of changes.flat()) {
+      if (count === 1) until = Math.max(until, started + limitMs * 2);
+      else if (count > 1 && count < ownChanges) until = Math.max(until, at + paceMs * 2 + BOUNCE_POLL_MS);
+    }
+    return until;
+  };
+  let latest: string | undefined;
+  while (Date.now() < watchUntil() && device.remainingMs() > BOUNCE_POLL_MS + readMs) {
+    await device.wait(BOUNCE_POLL_MS);
+    const next = await device.read();
+    const parts = partsOf(next);
+    if (next === undefined || parts === undefined) return undefined;
+    if (!alike(now, parts, device.along)) return { at: 'move', shown: next };
+    const readAt = Date.now();
+    for (const [at, fields] of changes.entries()) {
+      for (const [part, change] of fields.entries()) {
+        if (now[at]?.[part] === parts[at]?.[part]) continue;
+        change.paceMs = readAt - change.at;
+        change.count += 1;
+        change.at = readAt;
+      }
+    }
+    now = parts;
+    latest = next;
+    if (was.every((fields, at) => fields.every((field, part) => field === parts[at]?.[part] || (changes[at]?.[part]?.count ?? 0) >= ownChanges))) return { at: 'rest', shown: next };
+  }
+  return latest === undefined ? undefined : { at: 'changed', shown: latest };
+}
+
+interface FieldChanges {
+  count: number;
+  at: number;
+  paceMs: number;
+}
+
+function partsOf(signature: string | undefined): string[][] | undefined {
+  const lines = signature?.split('\n').map((line) => line.split('\u0000'));
+  return lines?.every((fields) => fields.length === 6) === true ? lines : undefined;
+}
+
+function alike(before: readonly string[][] | undefined, after: readonly string[][] | undefined, along: Axis): boolean {
+  if (before === undefined || after?.length !== before.length) return false;
+  return before.every(([role, , , , testId, box = ''], at) => {
+    const [nowRole, , , , nowTestId, nowBox = ''] = after[at] ?? [];
+    return role === nowRole && testId === nowTestId && Math.abs(middleOf(box, along) - middleOf(nowBox, along)) <= MOST_DRIFT;
+  });
+}
+
+function middleOf(box: string, along: Axis): number {
+  const [x = 0, y = 0, width = 0, height = 0] = box.split(',').map(Number);
+  return along === 'y' ? y + height / 2 : x + width / 2;
+}
+
 function bounces(before: string | undefined, after: string | undefined, furthest: number): boolean {
   if (before === undefined || after === undefined || before === after) return false;
-  const places = new Map(before.split('\n').map(contentAndPlace));
+  const places = placesOf(before);
   const moves: number[] = [];
-  for (const [content, [x, y]] of after.split('\n').map(contentAndPlace)) {
-    const from = places.get(content);
+  for (const [who, [x, y]] of placesOf(after)) {
+    const from = places.get(who);
     const moved = from === undefined ? 0 : Math.max(Math.abs(x - from[0]), Math.abs(y - from[1]));
     if (moved > 0) moves.push(moved);
   }
   return moves.filter((moved) => moved <= furthest).length * 2 > moves.length;
 }
 
-function contentAndPlace(line: string): [content: string, place: readonly [x: number, y: number]] {
-  const at = line.lastIndexOf('\u0000');
-  const [x = 0, y = 0] = line.slice(at + 1).split(',').map(Number);
-  return [line.slice(0, at), [x, y]];
+function placesOf(signature: string): Map<string, readonly [x: number, y: number]> {
+  return new Map(signature.split('\n').map(whoAndPlace));
+}
+
+function whoAndPlace(line: string): [who: string, place: readonly [x: number, y: number]] {
+  const fields = line.split('\u0000');
+  const [role = '', , , , testId = ''] = fields;
+  const [x = 0, y = 0] = (fields.at(-1) ?? '').split(',').map(Number);
+  return [testId === '' ? fields.slice(0, -1).join('\u0000') : `${role}\u0000${testId}`, [x, y]];
 }
 
 export function regionSignature(index: readonly ProjectedNode[], region: Rect): string {
@@ -104,9 +197,14 @@ export function regionSignature(index: readonly ProjectedNode[], region: Rect): 
     if (rect.x >= region.x + region.width || rect.x + rect.width <= region.x) continue;
     if (rect.y >= region.y + region.height || rect.y + rect.height <= region.y) continue;
     const box = [rect.x, rect.y, rect.width, rect.height].map(Math.round).join(',');
-    lines.push([node.role ?? '', node.name ?? '', node.text ?? '', node.value ?? '', node.testId ?? '', box].join('\u0000'));
+    const fields = [node.role, node.name, node.text, node.value, node.testId].map(inOneField);
+    lines.push([...fields, box].join('\u0000'));
   }
   return lines.join('\n');
+}
+
+function inOneField(text: string | undefined): string {
+  return (text ?? '').replaceAll('\n', ' ').replaceAll('\u0000', ' ');
 }
 
 export function showsEdge(index: readonly ProjectedNode[], region: Rect, edge: ScrollEdge): boolean | undefined {
