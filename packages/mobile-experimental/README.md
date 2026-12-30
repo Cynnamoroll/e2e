@@ -68,6 +68,17 @@ them.
 | `E2E_IOS_BUNDLE_PREFIX` | Start of the runner's bundle ids. Default: `dev.e2e.` and the team id in lowercase |
 | `E2E_IOS_ALLOW_PROVISIONING_UPDATES` | `1` or `true` lets Xcode register the phone and create provisioning profiles in the team's account. Off by default |
 
+A recording of a physical device is made from screenshots, so it has fewer
+frames a second than a simulator's: about 7 on an iPhone 16.
+
+The taps of `doubleTap()` and `tap({ count })` land about 120 ms apart on a
+physical iPhone or iPad, measured on iOS 27. Where XCTest cannot send
+them as one event, each tap is an event of its own, and they land about 260 ms
+apart: too slow for a double tap recognizer that waits 200 ms for the second
+tap, as the one of react-native-gesture-handler does by default. A count fails
+before the first tap when 260 ms a tap does not fit in the call's timeout, and
+says how long it can take: raise `timeout` for it.
+
 ### iOS locators
 
 The tabs at the top of an iPad are `tab`s in locators, as the ones at the bottom
@@ -270,8 +281,9 @@ covers them. These parts differ:
 - **Links into a closed app:** `screen.navigate()` starts the app with the link
   itself, so the app builds the screens behind the linked one. An iOS simulator
   does this for a custom scheme the app declares, when the target has no launch
-  arguments. Otherwise, and on a physical iPhone, the app starts first and then
-  gets the link.
+  arguments. A physical iPhone does it for every link, with or without launch
+  arguments: a web link goes to the app too, and not to the browser. Otherwise
+  the app starts first and then gets the link.
 - **Crashed apps on Android:** `app.open()` and `screen.navigate()` restart an app
   that shows its crash dialog, with the target's launch arguments and
   permissions.

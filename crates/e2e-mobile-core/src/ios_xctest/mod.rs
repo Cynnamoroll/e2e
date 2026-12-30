@@ -51,7 +51,7 @@ impl MobileBackend for IosXctest {
             if place.is_phone() { Arc::new(devicectl::Devicectl { udid: place.udid.clone() }) } else { Arc::new(simctl::Simctl { udid: place.udid.clone() }) };
         let launcher = self.launcher.clone();
         let start = move |call: &Call| Ok(launcher.open(&place, call)?.link);
-        let session = session::Session::new(link, greeting.scale, host, start);
+        let session = session::Session::open(link, greeting.scale, host, start, call)?;
         Ok(OpenedSession { device, unit: CoordinateUnit::Pt, scale: greeting.scale, session: Box::new(session) })
     }
 

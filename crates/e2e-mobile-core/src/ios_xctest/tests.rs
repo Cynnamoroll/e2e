@@ -9,7 +9,7 @@ use crate::driver::MobileSession;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -807,14 +807,14 @@ fn a_text_for_an_app_never_goes_to_a_field_of_the_alert_over_it() {
     assert_eq!(inputs, ["tap"]);
 }
 
-/// Counts how often an app was started.
+/// Counts how often an app was started. With `true` its tools hand an app that they start anew its link, as a phone's do.
 #[derive(Default)]
-struct Mac(AtomicUsize);
+struct Mac(AtomicUsize, bool);
 
 impl Host for Mac {
-    fn launch(&self, _: &AppOpenParams, _: &str, _: &Call) -> Outcome<()> {
+    fn launch(&self, params: &AppOpenParams, _: &str, _: &Call) -> Outcome<bool> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(self.1 && params.relaunch && params.url.is_some())
     }
 
     fn terminate(&self, _: &str, _: &Call) -> Outcome<()> {
@@ -832,6 +832,183 @@ impl Host for Mac {
     fn list_apps(&self, _: &Call) -> Outcome<Vec<InstalledAppInfo>> {
         Ok(Vec::new())
     }
+}
+
+/// A runner that recorded `film`, and answers its first `silent` stops with nothing.
+fn recording(film: Vec<u8>, silent: usize) -> Runner {
+    let mut stops = 0;
+    Runner::start(move |request, _| match request["op"].as_str() {
+        Some("video_stop") if stops < silent => {
+            stops += 1;
+            Answer::Silence
+        }
+        Some("video_stop") => Answer::Json(json!({ "durationMs": 1200, "bytes": film.len() })),
+        Some("video_read") => {
+            let from = request["offset"].as_u64().unwrap() as usize;
+            let most = request["length"].as_u64().unwrap() as usize;
+            Answer::Bytes(film[from..(from + most).min(film.len())].to_vec())
+        }
+        _ => Answer::Json(Value::Null),
+    })
+}
+
+fn video_at(name: &str) -> VideoStartParams {
+    let path = std::env::temp_dir().join(format!("e2e-xctest-{}-{name}.mp4", std::process::id()));
+    VideoStartParams { path: path.to_string_lossy().into_owned(), show_touches: true }
+}
+
+#[test]
+fn a_recording_is_copied_from_the_device_part_by_part() {
+    let film: Vec<u8> = (0..9 << 20).map(|at| (at % 251) as u8).collect();
+    let runner = recording(film.clone(), 0);
+    let mut session = runner.session();
+    let video = video_at("parts");
+    session.start_video(&video, &call(5000)).unwrap();
+    assert_eq!(session.start_video(&video, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "one recording at a time");
+    let stopped = session.stop_video(&call(20_000)).unwrap();
+    assert_eq!(stopped, VideoStopResult { path: video.path.clone(), duration_ms: 1200.0 });
+    assert!(std::fs::read(&video.path).unwrap() == film, "the file is the one on the device");
+    std::fs::remove_file(&video.path).unwrap();
+    let requests = runner.requests();
+    assert_eq!(requests[0], json!({ "op": "video_start", "showTouches": true }));
+    let ops: Vec<&str> = requests.iter().filter_map(|request| request["op"].as_str()).filter(|op| *op != "ping").collect();
+    assert_eq!(ops, ["video_start", "video_stop", "video_read", "video_read", "video_read", "video_discard"]);
+    assert_eq!(session.stop_video(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "it is over");
+}
+
+#[test]
+fn a_recording_whose_stop_ran_out_of_time_is_there_for_the_next_one() {
+    let runner = recording(b"a film".to_vec(), 1);
+    let mut session = runner.session();
+    let video = video_at("late");
+    session.start_video(&video, &call(5000)).unwrap();
+    let failure = session.stop_video(&call(300)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Timeout, false));
+    assert!(!std::path::Path::new(&video.path).exists(), "a part of a file is none");
+    assert_eq!(session.stop_video(&call(5000)).unwrap().duration_ms, 1200.0);
+    assert_eq!(std::fs::read(&video.path).unwrap(), b"a film");
+    std::fs::remove_file(&video.path).unwrap();
+}
+
+#[test]
+fn a_recording_that_the_runner_lost_is_over_and_says_so() {
+    let runner = Runner::start(|request, _| match request["op"].as_str() {
+        Some("video_stop") => Answer::Refuse("INVALID_ARGUMENT", false),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let video = video_at("lost");
+    session.start_video(&video, &call(5000)).unwrap();
+    let failure = session.stop_video(&call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::InvalidArgument, true));
+    assert!(!std::path::Path::new(&video.path).exists());
+    assert_eq!(session.stop_video(&call(5000)).unwrap_err().message, "no recording runs");
+    let nowhere = VideoStartParams { path: "/no/such/folder/film.mp4".into(), show_touches: false };
+    assert_eq!(session.start_video(&nowhere, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+    assert_eq!(runner.ops().iter().filter(|op| *op == "video_start").count(), 1, "nothing starts for a file that cannot be written");
+}
+
+#[test]
+fn a_recording_that_nobody_stopped_ends_when_its_session_closes_and_when_the_next_one_opens() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    session.close(&call(5000)).unwrap();
+    assert!(runner.ops().is_empty(), "a session that records nothing closes without a word");
+    session.start_video(&video_at("left"), &call(5000)).unwrap();
+    session.close(&call(0)).unwrap();
+    assert_eq!(runner.ops(), ["video_start", "video_discard"], "a call that is over closes the session all the same");
+    drop(session);
+    let gone = |_: &Call| Err(DriverFailure::engine("it stays gone").retryable());
+    Session::open(runner.link(), 3.0, Arc::new(Mac::default()), gone, &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["video_discard"], "a run that was killed closed nothing");
+}
+
+#[test]
+fn taps_that_the_call_has_no_time_for_are_refused_before_the_first() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let taps = |count| MultiTapParams { point: Point { x: 10.0, y: 20.0 }, count, target: None };
+    let failure = session.multi_tap(&taps(30), &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    let said =
+        failure.message.strip_prefix("tap: 30 taps can take 7800 ms on this device, and ").and_then(|rest| rest.strip_suffix(" ms of the timeout are left"));
+    assert!(said.is_some_and(|left| left.parse::<u64>().is_ok_and(|left| left <= 5000)), "{}", failure.message);
+    assert_eq!(failure.hint.as_deref(), Some("raise the timeout"));
+    assert!(runner.ops().is_empty(), "no tap went out");
+    session.multi_tap(&taps(10), &call(5000)).unwrap();
+    assert_eq!(runner.requests(), [json!({ "op": "multi_tap", "x": 10.0, "y": 20.0, "count": 10 })]);
+}
+
+#[test]
+fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front() {
+    let runner = Runner::start(|request, count| match request["op"].as_str() {
+        Some("foreground_app") if count < 2 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),
+        Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    session.close_app("com.example.shop", &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["foreground_app", "foreground_app", "foreground_app"]);
+    assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
+}
+
+#[test]
+fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
+    const APP: &str = "com.example.shop";
+    let home = Runner::start(|request, _| match request["op"].as_str() {
+        Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
+        _ => Answer::Json(Value::Null),
+    });
+    // A runner that is gone by the time the app is closed: it leaves the first request after that unanswered, and its port.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() }, token: TOKEN.into() };
+    let gone = Arc::new(AtomicBool::new(false));
+    let leaves = Arc::clone(&gone);
+    std::thread::spawn(move || {
+        let mut answer = |request: &Value, _: usize| match request["op"].as_str() {
+            _ if leaves.load(Ordering::SeqCst) => Answer::Hang,
+            Some("snapshot") => Answer::Json(screen(APP, vec![])),
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        };
+        for stream in listener.incoming().flatten() {
+            serve(stream, &channel().0, &mut 0, &mut answer);
+            if leaves.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+    });
+    let (mac, again) = (Arc::new(Mac::default()), home.link());
+    let mut session = Session::new(first, 3.0, mac.clone(), move |_: &Call| Ok(again.clone()));
+    let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: true, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(5000)).unwrap();
+    assert_eq!(mac.0.load(Ordering::SeqCst), 1);
+    gone.store(true, Ordering::SeqCst);
+    session.close_app(APP, &call(5000)).unwrap();
+    assert_eq!(mac.0.load(Ordering::SeqCst), 1, "the runner started again, and did not start the app that was closed");
+    assert_eq!(home.ops(), ["foreground_app"]);
+}
+
+#[test]
+fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
+    const APP: &str = "com.example.shop";
+    let opened = |starts_with_link: bool, relaunch: bool| {
+        let runner = Runner::start(|request, _| match request["op"].as_str() {
+            Some("snapshot") => Answer::Json(screen(APP, vec![])),
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+            _ => Answer::Json(Value::Null),
+        });
+        let mac = Arc::new(Mac(AtomicUsize::new(0), starts_with_link));
+        let mut session = Session::new(runner.link(), 3.0, mac.clone(), |_: &Call| Err(DriverFailure::engine("it stays gone").retryable()));
+        let url = Some("shop://orders/42?ref=cold".into());
+        let open = AppOpenParams { bundle_id: Some(APP.into()), url, relaunch, arguments: vec![], environment: Default::default() };
+        session.open_app(&open, &call(5000)).unwrap();
+        (mac.0.load(Ordering::SeqCst), runner.ops().iter().filter(|op| *op == "open_url").count())
+    };
+    // How often the app was started, and how often the runner opened the link in it.
+    assert_eq!(opened(true, true), (1, 0), "the app started with the link, which is then its first");
+    assert_eq!(opened(false, true), (1, 1), "a simulator's tools start an app with no link");
+    assert_eq!(opened(true, false), (0, 1), "an app that may run is not started");
 }
 
 #[test]

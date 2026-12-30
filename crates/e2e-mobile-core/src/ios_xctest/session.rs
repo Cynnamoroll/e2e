@@ -1,6 +1,7 @@
 //! One open device behind a runner: every decision about where to tap, when to wait, and what a gesture means is here,
 //! and the runner only carries it out.
 
+use super::build::scratch;
 use super::client::{Client, Effect, Link, Restart};
 use super::protocol::Reply;
 use super::tree::{self, Capture, SPRINGBOARD};
@@ -14,6 +15,8 @@ use crate::typing::{Kept, incomplete, kept};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -65,11 +68,19 @@ const ALERT: Duration = Duration::from_secs(2);
 const CHANGE: Duration = Duration::from_millis(1500);
 /// What is good enough to compare two frames.
 const MOTION_QUALITY: f64 = 0.4;
+/// The most of a recording in one answer, so that neither side holds a long one in memory.
+const VIDEO_PART: usize = 4 << 20;
+/// How long the runner may take to drop a recording that was read.
+const DROPPED: Duration = Duration::from_secs(5);
+/// How far apart the taps of several land at most. The runner sends them as one stream, 120 ms apart, where XCTest
+/// can send one. Elsewhere each is an event of its own, which testmanagerd answers some 230 ms after its lift.
+const TAP_EVERY: Duration = Duration::from_millis(260);
 
 /// What Xcode's tools do on the Mac that holds the device, and the runner cannot.
 pub trait Host: Send + Sync {
-    /// Starts an app or brings it to the front.
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()>;
+    /// Starts an app or brings it to the front. `true` when the app got the link of `params` to start with, so it is not
+    /// opened once more.
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool>;
     /// Ends an app; one that does not run is left at that.
     fn terminate(&self, bundle_id: &str, call: &Call) -> Outcome<()>;
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo>;
@@ -94,6 +105,8 @@ pub struct Session {
     web: bool,
     /// Screen pixels per point.
     scale: f64,
+    /// Where the recording that runs on the device goes once it is stopped.
+    video: Option<PathBuf>,
 }
 
 /// What an action does until the input goes out can be done again; what fails later cannot.
@@ -134,7 +147,22 @@ impl Session {
             }
             Ok(link)
         });
-        Self { client: Client::new(link, Some(restart)), host, app: None, web: false, scale }
+        Self { client: Client::new(link, Some(restart)), host, app: None, web: false, scale, video: None }
+    }
+
+    /// A session on a runner that may still record for a run that was killed. Nobody else ends that recording, and until
+    /// the runner ends it takes screenshots, which slows every read of this session.
+    pub fn open(link: Link, scale: f64, host: Arc<dyn Host>, start: impl FnMut(&Call) -> Outcome<Link> + Send + 'static, call: &Call) -> Outcome<Self> {
+        let mut session = Self::new(link, scale, host, start);
+        session.discard_video(call)?;
+        Ok(session)
+    }
+
+    /// Ends the recording on the device and drops its file. Nothing changes when this is asked twice, so it is sent again
+    /// when its answer is lost.
+    fn discard_video(&mut self, call: &Call) -> Outcome<()> {
+        self.video = None;
+        self.client.send(Effect::Read, json!({ "op": "video_discard" }), call).map(drop)
     }
 
     /// Forgets an app that was ended or removed, which a failure may have done all the same.
@@ -145,6 +173,16 @@ impl Session {
             self.client.restore = None;
         }
         outcome
+    }
+
+    /// Waits until an app that was ended is no longer the one in front. The device names it for a moment after its process
+    /// is gone, and what is asked of the app in front in that moment goes to no process at all.
+    fn wait_until_left(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
+        let left = call.until(CHANGE, BOUNDS_GAP, || {
+            let front: Front = self.read(json!({ "op": "foreground_app" }), call)?;
+            Ok((front.bundle_id != bundle_id).then_some(()))
+        });
+        after_input(left)?.ok_or_else(|| DriverFailure::engine(format!("{}: {bundle_id} was ended and stayed in front", call.label())).delivered())
     }
 
     fn read<T: serde::de::DeserializeOwned>(&mut self, request: Value, call: &Call) -> Outcome<T> {
@@ -573,6 +611,60 @@ impl Session {
     fn image(&mut self, jpeg: Option<f64>, call: &Call) -> Outcome<Vec<u8>> {
         Ok(self.client.send(Effect::Read, json!({ "op": "screenshot", "jpeg": jpeg }), call)?.blob)
     }
+
+    /// Ends the recording on the device and copies its file here, whole or not at all. The runner keeps the file until it
+    /// is told to drop it, so all of this can be asked again.
+    fn fetch_video(&mut self, path: &Path, call: &Call) -> Outcome<VideoStopResult> {
+        let recorded: Recorded = self.read(json!({ "op": "video_stop" }), call)?;
+        let scratch = scratch(path);
+        let copied = (|| {
+            let mut file = std::fs::File::create(&scratch).map_err(|error| unwritable(path, &error))?;
+            let mut offset = 0;
+            while offset < recorded.bytes {
+                let request = json!({ "op": "video_read", "offset": offset, "length": VIDEO_PART.min(recorded.bytes - offset) });
+                let part = self.client.send(Effect::Read, request, call)?.blob;
+                if part.is_empty() {
+                    return Err(DriverFailure::engine(format!(
+                        "{}: the recording on the device ends after {offset} of {} bytes",
+                        call.label(),
+                        recorded.bytes
+                    )));
+                }
+                file.write_all(&part).map_err(|error| unwritable(path, &error))?;
+                offset += part.len();
+            }
+            drop(file);
+            std::fs::rename(&scratch, path).map_err(|error| unwritable(path, &error))
+        })();
+        if copied.is_err() {
+            let _ = std::fs::remove_file(&scratch);
+        }
+        copied.map(|()| VideoStopResult { path: path.to_string_lossy().into_owned(), duration_ms: recorded.duration_ms })
+    }
+}
+
+/// What the runner answers to `video_stop`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Recorded {
+    duration_ms: f64,
+    bytes: usize,
+}
+
+fn unwritable(path: &Path, error: &std::io::Error) -> DriverFailure {
+    DriverFailure::engine(format!("the recording could not be written to {}: {error}", path.display()))
+}
+
+/// Where a recording goes: a file of its own in a folder that is there.
+fn video_file(path: &str) -> Outcome<PathBuf> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() || !path.parent().is_some_and(Path::is_dir) {
+        return Err(DriverFailure::invalid_argument(format!("{} is not an absolute path in a directory that exists", path.display())));
+    }
+    if path.is_dir() {
+        return Err(DriverFailure::invalid_argument(format!("{} is a directory", path.display())));
+    }
+    Ok(path)
 }
 
 /// The text field at a point: the innermost, or the one with the focus around it.
@@ -822,8 +914,12 @@ fn drag_start(screen: &RawSnapshot, keyboard: Rect) -> Option<Point> {
 }
 
 impl MobileSession for Session {
-    /// The runner stays, so the next session on the device starts in a millisecond; it ends itself when none comes.
-    fn close(&mut self, _call: &Call) -> Outcome<()> {
+    /// The runner stays, so the next session on the device starts in a millisecond; it ends itself when none comes. A
+    /// recording that nobody stopped would go on in it, and the next session ends one that is still there.
+    fn close(&mut self, call: &Call) -> Outcome<()> {
+        if self.video.is_some() {
+            let _ = self.discard_video(&call.cleanup(DROPPED));
+        }
         Ok(())
     }
 
@@ -837,11 +933,12 @@ impl MobileSession for Session {
         };
         let fresh = params.relaunch || !params.arguments.is_empty() || !params.environment.is_empty();
         let mut acted = false;
+        let mut linked = false;
         if fresh || params.url.is_none() {
-            self.host.launch(params, bundle_id, call)?;
+            linked = self.host.launch(params, bundle_id, call)?;
             acted = true;
         }
-        if let Some(url) = params.url.as_deref() {
+        if let Some(url) = params.url.as_deref().filter(|_| !linked) {
             let opened = self.act(json!({ "op": "open_url", "url": url, "app": bundle_id }), call);
             after(acted, opened)?;
         }
@@ -854,8 +951,10 @@ impl MobileSession for Session {
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let closed = self.host.terminate(bundle_id, call);
-        self.forget(bundle_id, closed)
+        let ended = self.host.terminate(bundle_id, call);
+        // A runner that has to start again for the wait would bring back the app it still has to restore.
+        self.forget(bundle_id, ended)?;
+        self.wait_until_left(bundle_id, call)
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
@@ -917,8 +1016,16 @@ impl MobileSession for Session {
     }
 
     fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
+        let count = params.count.max(1);
         let point = self.aim(params.point, params.target.as_ref(), call)?;
-        self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": params.count.max(1) }), call).map(drop)
+        // The runner taps on after the call is over, under whatever the test does next, and answers nothing until it is done.
+        let (needs, left) = (TAP_EVERY * count, call.remaining());
+        if needs > left {
+            let short =
+                format!("{}: {count} taps can take {} ms on this device, and {} ms of the timeout are left", call.label(), needs.as_millis(), left.as_millis());
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
+        }
+        self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": count }), call).map(drop)
     }
 
     fn long_press(&mut self, params: &LongPressParams, call: &Call) -> Outcome<()> {
@@ -1122,6 +1229,32 @@ impl MobileSession for Session {
 
     fn write_clipboard(&mut self, text: &str, call: &Call) -> Outcome<()> {
         self.act(json!({ "op": "clipboard_write", "text": text }), call).map(drop)
+    }
+
+    /// The runner records, since nothing on the Mac sees a phone's screen: it encodes screenshots as it takes them.
+    fn start_video(&mut self, params: &VideoStartParams, call: &Call) -> Outcome<()> {
+        if self.video.is_some() {
+            return Err(DriverFailure::invalid_argument("a recording already runs").with_hint("stop it first"));
+        }
+        let path = video_file(&params.path)?;
+        let started = self.act(json!({ "op": "video_start", "showTouches": params.show_touches }), call);
+        // One that may run is stopped like one that does.
+        if started.as_ref().map_or_else(|failure| failure.delivered, |_| true) {
+            self.video = Some(path);
+        }
+        started.map(drop)
+    }
+
+    fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
+        let path = self.video.clone().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
+        match self.fetch_video(&path, call) {
+            // Its file can take longer than the call, and then the next one asks for it again.
+            Err(failure) if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => Err(failure),
+            fetched => {
+                let _ = self.discard_video(&call.cleanup(DROPPED));
+                fetched.map_err(DriverFailure::delivered)
+            }
+        }
     }
 }
 

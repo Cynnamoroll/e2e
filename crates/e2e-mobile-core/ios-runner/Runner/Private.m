@@ -4,6 +4,7 @@
 
 #import <dlfcn.h>
 #import <objc/message.h>
+#import <stdatomic.h>
 
 const NSInteger E2EFailureDelivered = 2;
 const NSInteger E2EFailureMissing = 3;
@@ -11,6 +12,7 @@ const NSInteger E2EFailureMissing = 3;
 @interface XCPointerEventPath : NSObject
 - (instancetype)initForTouchAtPoint:(CGPoint)point offset:(double)offset;
 - (instancetype)initForTextInput;
+- (instancetype)initForEventStream:(NSData *)stream frame:(CGRect)frame speed:(double)speed;
 - (void)moveToPoint:(CGPoint)point atOffset:(double)offset;
 - (void)liftUpAtOffset:(double)offset;
 - (void)typeText:(NSString *)text atOffset:(double)offset typingSpeed:(NSUInteger)speed shouldRedact:(BOOL)redact;
@@ -20,6 +22,7 @@ const NSInteger E2EFailureMissing = 3;
 @interface XCSynthesizedEventRecord : NSObject
 - (instancetype)initWithName:(NSString *)name;
 - (instancetype)initWithName:(NSString *)name interfaceOrientation:(NSInteger)orientation;
+- (instancetype)initWithName:(NSString *)name displayID:(NSInteger)display interfaceOrientation:(NSInteger)orientation;
 - (void)addPointerEventPath:(XCPointerEventPath *)path;
 - (double)maximumOffset;
 @end
@@ -32,6 +35,14 @@ const NSInteger E2EFailureMissing = 3;
 - (id)accessibilityInterface;
 - (id)eventSynthesizer;
 - (id)synthesizeEvent:(id)record completion:(void (^)(BOOL sent, NSError *_Nullable error))completion;
++ (id)sharedSession;
+- (id)daemonProxy;
+- (id)_XCT_synthesizeEvent:(id)record implicitConfirmationInterval:(double)seconds completion:(void (^)(NSError *_Nullable failure))completion;
++ (id)eventStreamWithEventActions:(void (^)(id composer))actions;
+- (void)touchDown:(CGPoint)point;
+- (void)liftUp:(CGPoint)point;
+- (void)advanceTime:(double)seconds;
+- (NSData *)dataRepresentation;
 - (void)notifyOnNextOccurrenceOfUserTestingEvent:(NSString *)event handler:(dispatch_block_t)handler;
 - (NSDictionary *)defaultParameters;
 - (id)requestSnapshotForElement:(id)element attributes:(NSArray *)attributes parameters:(NSDictionary *)parameters error:(NSError **)error;
@@ -62,6 +73,13 @@ static BOOL Has(Class class, NSArray<NSString *> *selectors) {
   BOOL events = Has(record, @[@"initWithName:", @"initWithName:interfaceOrientation:", @"addPointerEventPath:", @"maximumOffset"]) && [synthesizer respondsToSelector:@selector(synthesizeEvent:completion:)];
   NSMutableSet *found = [NSMutableSet set];
   if (events && Has(path, @[@"initForTouchAtPoint:offset:", @"moveToPoint:atOffset:", @"liftUpAtOffset:"]) && Has(XCUIApplication.class, @[@"interfaceOrientation"])) [found addObject:@"touch"];
+#if !TARGET_OS_SIMULATOR
+  // Recap is what testmanagerd plays events with, and it composes the stream of several taps.
+  dlopen("/System/Library/PrivateFrameworks/Recap.framework/Recap", RTLD_LAZY);
+  if ([found containsObject:@"touch"] && Has(NSClassFromString(@"RCPSyntheticEventStream"), @[@"eventStreamWithEventActions:", @"touchDown:", @"liftUp:", @"advanceTime:", @"dataRepresentation"])
+      && Has(path, @[@"initForEventStream:frame:speed:"]) && Has(record, @[@"initWithName:displayID:interfaceOrientation:"])
+      && Has(NSClassFromString(@"XCTRunnerDaemonSession"), @[@"sharedSession", @"daemonProxy"])) [found addObject:@"taps"];
+#endif
   if (events && Has(path, @[@"initForTextInput", @"typeText:atOffset:typingSpeed:shouldRedact:", @"typeKey:modifiers:atOffset:"])) [found addObject:@"text"];
   if (Has(NSClassFromString(@"XCDeviceEvent"), @[@"deviceEventWithPage:usage:duration:"]) && Has(XCUIDevice.class, @[@"performDeviceEvent:error:"])) [found addObject:@"key"];
   if ([client respondsToSelector:@selector(requestSnapshotForElement:attributes:parameters:error:)] && [client respondsToSelector:@selector(defaultParameters)]
@@ -126,6 +144,44 @@ static BOOL Send(XCSynthesizedEventRecord *record, NSString *_Nullable confirmat
     }
   }, error)) return NO;
   return Send(record, confirm ? @"TouchEventsCompleted" : nil, error);
+}
+
++ (BOOL)taps:(NSInteger)count at:(CGPoint)point hold:(double)hold gap:(double)gap error:(NSError **)error {
+  __block XCSynthesizedEventRecord *record = nil;
+  __block id daemon = nil;
+  if (!Reach(^{
+    id stream = [NSClassFromString(@"RCPSyntheticEventStream") eventStreamWithEventActions:^(id composer) {
+      for (NSInteger tap = 0; tap < count; tap++) {
+        if (tap > 0) [composer advanceTime:gap];
+        [composer touchDown:point];
+        [composer advanceTime:hold];
+        [composer liftUp:point];
+      }
+    }];
+    XCPointerEventPath *path = [[NSClassFromString(@"XCPointerEventPath") alloc] initForEventStream:[stream dataRepresentation] frame:UIScreen.mainScreen.fixedCoordinateSpace.bounds speed:1];
+    record = [[NSClassFromString(@"XCSynthesizedEventRecord") alloc] initWithName:@"e2e taps" displayID:0 interfaceOrientation:UIInterfaceOrientationPortrait];
+    [record addPointerEventPath:path];
+    daemon = [[NSClassFromString(@"XCTRunnerDaemonSession") sharedSession] daemonProxy];
+  }, error) || !Join(30, error)) return NO;
+  if (!record || !daemon) {
+    if (error) *error = Failed(E2EFailureMissing, @"XCTest made no event of the taps");
+    return NO;
+  }
+  // XCTest's own `synthesizeEvent:` refuses a stream for a daemon that it takes to be too old to place one on the screen.
+  // The daemon of iOS 27 plays it where it was composed, which is where it belongs.
+  __block BOOL handed = NO;
+  __block atomic_bool replied = false;
+  BOOL played = Play(count * (hold + gap) + 10, nil, ^(E2EReply reply) {
+    [daemon _XCT_synthesizeEvent:record implicitConfirmationInterval:5 completion:^(NSError *failure) {
+      atomic_store(&replied, true);
+      reply(failure == nil, failure);
+    }];
+    handed = YES;
+  }, error);
+  // Only a stream that never went out can go as events instead. After one that the daemon refused, it turns every other
+  // event down too, for seconds at least, as if the stream still played.
+  if (!played && !handed && !atomic_load(&replied) && error) *error = Failed(E2EFailureMissing, @"testmanagerd took no stream of taps");
+  return played;
 }
 
 static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **error) {

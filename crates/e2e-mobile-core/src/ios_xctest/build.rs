@@ -13,6 +13,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// The start of the runner's bundle ids on a simulator, which needs no signature.
@@ -25,7 +26,7 @@ macro_rules! sources {
     };
 }
 
-const SOURCES: [(&str, &[u8]); 9] = sources![
+const SOURCES: [(&str, &[u8]); 10] = sources![
     "E2EMobileRunner.xcodeproj/project.pbxproj",
     "E2EMobileRunner.xcodeproj/xcshareddata/xcschemes/E2EMobileRunner.xcscheme",
     "Host/HostApp.swift",
@@ -33,6 +34,7 @@ const SOURCES: [(&str, &[u8]); 9] = sources![
     "Runner/Pending.h",
     "Runner/Private.h",
     "Runner/Private.m",
+    "Runner/Recorder.swift",
     "Runner/Runner.swift",
     "Runner/Server.swift",
 ];
@@ -57,9 +59,16 @@ pub fn private_dir(path: &Path) -> Outcome<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(failed("cannot create", path))
 }
 
+/// Where the content of `path` is written until all of it is there: beside it, under a short name no other write has, so
+/// two files are never written into one and a name as long as the disk allows still gets its file.
+pub fn scratch(path: &Path) -> PathBuf {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    path.with_file_name(format!("e2e-{}-{}.partial", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)))
+}
+
 /// Writes a file that only its owner reads, whole or not at all.
 pub fn private_file(path: &Path, content: &[u8]) -> Outcome<()> {
-    let scratch = path.with_extension(format!("{}.partial", std::process::id()));
+    let scratch = scratch(path);
     let written = File::options().write(true).create(true).truncate(true).mode(0o600).open(&scratch).and_then(|mut file| file.write_all(content));
     written.and_then(|()| std::fs::rename(&scratch, path)).map_err(failed("cannot write", path))
 }
@@ -360,6 +369,15 @@ mod tests {
         let ran = Command::new(&program).output().unwrap();
         let _ = std::fs::remove_file(&program);
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    #[test]
+    fn every_write_gets_a_short_name_of_its_own_beside_the_file() {
+        let longest = format!("/tmp/{}.mp4", "a".repeat(251));
+        let film = scratch(Path::new(&longest));
+        assert_eq!(film.parent(), Some(Path::new("/tmp")));
+        assert!(film.file_name().unwrap().len() < 64);
+        assert_ne!(film, scratch(Path::new(&longest)));
     }
 
     #[test]

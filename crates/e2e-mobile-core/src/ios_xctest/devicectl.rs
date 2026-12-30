@@ -212,11 +212,20 @@ fn processes_of(running: &Value, app: &str) -> Vec<u64> {
     if folder == "/" { Vec::new() } else { found.filter_map(inside).collect() }
 }
 
+/// The link an app is started with: it is the one the app reports as its first, which a link that comes once it runs is
+/// not. Only an app that is ended first is sure to start.
+fn first_link(params: &AppOpenParams) -> Option<&str> {
+    params.url.as_deref().filter(|_| params.relaunch)
+}
+
 /// What follows `devicectl device process launch`.
 fn launch_arguments(params: &AppOpenParams, bundle_id: &str) -> Outcome<Vec<String>> {
     let mut arguments = Vec::new();
     if params.relaunch {
         arguments.push("--terminate-existing".into());
+    }
+    if let Some(url) = first_link(params) {
+        arguments.extend(["--payload-url".into(), url.into()]);
     }
     if !params.environment.is_empty() {
         let environment = serde_json::to_string(&params.environment).map_err(|error| DriverFailure::invalid_argument(error.to_string()))?;
@@ -232,11 +241,11 @@ fn launch_arguments(params: &AppOpenParams, bundle_id: &str) -> Outcome<Vec<Stri
 }
 
 impl Host for Devicectl {
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()> {
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool> {
         let mut command = devicectl(&["--quiet", "device", "process", "launch", "--device", &self.udid])?;
         let output = tool::act(command.args(launch_arguments(params, bundle_id)?), call)?;
         if output.ok {
-            return Ok(());
+            return Ok(first_link(params).is_some());
         }
         if self.app(bundle_id, call).map_err(DriverFailure::delivered)?.is_none() {
             return Err(not_installed(bundle_id, call));
@@ -348,6 +357,26 @@ mod tests {
             launch_arguments(&params, "com.example.shop").unwrap(),
             words(&["--terminate-existing", "com.example.shop", "--", "-AppleLanguages", "(en)", "--console"])
         );
+    }
+
+    #[test]
+    fn an_app_that_is_started_anew_gets_its_link_at_launch_and_one_that_may_run_does_not() {
+        let words = |list: &[&str]| list.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        let link = |relaunch| AppOpenParams {
+            bundle_id: None,
+            url: Some("shop://orders/42?ref=cold".into()),
+            relaunch,
+            arguments: Vec::new(),
+            environment: Default::default(),
+        };
+        assert_eq!(
+            launch_arguments(&link(true), "com.example.shop").unwrap(),
+            words(&["--terminate-existing", "--payload-url", "shop://orders/42?ref=cold", "com.example.shop"])
+        );
+        assert_eq!(first_link(&link(true)), Some("shop://orders/42?ref=cold"));
+        // devicectl only brings an app that runs to the front, and may then drop the link.
+        assert_eq!(launch_arguments(&link(false), "com.example.shop").unwrap(), words(&["com.example.shop"]));
+        assert_eq!(first_link(&link(false)), None);
     }
 
     #[test]

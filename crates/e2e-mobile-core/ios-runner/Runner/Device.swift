@@ -11,12 +11,16 @@ final class Device {
   private var apps: [String: XCUIApplication] = [:]
   /// The apps a request named, the latest last: where to look for the one in front without the private call for it.
   private var named: [String] = []
+  private let fingers = Fingers()
+  private var recorder: Recorder?
 
   init() {
     fast = E2EPrivate.capabilities()
     // Prove the two that can be tried without touching the device.
     if fast.contains("snapshot"), (try? E2EPrivate.snapshot(app(Self.springboard).processID(), maxDepth: 2, behindModals: false)) == nil { fast.remove("snapshot") }
     if fast.contains("screenshot"), (try? E2EPrivate.screenshot("public.jpeg", quality: 0.1)) == nil { fast.remove("screenshot") }
+    // What a runner that was ended while it recorded left behind.
+    try? FileManager.default.removeItem(at: Recorder.file)
   }
 
   func handle(_ r: [String: Any]) throws -> Response {
@@ -35,14 +39,12 @@ final class Device {
       return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
 
     case "tap", "multi_tap", "long_press":
-      // Each tap is a finger of its own, which takes a moment to come up: a short one is gone before it touches. They
-      // follow each other as fast as testmanagerd plays them, whatever the time between them says.
-      let single = r["op"] as? String != "multi_tap"
-      let hold = max(n("holdMs", single ? 30 : 100), 1) / 1000, step = hold + 0.06
-      let strokes = (0..<max(Int(n("count", 1)), 1)).map { i in
-        E2EStroke(from: at("x", "y"), to: at("x", "y"), start: Double(i) * step, hold: 0, move: 0, lift: hold)
-      }
-      try touch(strokes)
+      // Several taps go as one stream that keeps the time between them. As fingers of one ordinary event they land back
+      // to back on an iPhone on iOS 27, as those of XCTest's own double tap do, and React Native then misses the second.
+      // Where XCTest cannot send a stream, each tap is an event of its own: testmanagerd plays one at a time and answers
+      // some 200 ms after the lift, which is too late for a double tap that waits 200 ms for its second tap.
+      let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000)
+      try touch([stroke], times: max(Int(n("count", 1)), 1))
       return done
     case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
@@ -88,6 +90,20 @@ final class Device {
       XCUIDevice.shared.location = nil
       return done
 
+    case "video_start":
+      try startVideo(showTouches: r["showTouches"] as? Bool ?? false)
+      return done
+    case "video_stop":
+      guard let recorder else { throw Failure("no recording runs", code: "INVALID_ARGUMENT") }
+      let finished = try recorder.stop()
+      return Response(json: "{\"durationMs\":\(Int(finished.seconds * 1000)),\"bytes\":\(finished.bytes)}")
+    case "video_read":
+      return Response(json: "null", blob: try Recorder.read(from: Int(n("offset")), most: Int(n("length"))))
+    case "video_discard":
+      recorder?.discard()
+      recorder = nil
+      return done
+
     case "clipboard_read":
       return try readClipboard()
     case "clipboard_write":
@@ -118,9 +134,14 @@ final class Device {
     named.append(id)
   }
 
-  /// The app in front. SpringBoard is on the home screen, and while a system alert is up.
+  /// The app in front. SpringBoard is on the home screen, and while a system alert is up. An app that started a moment
+  /// ago is listed before it has a process, when a read of it comes back empty, so SpringBoard is in front until then.
   private func foreground() -> XCUIApplication {
-    if fast.contains("foreground"), let first = E2EPrivate.foreground().first { return first }
+    if fast.contains("foreground") {
+      let listed = E2EPrivate.foreground()
+      if let first = listed.first(where: { $0.processID() != 0 }) { return first }
+      if !listed.isEmpty { return app(Self.springboard) }
+    }
     return named.reversed().lazy.map(app).first { $0.state == .runningForeground } ?? app(Self.springboard)
   }
 
@@ -163,7 +184,8 @@ final class Device {
     return try fallback()
   }
 
-  private func touch(_ strokes: [E2EStroke]) throws {
+  /// Plays the strokes as one event, `times` in a row.
+  private func touch(_ strokes: [E2EStroke], times: Int = 1) throws {
     let front = foreground()
     try prefer("touch") {
       let turned = strokes.map { stroke in
@@ -172,12 +194,17 @@ final class Device {
         stroke.to = Self.portrait(stroke.to, front.interfaceOrientation())
         return stroke
       }
-      // The confirmation names no touch, so only a single one can wait for it.
-      try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1)
+      if times > 1, turned.count == 1, try taps(turned[0], times) { return }
+      for left in (0..<times).reversed() {
+        fingers.sent(turned)
+        // The confirmation names no touch, so only a single one can wait for it. One that another follows waits for
+        // testmanagerd instead, which plays no two events at once.
+        try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1 && left == 0)
+      }
     } else: {
       let origin = front.coordinate(withNormalizedOffset: .zero)
       func coordinate(_ point: CGPoint) -> XCUICoordinate { origin.withOffset(CGVector(dx: point.x, dy: point.y)) }
-      for stroke in strokes {
+      for stroke in Array(repeating: strokes, count: times).joined() {
         let from = coordinate(stroke.from)
         if stroke.move > 0 {
           let speed = hypot(stroke.to.x - stroke.from.x, stroke.to.y - stroke.from.y) / stroke.move
@@ -189,6 +216,28 @@ final class Device {
         }
       }
     }
+  }
+
+  /// How long the finger is up between two of several taps. A recognizer that waits 200 ms for the second tap of a
+  /// double tap takes that, as react-native-gesture-handler's does, and so does one that wants two touches 40 ms apart.
+  private static let apart = 0.09
+
+  /// Taps `times` as one stream. False when XCTest cannot send one here, and nothing went out then.
+  private func taps(_ stroke: E2EStroke, _ times: Int) throws -> Bool {
+    guard fast.contains("taps") else { return false }
+    let mark = fingers.sent((0..<times).map { tap in
+      var one = stroke
+      one.start = Double(tap) * (stroke.lift + Self.apart)
+      return one
+    })
+    do {
+      try E2EPrivate.taps(times, at: stroke.from, hold: stroke.lift, gap: Self.apart)
+    } catch let error as NSError where error.domain == "e2e" && error.code == E2EFailureMissing {
+      fingers.drop(mark)
+      fast.remove("taps")
+      return false
+    }
+    return true
   }
 
   /// A point of the interface as it is turned, on the display as it is built, which is where touches go.
@@ -271,6 +320,25 @@ final class Device {
     let upright = UIGraphicsImageRenderer(size: image.size, format: format)
     let draw = { (_: UIGraphicsImageRendererContext) in image.draw(at: .zero) }
     return quality.map { upright.jpegData(withCompressionQuality: $0, actions: draw) } ?? upright.pngData(actions: draw)
+  }
+
+  /// Starts a recording in the place of one that nobody stopped. Its frames come from a thread of its own, so which
+  /// kind of screenshot they are is settled here.
+  private func startVideo(showTouches: Bool) throws {
+    recorder?.discard()
+    recorder = nil
+    let privately = fast.contains("screenshot")
+    guard let first = Self.frame(privately), let pixels = first.cgImage else { throw Failure("the screen could not be captured") }
+    recorder = try Recorder(first: pixels, turned: first.imageOrientation, fingers: showTouches ? fingers : nil) { Self.frame(privately)?.cgImage }
+  }
+
+  /// What a frame of a recording is worth: its text stays sharp, and it is a fraction of a PNG to take and to decode.
+  private static let frameQuality = 0.6
+
+  /// The screen for a recording, with its pixels as the display is built and a tag that says how the user sees them.
+  private static func frame(_ privately: Bool) -> UIImage? {
+    if privately { return (try? E2EPrivate.screenshot("public.jpeg", quality: frameQuality)).flatMap { UIImage(data: $0) } }
+    return XCUIScreen.main.screenshot().image
   }
 
   /// The tree of the app in front, or of `app`, as preorder rows `[depth, type, flags, x, y, width, height, identifier,

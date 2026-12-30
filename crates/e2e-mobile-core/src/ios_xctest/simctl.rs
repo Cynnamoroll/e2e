@@ -107,7 +107,7 @@ pub fn inspect(path: &str, call: &Call) -> Outcome<InstalledAppInfo> {
 }
 
 impl Host for Simctl {
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()> {
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool> {
         let mut command = simctl(&["launch"])?;
         if params.relaunch {
             command.arg("--terminate-running-process");
@@ -118,7 +118,7 @@ impl Host for Simctl {
         }
         let output = tool::act(&mut command, call)?;
         if output.ok {
-            return Ok(());
+            return Ok(false);
         }
         if container(&self.udid, bundle_id, "app", call).map_err(DriverFailure::delivered)?.is_none() {
             return Err(not_installed(bundle_id, call));
