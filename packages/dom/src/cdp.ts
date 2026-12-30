@@ -4,3 +4,4 @@ export { consoleText, exceptionEvent, levelOf, locationOf } from './cdp/console-
 export { Connection, pipeTransport, ProtocolError, Session } from './cdp/connection.ts';
 export type { Transport } from './cdp/connection.ts';
 export { checkedInAxTree } from './cdp/checked.ts';
+export { CLOSED, GONE, lostFocus, NAVIGATION_RACE, notActionable, stale, unsupported } from './cdp/errors.ts';

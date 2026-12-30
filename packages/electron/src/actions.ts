@@ -19,7 +19,7 @@ import { actionablePoint, checkStable, contentBox, waitReady, whole, type Box, t
 import { answerWithin, type Budget } from './budget.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
-import { closedWindow, GONE, invalidState, lostFocus, notActionable, tornDown, unsupported } from './errors.ts';
+import { closedWindow, invalidState, lostFocus, nodeGone, notActionable, tornDown, unsupported } from './errors.ts';
 import { nextFrame, scrollTarget, viewportSize } from './in-page/node-ops.ts';
 import { MAX_TIMER_MS, type PageTarget } from './page.ts';
 import { closedScreen, screenId, type AppWindow, type Windows } from './windows.ts';
@@ -488,7 +488,7 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
 }
 
 function isGone(cause: unknown): boolean {
-  return (cause instanceof EngineError && cause.code === 'NODE_STALE') || GONE.test(cause instanceof Error ? cause.message : String(cause));
+  return (cause instanceof EngineError && cause.code === 'NODE_STALE') || nodeGone(cause);
 }
 
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {

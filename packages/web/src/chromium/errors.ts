@@ -1,21 +1,7 @@
 import { ConfigurationError, EngineError, InfrastructureError, isE2EError, TestError, translateCallFailure, type LocatorAction } from '@e2e-dev/core/engine';
-import { ProtocolError } from '@e2e-dev/dom/cdp';
+import { CLOSED, GONE, NAVIGATION_RACE, ProtocolError, stale } from '@e2e-dev/dom/cdp';
 
-export function stale(reason: string, cause?: unknown): EngineError {
-  return new EngineError('NODE_STALE', reason, { retryable: true, ...(cause === undefined ? {} : { cause }) });
-}
-
-export function notActionable(message: string): EngineError {
-  return new EngineError('NOT_ACTIONABLE', message, { retryable: false });
-}
-
-export function unsupported(message: string): EngineError {
-  return new EngineError('UNSUPPORTED_CAPABILITY', message, { retryable: false });
-}
-
-export function lostFocus(): EngineError {
-  return notActionable('the element did not keep keyboard focus (the app moved it), so the input would reach another element');
-}
+export { lostFocus, notActionable, stale, unsupported } from '@e2e-dev/dom/cdp';
 
 export const PRE_MUTATION_DETACHED = 'Node is detached before action: it is no longer in the document';
 
@@ -30,11 +16,7 @@ export class PageScriptError extends Error {
   }
 }
 
-const GONE = /No node found|Could not find node|Node is detached|no longer in the document|No node with given id|Cannot find object with id|Could not find object with given id|Node is not an element|does not belong to the document|frame was detached|Node with given id does not belong/i;
-
-const NAVIGATION_RACE = /Execution context was destroyed|Cannot find context with specified id|Inspected target navigated or closed|Cannot find default execution context|Frame with the given id was not found|No frame for given id found|frame was detached|uniqueContextId not found/i;
-
-const CLOSED = /session detached|connection closed|Target closed|No target with given id|Session with given id not found|No session with given id|Target crashed|the tab closed/i;
+const TAB_CLOSED = /Target crashed|the tab closed/i;
 
 function textOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -50,9 +32,13 @@ export function isNavigationRaceError(cause: unknown): boolean {
   return !(cause instanceof EngineError) && !isE2EError(cause) && NAVIGATION_RACE.test(textOf(cause));
 }
 
+function tabClosed(message: string): boolean {
+  return CLOSED.test(message) || TAB_CLOSED.test(message);
+}
+
 export function isDisconnectedError(cause: unknown): boolean {
-  if (cause instanceof ProtocolError) return CLOSED.test(cause.message);
-  return !(cause instanceof EngineError) && !isE2EError(cause) && CLOSED.test(textOf(cause));
+  if (cause instanceof ProtocolError) return tabClosed(cause.message);
+  return !(cause instanceof EngineError) && !isE2EError(cause) && tabClosed(textOf(cause));
 }
 
 const CLOSED_WHILE_ATTACHING = 'the page closed while attaching';

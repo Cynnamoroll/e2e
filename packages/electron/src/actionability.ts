@@ -1,7 +1,7 @@
 import { pollCondition, withTimeout, type Deadline, type EngineCall, type ViewportPoint } from '@e2e-dev/core/engine';
 import type { Readiness } from '@e2e-dev/dom';
 import type { DevTools } from './devtools.ts';
-import { GONE, notActionable } from './errors.ts';
+import { nodeGone, notActionable } from './errors.ts';
 import type { NodeOps } from './in-page/node-ops.ts';
 import type { AppWindow } from './windows.ts';
 
@@ -118,7 +118,7 @@ export async function actionablePoint(
 export async function contentBox(target: Pick<WaitTarget, 'devtools' | 'window' | 'backendNodeId'>): Promise<Box | undefined> {
   const { session } = target.window.page;
   const { quads } = await session.send('DOM.getContentQuads', { backendNodeId: target.backendNodeId }).catch((cause: unknown) => {
-    if (cause instanceof Error && GONE.test(cause.message)) throw cause;
+    if (cause instanceof Error && nodeGone(cause)) throw cause;
     return { quads: [] as number[][] };
   });
   return quads.map(boxOf).find((box) => box.width * box.height > 0);
