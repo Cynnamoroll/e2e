@@ -29,7 +29,7 @@ export function chromiumScreensOf(surface: ChromiumSurface): Required<EngineScre
           throw cause;
         }
       }));
-      if (call.screenId !== undefined && !listed.some(Boolean)) throw invalidState(NO_PAGE_OPEN);
+      if (surface.browserLost() || (call.screenId !== undefined && !listed.some(Boolean))) throw invalidState(NO_PAGE_OPEN);
       return {
         screens: listed.filter((screen) => screen !== undefined),
         primaryId: listed[tabs.findIndex((tab) => surface.isFirst(tab))]?.id,

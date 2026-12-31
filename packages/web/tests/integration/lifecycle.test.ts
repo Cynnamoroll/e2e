@@ -1104,6 +1104,23 @@ describe('web engine lifecycle', () => {
     });
   }, 60_000);
 
+  it('fails screen calls, popup calls, and the screen list with ENGINE_FAILURE after Chromium closes gracefully', async () => {
+    const engine = web({ app: { url: app.url } });
+    await withHandle(engine, async (handle) => {
+      await handle.openApp(undefined, operation());
+      const popup = await handle.screens.open!(operation());
+      const browser = await chromiumOf(handle).worker.acquireBrowser(operation().signal);
+      const disconnected = new Promise<void>((resolve) => browser.onDisconnect(resolve));
+      await browser.connection.root.send('Browser.close').catch(() => undefined);
+      await disconnected;
+
+      const lost = { code: 'ENGINE_FAILURE', message: expect.stringContaining('CDP transport disconnected') };
+      await expect(handle.locate(byRole('heading'), operation())).rejects.toMatchObject(lost);
+      await expect(handle.locate(byRole('heading'), { ...operation(), screenId: popup.id })).rejects.toMatchObject(lost);
+      await expect(handle.screens.list(operation())).rejects.toMatchObject(lost);
+    });
+  }, 60_000);
+
   it('refuses a malformed cookie, origin, or IndexedDB database before it replaces the live context', async () => {
     const engine = web({ app: { url: app.url } });
     await withHandle(engine, async (handle) => {
