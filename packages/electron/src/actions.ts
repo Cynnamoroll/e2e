@@ -209,7 +209,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
 }
 
 function primaryTap(step: Step, at: ViewportPoint): Promise<void> {
-  return step.context.touchscreen ? touchTap(step.budget, step.window, () => Promise.resolve(at), 1, []) : step.budget.send(() => step.window.page.mouse.click(at.x, at.y, 'left', 1));
+  return step.context.touchscreen ? touchTap(step.budget, step.window, () => Promise.resolve(at), 1, []) : step.budget.send(() => step.window.page.mouse.click(at.x, at.y, 'left', 1, step.budget));
 }
 
 async function focus(step: Step): Promise<void> {
@@ -704,7 +704,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
 
 async function click(budget: Budget, window: AppWindow, at: ViewportPoint, options: { readonly clickCount?: number; readonly button?: MouseButton; readonly modifiers?: readonly string[] }): Promise<void> {
   const { clickCount = 1, button = 'left', modifiers = [] } = options;
-  await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount))));
+  await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount, budget))));
 }
 
 async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>): Promise<void> {
@@ -778,12 +778,12 @@ export async function closedAlone(page: PageTarget, budget: Budget, navigations:
 }
 
 async function hover(budget: Budget, window: AppWindow, at: ViewportPoint): Promise<void> {
-  await budget.send(() => window.page.mouse.move(at.x, at.y));
+  await budget.send(() => window.page.mouse.move(at.x, at.y, budget));
 }
 
 async function longPress(budget: Budget, window: AppWindow, at: ViewportPoint, durationMs = LONG_PRESS_MS): Promise<void> {
   const { mouse } = window.page;
-  await budget.send(() => mouse.move(at.x, at.y));
+  await budget.send(() => mouse.move(at.x, at.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
   const held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
   try {
@@ -797,18 +797,20 @@ async function longPress(budget: Budget, window: AppWindow, at: ViewportPoint, d
 
 async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number): Promise<void> {
   const { mouse } = window.page;
-  await budget.send(() => mouse.move(from.x, from.y));
+  await budget.send(() => mouse.move(from.x, from.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
+  let reached = false;
   try {
     const to = await target();
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let step = 1; step <= steps; step += 1) {
-      await budget.send(() => mouse.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps)));
+      await budget.send(() => mouse.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps), budget));
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.call.signal);
     }
-    await budget.send(() => mouse.move(to.x, to.y));
+    await budget.send(() => mouse.move(to.x, to.y, budget));
+    reached = true;
   } finally {
-    await mouse.up('left', 1, { local: true });
+    await mouse.up('left', 1, { local: true, cancel: !reached });
   }
 }
 
@@ -819,7 +821,7 @@ async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, exten
   const delta = direction === 'up' || direction === 'left' ? -distance : distance;
   const deltaX = vertical ? 0 : delta;
   const deltaY = vertical ? delta : 0;
-  await budget.send(() => window.page.mouse.move(at.x, at.y));
+  await budget.send(() => window.page.mouse.move(at.x, at.y, budget));
   await sendWheel(budget, window, deltaX, deltaY);
 }
 

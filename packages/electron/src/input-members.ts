@@ -59,29 +59,32 @@ export function createKeyboard(surface: ElectronSurface, step: EngineStepFactory
 }
 
 export function createMouse(surface: ElectronSurface, step: EngineStepFactory): ElectronMouse {
-  const mouseButton = (options: { readonly button?: MouseButton } | undefined): MouseButton => {
+  const mouseButton = (method: 'down' | 'up', options: { readonly button?: MouseButton } | undefined, rest: readonly unknown[]): MouseButton => {
+    if (rest.some((value) => value !== undefined)) throw new TestError('INVALID_ARGUMENT', `screen.mouse.${method} takes one options object`);
+    rejectUnknownOptions(`screen.mouse.${method}`, options, ['button']);
     const chosen = options?.button ?? 'left';
     if (chosen !== 'left' && chosen !== 'right' && chosen !== 'middle') throw new TestError('INVALID_ARGUMENT', `screen.mouse takes { button: 'left' | 'right' | 'middle' }`);
     return chosen;
   };
-  const numbers = (call: string, ...values: readonly unknown[]): void => {
-    if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value))) throw new TestError('INVALID_ARGUMENT', `screen.mouse.${call} takes two numbers`);
+  const numbers = (call: string, first: unknown, second: unknown, rest: readonly unknown[]): void => {
+    const finite = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value);
+    if (!finite(first) || !finite(second) || rest.some((value) => value !== undefined)) throw new TestError('INVALID_ARGUMENT', `screen.mouse.${call} takes two finite numbers and no options`);
   };
   return {
-    move: step({ name: 'screen.mouse.move' }, async (call, x: number, y: number) => {
-      numbers('move(x, y)', x, y);
-      await surface.input('mouse.move', (window, budget) => budget.send(() => window.page.mouse.move(x, y)), call);
+    move: step({ name: 'screen.mouse.move' }, async (call, x: number, y: number, ...rest: unknown[]) => {
+      numbers('move(x, y)', x, y, rest);
+      await surface.input('mouse.move', (window, budget) => budget.send(() => window.page.mouse.move(x, y, budget)), call);
     }),
-    down: step({ name: 'screen.mouse.down' }, async (call, options?: { readonly button?: MouseButton }) => {
-      const pressed = mouseButton(options);
+    down: step({ name: 'screen.mouse.down' }, async (call, options?: { readonly button?: MouseButton }, ...rest: unknown[]) => {
+      const pressed = mouseButton('down', options, rest);
       await surface.input('mouse.down', (window, budget) => budget.send(() => window.page.mouse.down(pressed)), call);
     }),
-    up: step({ name: 'screen.mouse.up' }, async (call, options?: { readonly button?: MouseButton }) => {
-      const released = mouseButton(options);
+    up: step({ name: 'screen.mouse.up' }, async (call, options?: { readonly button?: MouseButton }, ...rest: unknown[]) => {
+      const released = mouseButton('up', options, rest);
       await surface.input('mouse.up', (window, budget) => budget.send(() => window.page.mouse.up(released)), call);
     }),
-    wheel: step({ name: 'screen.mouse.wheel' }, async (call, deltaX: number, deltaY: number) => {
-      numbers('wheel(deltaX, deltaY)', deltaX, deltaY);
+    wheel: step({ name: 'screen.mouse.wheel' }, async (call, deltaX: number, deltaY: number, ...rest: unknown[]) => {
+      numbers('wheel(deltaX, deltaY)', deltaX, deltaY, rest);
       await surface.input('mouse.wheel', (window, budget) => sendWheel(budget, window, deltaX, deltaY), call);
     }),
   };

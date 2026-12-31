@@ -797,10 +797,12 @@ await screen.mouse.up();
   slow to confirm visibility, the engine keeps the window drawing for
   that gesture too. Chromium's frame rate limit stays in effect.
 - `button` is `'left'`, `'right'`, or `'middle'`. Default: `'left'`.
+- Pressing `Escape` during an HTML drag cancels the drag, as it does for a
+  user: the page gets `dragend` and no `keydown`, and `up` drops nothing.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, or `button` is not one of the three names. |
+| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, `button` is not one of the three names, or `down` or `up` gets an option other than `button`, such as Playwright's `clickCount`. |
 
 #### `waitForURL`
 

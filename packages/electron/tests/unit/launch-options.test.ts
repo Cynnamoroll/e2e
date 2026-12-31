@@ -2,7 +2,7 @@ import type { Screen } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
 import type { AppProcess, LaunchSetup } from '../../src/app-process.ts';
 import { electronExtension } from '../../src/electron.ts';
-import { createKeyboard } from '../../src/input-members.ts';
+import { createKeyboard, createMouse } from '../../src/input-members.ts';
 import { createScreenMembers } from '../../src/screen-members.ts';
 import type { LaunchExtra } from '../../src/options.ts';
 import type { ElectronSurface } from '../../src/surface.ts';
@@ -60,7 +60,7 @@ describe('launch options', () => {
     await expect(surface.openApp({ bogus: true }, call)).rejects.toThrow(/app\.open\(\) options/);
   });
 
-  it('rejects invalid download triggers, URLs and key names before input', async () => {
+  it('rejects invalid download triggers, URLs, key names and mouse options before input', async () => {
     const surface = testSurface();
     const step = testSteps(5_000);
     const extension = electronExtension(surface, step);
@@ -72,5 +72,8 @@ describe('launch options', () => {
     await expect(screen.reload(typo)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(screen.waitForURL('relative/path')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(createKeyboard(surface, step).press('Shift+Nope')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    const mouse = createMouse(surface, step) as unknown as Record<'move' | 'down', (...args: unknown[]) => Promise<void>>;
+    await expect(mouse.move(240, 40, { steps: 10 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(mouse.down({ clickCount: 2 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 });

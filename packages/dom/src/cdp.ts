@@ -5,3 +5,5 @@ export { Connection, pipeTransport, ProtocolError, Session } from './cdp/connect
 export type { Transport } from './cdp/connection.ts';
 export { checkedInAxTree } from './cdp/checked.ts';
 export { CLOSED, GONE, lostFocus, NAVIGATION_RACE, notActionable, stale, unsupported } from './cdp/errors.ts';
+export { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, HtmlDrag } from './cdp/drag.ts';
+export type { DragPoint, DragProbe } from './cdp/drag.ts';

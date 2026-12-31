@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
 import { isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
-import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
+import { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, ProtocolError, type Connection, type DragProbe, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import { browserOfProduct, type BrowserName } from '../browser-connection.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
@@ -41,31 +41,6 @@ const REPLACEMENT_PROBE_MS = 500;
 
 export const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
-
-const ARM_DRAG_PROBE = `function () {
-  if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
-  let dragEvent = null;
-  let didStartDrag = Promise.resolve(false);
-  const onDragStart = (event) => { dragEvent = event; };
-  const onMouseMove = () => {
-    didStartDrag = new Promise((resolve) => {
-      setTimeout(() => resolve(dragEvent !== null && !dragEvent.defaultPrevented), 0);
-    });
-  };
-  window.addEventListener('dragstart', onDragStart, { once: true, capture: true });
-  window.addEventListener('mousemove', onMouseMove, { once: true, capture: true });
-  window.__e2eCleanupDrag = async (inspect) => {
-    const started = inspect ? await didStartDrag : false;
-    window.removeEventListener('mousemove', onMouseMove, { capture: true });
-    window.removeEventListener('dragstart', onDragStart, { capture: true });
-    delete window.__e2eCleanupDrag;
-    return inspect && (started || (dragEvent !== null && !dragEvent.defaultPrevented));
-  };
-}`;
-
-const CLEANUP_DRAG_PROBE = `function (inspect) {
-  return typeof window.__e2eCleanupDrag === 'function' ? window.__e2eCleanupDrag(inspect) : false;
-}`;
 
 function settleScripts(): Promise<void> | undefined {
   if (document.hidden || !document.querySelector('script[async][src]')) return;

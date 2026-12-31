@@ -1,6 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
 import { sleep, TestError, type KeyModifier } from '@e2e-dev/core/engine';
-import { describeKey, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, type KeyDescription, type Modifier, modifiersMask, platformKey, type Session } from '@e2e-dev/dom/cdp';
+import { describeKey, type DragProbe, HtmlDrag, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, type KeyDescription, type Modifier, modifiersMask, platformKey, type Session } from '@e2e-dev/dom/cdp';
 
 export type MouseButton = 'left' | 'right' | 'middle';
 const MODIFIER_ORDER: readonly Modifier[] = ['Alt', 'Control', 'Meta', 'Shift'];
@@ -221,38 +221,12 @@ export class Keyboard {
   }
 }
 
-export interface DragProbe {
-  arm(): Promise<void>;
-  finish(): Promise<boolean>;
-  cancel(): Promise<void>;
-}
-
-const DRAG_INTERCEPT_WAIT_MS = 1_000;
-
-function waitForDragIntercepted(
-  intercepted: Promise<Protocol.Input.DragData>,
-  signal: AbortSignal | undefined,
-): Promise<Protocol.Input.DragData | undefined> {
-  if (signal?.aborted) return Promise.resolve(undefined);
-  return new Promise<Protocol.Input.DragData | undefined>((resolve) => {
-    const finish = (value: Protocol.Input.DragData | undefined): void => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      resolve(value);
-    };
-    const onAbort = (): void => finish(undefined);
-    const timer = setTimeout(() => finish(undefined), DRAG_INTERCEPT_WAIT_MS);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    void intercepted.then(finish);
-  });
-}
-
 export class Mouse {
   private x = 0;
   private y = 0;
   private placed = false;
   private moveSeq = 0;
-  private dragData: Protocol.Input.DragData | undefined;
+  private readonly drag: HtmlDrag;
   private readonly buttons: MouseButton[] = [];
   pressInputsSent = 0;
   pressInputsSettled = 0;
@@ -261,8 +235,9 @@ export class Mouse {
     private readonly session: Session,
     private readonly keyboard: Keyboard,
     private readonly held = keyboard.held,
-    private readonly dragProbe?: DragProbe,
+    dragProbe?: DragProbe,
   ) {
+    this.drag = new HtmlDrag(session, dragProbe);
     keyboard.cancelsDrag(() => this.cancelDrag());
   }
 
@@ -284,7 +259,7 @@ export class Mouse {
   }
 
   dragging(): boolean {
-    return this.dragData !== undefined;
+    return this.drag.active();
   }
 
   isAt(x: number, y: number): boolean {
@@ -300,7 +275,7 @@ export class Mouse {
     this.placed = false;
     this.buttons.length = 0;
     this.held.mice.delete(this);
-    this.dragData = undefined;
+    this.drag.reset();
   }
 
   private state(releasing?: MouseButton) {
@@ -313,7 +288,7 @@ export class Mouse {
     const steps = options.steps ?? 1;
     if (!Number.isSafeInteger(steps) || steps < 1) throw new Error('mouse.move steps must be a positive integer');
     const start = this.state();
-    const dispatchMove = async (nextX: number, nextY: number, send: (state: ReturnType<Mouse['state']>) => Promise<void>): Promise<void> => {
+    const dispatchMove = async (nextX: number, nextY: number, send: (state: ReturnType<Mouse['state']>) => Promise<void>): Promise<ReturnType<Mouse['state']>> => {
       const seq = ++this.moveSeq;
       const rest = { x: this.x, y: this.y, placed: this.placed };
       this.x = nextX;
@@ -323,6 +298,7 @@ export class Mouse {
       try {
         await send(state);
         if (this.moveSeq === seq) this.placed = true;
+        return state;
       } catch (cause) {
         if (this.moveSeq === seq) ({ x: this.x, y: this.y, placed: this.placed } = rest);
         throw cause;
@@ -333,68 +309,19 @@ export class Mouse {
       const nextX = start.x + (x - start.x) * i / steps;
       const nextY = start.y + (y - start.y) * i / steps;
       const button = this.buttons.at(-1) ?? 'none';
-      if (this.dragData !== undefined) {
-        const data = this.dragData;
-        await dispatchMove(nextX, nextY, (state) => this.session.send('Input.dispatchDragEvent', { type: 'dragOver', x: state.x, y: state.y, data, modifiers: state.modifiers }).then(() => undefined));
+      if (this.drag.active()) {
+        await dispatchMove(nextX, nextY, (state) => this.drag.over(state));
         continue;
       }
       if (!this.holds('left')) {
         await dispatchMove(nextX, nextY, (state) => this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state }).then(() => undefined));
         continue;
       }
-      await this.moveMaybeDragging(button, nextX, nextY, dispatchMove, options);
+      await this.drag.move(
+        () => dispatchMove(nextX, nextY, (state) => this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state }).then(() => undefined)),
+        { ...options, held: () => this.holds('left') },
+      );
     }
-  }
-
-  private async moveMaybeDragging(
-    button: MouseButton | 'none',
-    nextX: number,
-    nextY: number,
-    dispatchMove: (nextX: number, nextY: number, send: (state: ReturnType<Mouse['state']>) => Promise<void>) => Promise<void>,
-    options: Pick<Gesture, 'signal' | 'check'>,
-  ): Promise<void> {
-    let intercepted: Protocol.Input.DragData | undefined;
-    let resolveIntercepted: ((data: Protocol.Input.DragData) => void) | undefined;
-    const interceptedPromise = new Promise<Protocol.Input.DragData>((resolve) => {
-      resolveIntercepted = resolve;
-    });
-    let intercepting = false;
-    let armed = false;
-    const off = this.session.on('Input.dragIntercepted', ({ data }) => {
-      intercepted = data;
-      resolveIntercepted?.(data);
-    });
-    let sentState: ReturnType<Mouse['state']> | undefined;
-    try {
-      intercepting = await this.session.send('Input.setInterceptDrags', { enabled: true }).then(() => true, () => false);
-      proceed(options);
-      if (intercepting && this.dragProbe !== undefined) {
-        await this.dragProbe.arm();
-        armed = true;
-        proceed(options);
-      }
-      await dispatchMove(nextX, nextY, (state) => {
-        sentState = state;
-        return this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state }).then(() => undefined);
-      });
-      if (!intercepting) return;
-      if (armed && this.dragProbe !== undefined) {
-        const expectingDrag = await this.dragProbe.finish();
-        armed = false;
-        if (expectingDrag && intercepted === undefined) {
-          intercepted = await waitForDragIntercepted(interceptedPromise, options.signal);
-        }
-      } else {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    } finally {
-      if (armed && this.dragProbe !== undefined) await this.dragProbe.cancel().catch(() => undefined);
-      if (intercepting) await this.session.send('Input.setInterceptDrags', { enabled: false }).catch(() => undefined);
-      off();
-    }
-    if (intercepted === undefined || sentState === undefined || !this.holds('left')) return;
-    this.dragData = intercepted;
-    await this.session.send('Input.dispatchDragEvent', { type: 'dragEnter', x: sentState.x, y: sentState.y, data: intercepted, modifiers: sentState.modifiers });
   }
 
   async down({ button = 'left', clickCount = 1 }: ButtonOptions = {}): Promise<void> {
@@ -431,11 +358,9 @@ export class Mouse {
   }
 
   async up({ button = 'left', clickCount = 1, cancel = false }: ButtonOptions & { readonly cancel?: boolean } = {}): Promise<void> {
-    const data = button === 'left' ? this.dragData : undefined;
     const state = this.state(button);
-    if (data !== undefined) {
-      this.dragData = undefined;
-      await this.sendPressInput(() => this.session.send('Input.dispatchDragEvent', { type: cancel ? 'dragCancel' : 'drop', x: state.x, y: state.y, data, modifiers: state.modifiers }));
+    if (button === 'left' && this.drag.active()) {
+      await this.sendPressInput(() => this.drag.end(state, cancel));
     } else if (cancel) {
       await this.sendPressInput(() => this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state, x: -1, y: -1 }));
       this.clearPlaced();
@@ -445,13 +370,8 @@ export class Mouse {
     this.drop(button);
   }
 
-  private async cancelDrag(): Promise<boolean> {
-    const data = this.dragData;
-    if (data === undefined) return false;
-    this.dragData = undefined;
-    const { x, y, modifiers } = this.state();
-    await this.session.send('Input.dispatchDragEvent', { type: 'dragCancel', x, y, data, modifiers });
-    return true;
+  private cancelDrag(): Promise<boolean> {
+    return this.drag.end(this.state(), true);
   }
 
   async click(x: number, y: number, options: ClickOptions = {}): Promise<void> {

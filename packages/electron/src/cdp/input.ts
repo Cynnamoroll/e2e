@@ -1,4 +1,4 @@
-import { describeKey, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, modifiersMask, platformKey, type KeyDescription, type Modifier, type Session } from '@e2e-dev/dom/cdp';
+import { describeKey, type DragPoint, type DragProbe, HtmlDrag, isModifier, KEY_LAYOUT, keyDownParams, keyUpParams, modifiersMask, platformKey, type KeyDescription, type Modifier, type Session } from '@e2e-dev/dom/cdp';
 
 export type MouseButton = 'left' | 'right' | 'middle';
 
@@ -6,8 +6,17 @@ export interface InputTarget {
   readonly session: Session;
 }
 
+export interface InputBudget {
+  readonly call: { readonly signal: AbortSignal };
+  check(): void;
+}
+
 function buttonsMask(buttons: ReadonlySet<MouseButton>): number {
   return (buttons.has('left') ? 1 : 0) | (buttons.has('right') ? 2 : 0) | (buttons.has('middle') ? 4 : 0);
+}
+
+function pressure(buttons: number): number {
+  return buttons === 0 ? 0 : 0.5;
 }
 
 export function hasKey(key: string): boolean {
@@ -35,6 +44,7 @@ export class HeldInput {
   readonly modifiers = new Map<Modifier, Set<InputTarget>>();
   readonly keys = new Map<string, Set<InputTarget>>();
   readonly buttons = new Map<MouseButton, Set<InputTarget>>();
+  dragOwner: Mouse | undefined;
   #lastButton: MouseButton | 'none' = 'none';
   #writes = 0;
 
@@ -57,10 +67,15 @@ export class Keyboard {
   private readonly localModifiers = new Set<Modifier>();
   private readonly localKeys = new Set<string>();
   private readonly pinnedModifiers = new Set<Modifier>();
+  private cancelDrag: (() => Promise<boolean>) | undefined;
   constructor(
     private readonly target: InputTarget,
     private readonly shared: HeldInput,
   ) {}
+
+  cancelsDrag(cancel: () => Promise<boolean>): void {
+    this.cancelDrag = cancel;
+  }
 
   modifiers(): ReadonlySet<Modifier> {
     return new Set<Modifier>([...this.shared.modifiers.keys(), ...this.localModifiers, ...this.pinnedModifiers]);
@@ -91,6 +106,7 @@ export class Keyboard {
 
   async down(key: string, options?: { readonly local?: boolean }): Promise<void> {
     const description = this.describe(key);
+    if (description.code === 'Escape' && this.cancelDrag !== undefined && await this.cancelDrag()) return;
     const local = options?.local === true;
     const modifier = isModifier(description.key) ? description.key : undefined;
     const autoRepeat = this.shared.keys.has(description.code) || this.localKeys.has(description.code);
@@ -179,14 +195,25 @@ export class Mouse {
   private y = 0;
   private localLastButton: MouseButton | 'none' = 'none';
   private readonly localButtons = new Set<MouseButton>();
+  private readonly drag: HtmlDrag;
 
   constructor(
     private readonly target: InputTarget,
     private readonly keyboard: Keyboard,
     private readonly shared: HeldInput,
-  ) {}
+    dragProbe?: DragProbe,
+  ) {
+    this.drag = new HtmlDrag(target.session, dragProbe);
+    keyboard.cancelsDrag(() => this.cancelDrag());
+  }
+
+  cancelDrag(): Promise<boolean> {
+    return this.drag.end({ x: this.x, y: this.y, modifiers: modifiersMask(this.keyboard.modifiers()) }, true);
+  }
 
   reset(): void {
+    this.drag.reset();
+    if (this.shared.dragOwner === this) this.shared.dragOwner = undefined;
     this.localButtons.clear();
     this.localLastButton = 'none';
     for (const button of this.shared.buttons.keys()) removeOwner(this.shared.buttons, button, this.target);
@@ -197,18 +224,41 @@ export class Mouse {
     return new Set([...this.shared.buttons.keys(), ...this.localButtons]);
   }
 
-  async move(x: number, y: number): Promise<void> {
-    this.x = x;
-    this.y = y;
+  private holdsLeft(): boolean {
+    return this.heldButtons().has('left');
+  }
+
+  async move(x: number, y: number, budget?: InputBudget): Promise<void> {
+    const point: DragPoint = { x, y, modifiers: modifiersMask(this.keyboard.modifiers()) };
+    if (this.drag.active()) {
+      this.x = x;
+      this.y = y;
+      await this.drag.over(point);
+      return;
+    }
     const button = this.localLastButton !== 'none' ? this.localLastButton : this.shared.lastButton;
-    await this.target.session.send('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      button,
-      buttons: buttonsMask(this.heldButtons()),
-      x,
-      y,
-      modifiers: modifiersMask(this.keyboard.modifiers()),
-    });
+    const buttons = buttonsMask(this.heldButtons());
+    const send = async (): Promise<DragPoint> => {
+      this.x = x;
+      this.y = y;
+      await this.target.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, buttons, force: pressure(buttons), ...point });
+      return point;
+    };
+    if (!this.holdsLeft()) {
+      await send();
+      return;
+    }
+    try {
+      await this.drag.move(send, {
+        held: () => this.holdsLeft(),
+        ...(budget === undefined ? {} : { signal: budget.call.signal, check: () => budget.check() }),
+      });
+    } finally {
+      if (this.drag.active()) {
+        if (this.holdsLeft()) this.shared.dragOwner = this;
+        else void this.cancelDrag().catch(() => undefined);
+      }
+    }
   }
 
   async down(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
@@ -225,11 +275,13 @@ export class Mouse {
       addOwner(this.shared.buttons, button, this.target);
       write = this.shared.setLastButton(button);
     }
+    const buttons = buttonsMask(this.heldButtons());
     try {
       await this.target.session.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         button,
-        buttons: buttonsMask(this.heldButtons()),
+        buttons,
+        force: pressure(buttons),
         x: this.x,
         y: this.y,
         modifiers: modifiersMask(this.keyboard.modifiers()),
@@ -249,36 +301,55 @@ export class Mouse {
     }
   }
 
-  async up(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean }): Promise<void> {
+  async up(button: MouseButton = 'left', clickCount = 1, options?: { readonly local?: boolean; readonly cancel?: boolean }): Promise<void> {
     if (options?.local === true) {
       this.localButtons.delete(button);
       this.localLastButton = 'none';
     }
     this.shared.buttons.delete(button);
     this.shared.setLastButton('none');
+    const modifiers = modifiersMask(this.keyboard.modifiers());
+    if (button === 'left') {
+      const owner = this.shared.dragOwner;
+      this.shared.dragOwner = undefined;
+      if (owner !== undefined && owner !== this) void owner.cancelDrag().catch(() => undefined);
+      if (this.drag.active()) {
+        await this.drag.end({ x: this.x, y: this.y, modifiers }, options?.cancel === true);
+        return;
+      }
+    }
+    const buttons = buttonsMask(this.heldButtons());
     await this.target.session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       button,
-      buttons: buttonsMask(this.heldButtons()),
+      buttons,
+      force: pressure(buttons),
       x: this.x,
       y: this.y,
-      modifiers: modifiersMask(this.keyboard.modifiers()),
+      modifiers,
       clickCount,
     });
   }
 
-  async click(x: number, y: number, button: MouseButton = 'left', clickCount = 1): Promise<void> {
-    const events: Promise<void>[] = [this.move(x, y)];
+  async click(x: number, y: number, button: MouseButton = 'left', clickCount = 1, budget?: InputBudget): Promise<void> {
+    const moved = this.move(x, y, budget);
+    if (this.holdsLeft()) {
+      await moved.catch(() => undefined);
+      budget?.check();
+    }
+    const events: Promise<void>[] = [moved];
     for (let count = 1; count <= clickCount; count += 1) events.push(this.down(button, count), this.up(button, count));
     await Promise.all(events);
   }
 
   async wheel(deltaX: number, deltaY: number): Promise<void> {
+    const buttons = buttonsMask(this.heldButtons());
     await this.target.session.send('Input.dispatchMouseEvent', {
       type: 'mouseWheel',
       x: this.x,
       y: this.y,
-      buttons: buttonsMask(this.heldButtons()),
+      buttons,
+      force: pressure(buttons),
       modifiers: modifiersMask(this.keyboard.modifiers()),
       deltaX,
       deltaY,
