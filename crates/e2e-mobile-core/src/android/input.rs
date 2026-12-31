@@ -6,7 +6,7 @@ use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
-use crate::typing::{Kept, is_form_of, kept};
+use crate::typing::{CALLS_KEYBOARD, Kept, REACTS, is_form_of, kept, may_call_keyboard};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -89,6 +89,11 @@ const STEP_PACE_MS: u32 = 400;
 /// How long a drop target has to notice what is over it.
 pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
 
+/// How far past the place of its drop a carried element goes before it comes back to it, in pixels. A list gives a row the
+/// place of another only once the row has gone past that one, by as little as a pixel, and a row that stops right on the
+/// other has not.
+const PAST_DROP: f64 = 4.0;
+
 /// How long a field may take to get the focus after a tap on it.
 pub(super) const FOCUS: Duration = Duration::from_secs(2);
 
@@ -101,6 +106,7 @@ pub(super) const KEYS_AT_ONCE: usize = 32;
 /// How long an app that redraws may have no focus for.
 const FOCUS_MOVES: Duration = Duration::from_millis(300);
 const KEYBOARD_OPENS: Duration = Duration::from_secs(5);
+
 const KEYBOARD_CLOSES: Duration = Duration::from_secs(2);
 /// Android starts the app that asks for a permission first, which a busy device takes seconds for.
 const ALERT_APPEARS: Duration = Duration::from_secs(10);
@@ -429,6 +435,11 @@ pub(super) fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     (field.has(bits::EDITABLE) && !field.has(bits::PASSWORD) && !is_told_by_children).then_some(shown)
 }
 
+/// Whether a field is up that a keyboard may come for.
+fn shows_field(tree: &Tree) -> bool {
+    tree.windows.iter().flat_map(|window| &window.nodes).any(|node| node.has(bits::EDITABLE) && node.has(bits::VISIBLE) && node.has(bits::ENABLED))
+}
+
 /// Whether a field that held `old` took the text, in whatever form the app gives it. One that is full keeps its start.
 pub(super) fn took(shown: &str, old: &str, text: &str) -> bool {
     // A line break at the end may have sent the text off.
@@ -538,9 +549,10 @@ impl AndroidSession {
         self.agent.request(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call).map(drop)
     }
 
-    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, call: &Call) -> Outcome<()> {
+    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
         let to = self.geometry.pixels(to);
-        let arguments = Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows);
+        let arguments =
+            Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows).float(past);
         self.agent.request(Operation::Drag, &arguments, call).map(drop)
     }
 
@@ -548,12 +560,12 @@ impl AndroidSession {
         let from = self.current_geometry(call)?.pixels(params.from);
         let is_step = params.duration_ms == STEP_MS;
         let duration = if is_step { STEP_PACE_MS } else { params.duration_ms };
-        self.move_finger(from, params.to, [0, duration, 0], is_step, call)
+        self.move_finger(from, params.to, [0, duration, 0], is_step, 0.0, call)
     }
 
     pub(super) fn drag_between(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
         let from = self.aim(params.from, params.target.as_ref(), call)?;
-        self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], false, call)
+        self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], false, PAST_DROP, call)
     }
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
@@ -727,18 +739,39 @@ impl AndroidSession {
         Ok(self.device.shell("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)?.text().contains("mInputShown=true"))
     }
 
-    /// Goes back once, which closes the keyboard and nothing else while it is up. One that a field just asked for is on its way
-    /// in, and would come up after a look that found none.
+    /// Goes back once, which closes the keyboard and nothing else while it is up. One that is on its way in would come up
+    /// after a look that found none, and take the next Back for itself.
     pub(super) fn close_keyboard(&mut self, call: &Call) -> Outcome<()> {
-        if !self.keyboard_shown(call)? {
-            let requested = self.keyboard_requested(call)?;
-            if !requested || call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_none() {
-                return Ok(());
-            }
+        if !self.keyboard_shown(call)? && !self.keyboard_comes(call)? {
+            return Ok(());
         }
         self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
         let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label()));
         confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?))
+    }
+
+    /// Waits for a keyboard that is on its way in, and answers whether it came. The last action may lead to a field that takes
+    /// the focus by itself, which says nothing of a keyboard until it has it. After that, a field asked for the keyboard.
+    fn keyboard_comes(&mut self, call: &Call) -> Outcome<bool> {
+        // A field that was typed into asked for its keyboard before, and closing one brings none.
+        let acted = if self.keyboard_settled == Some(self.changed_at) { None } else { Some(self.changed_at) };
+        let came = call.until(Duration::MAX, POLL, || {
+            if self.keyboard_shown(call)? {
+                return Ok(Some(true));
+            }
+            let Some(since) = acted.map(|acted| acted.elapsed()).filter(|since| *since < CALLS_KEYBOARD) else { return Ok(Some(false)) };
+            if since < REACTS {
+                return Ok(None);
+            }
+            let tree = self.read_tree(call)?;
+            let waits = may_call_keyboard(since, self.is_quiet(&tree), shows_field(&tree));
+            Ok((!waits).then_some(false))
+        })?;
+        if came == Some(true) {
+            return Ok(true);
+        }
+        let requested = self.keyboard_requested(call)?;
+        Ok(requested && call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_some())
     }
 
     pub(super) fn answer_alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {

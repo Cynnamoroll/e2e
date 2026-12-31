@@ -143,7 +143,7 @@ final class Core {
         input.touch(in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt());
         return null;
       case DRAG:
-        input.drag(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readBoolean());
+        input.drag(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readFloat());
         return null;
       case HOVER:
         input.hover(in.readFloat(), in.readFloat());

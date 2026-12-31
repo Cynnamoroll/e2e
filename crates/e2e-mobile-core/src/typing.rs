@@ -1,6 +1,20 @@
 //! What a field did with the text that was typed into it, as far as its value tells.
 
 use crate::types::{DriverErrorCode, DriverFailure};
+use std::time::Duration;
+
+/// How long after the last action an app may still call the keyboard. A screen that is pushed gives its field the focus by
+/// itself up to half a second after the field shows, and the keyboard follows that.
+pub const CALLS_KEYBOARD: Duration = Duration::from_millis(1500);
+
+/// How long an app may take to show what an action leads to.
+pub const REACTS: Duration = Duration::from_millis(300);
+
+/// Whether an app may still call the keyboard this long after the last action. A screen that stopped moving and shows no
+/// field does not.
+pub fn may_call_keyboard(since_action: Duration, quiet: bool, shows_field: bool) -> bool {
+    since_action < CALLS_KEYBOARD && (since_action < REACTS || !quiet || shows_field)
+}
 
 /// What a field shows next to the text it should hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +132,14 @@ pub fn is_form_of(shown: &str, text: &str) -> bool {
     !shown.is_empty() && picked(shown.into_iter(), text.into_iter(), folded).is_some()
 }
 
+/// Whether a field that holds the text may show these words, which are those of its placeholder: they have the letters and
+/// digits of the text, and no others. iOS shows such a field as it shows an empty one.
+#[cfg(any(target_os = "macos", test))]
+pub fn reads_like(hint: &str, text: &str) -> bool {
+    let (hint, text) = (letters_and_digits(hint), letters_and_digits(text));
+    !text.is_empty() && hint.len() == text.len() && hint.iter().zip(&text).all(|(shown, typed)| shown.to_lowercase().eq(typed.to_lowercase()))
+}
+
 /// What to make of a text that has characters nobody typed.
 fn changed(shown: &str, text: &str) -> Kept<'static> {
     if let Some(changed) = picked(shown.chars(), text.chars(), |shown, typed| shown == typed || shown == without_shift(typed)) {
@@ -176,6 +198,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_keyboard_may_still_come_while_the_last_action_is_new_and_a_field_is_up_or_the_screen_moves() {
+        let ms = Duration::from_millis;
+        assert!(may_call_keyboard(ms(120), true, false), "the app had no time to show what the action leads to");
+        assert!(may_call_keyboard(ms(600), true, true), "a field that was pushed takes the focus by itself");
+        assert!(may_call_keyboard(ms(600), false, false), "the screen that comes in may have a field");
+        assert!(!may_call_keyboard(ms(600), true, false), "a still screen with no field calls none");
+        assert!(!may_call_keyboard(ms(1500), false, true), "the action is too long ago to call one");
+    }
+
+    #[test]
     fn a_lost_key_is_told_from_a_full_field_and_from_the_form_an_app_gives_the_text() {
         let whole = [("tester", "tester"), ("(555) 123", "555123"), ("NEW", "new"), ("555123", "(555) 123"), ("123", "1-2-3"), ("anna", "anna  ")];
         for (shown, text) in whole {
@@ -185,6 +217,13 @@ mod tests {
         for (shown, text) in [("tster", "tester"), ("ester", "tester"), ("tesetr", "tester"), ("124", "1234"), ("ab c", "a b c")] {
             assert_eq!(kept(shown, "", text), Kept::Part, "{shown} of {text}");
         }
+    }
+
+    #[test]
+    fn a_placeholder_reads_like_the_text_that_an_app_may_show_as_its_words() {
+        assert!(reads_like("(555) 123-4567", "5551234567") && reads_like("Name", "Name\n"));
+        assert!(!reads_like("(555) 123-4567", "555123"), "the field would show less");
+        assert!(!reads_like("Name", "") && !reads_like("", "Name"), "an emptied field shows its placeholder, and holds nothing");
     }
 
     #[test]

@@ -61,6 +61,10 @@ typedef struct {
 /// answers, and `timeout` is how many seconds it is waited for then: 0 for as long as XCTest waits.
 + (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals timeout:(NSTimeInterval)timeout error:(NSError **)error;
 
+/// Waits until testmanagerd has answered for the event before, which is when it takes the next one. What is read after
+/// this is what that next event finds.
++ (BOOL)finish:(NSError **)error;
+
 /// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading, 8 is a link, 16 takes text, 32 is a
 /// text view.
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node;

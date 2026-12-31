@@ -51,6 +51,21 @@ final class Device {
       let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000, slows: false)
       try touch([stroke], times: max(Int(n("count", 1)), 1))
       return done
+    case "tap_key":
+      // The client read the keyboard a moment ago, or a few keys ago. One that left or changed since has something else
+      // at the point, which gets no tap. A key that shows other keys looks the same whichever are up, so the client names
+      // one `among` those it read: the keyboard lowers its capitals a moment after it typed one, and a tap on shift then
+      // would raise them again.
+      let turn = fast.contains("touch") ? foreground().interfaceOrientation() : 0
+      func isThere(_ key: [String: Any]) throws -> Bool {
+        let point = CGPoint(x: (key["x"] as? NSNumber)?.doubleValue ?? 0, y: (key["y"] as? NSNumber)?.doubleValue ?? 0)
+        return try isKey(at: point, turned: turn, label: key["label"] as? String ?? "", identifier: key["identifier"] as? String ?? "")
+      }
+      guard try [r["among"] as? [String: Any], r].compactMap({ $0 }).allSatisfy(isThere) else { return Response(json: "false") }
+      // The keys of a secret spell it, so a client that does not say is taken to tap one.
+      let secret = r["sensitive"] as? Bool ?? true
+      try touch([E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: 0.03, slows: false)], secret: secret)
+      return Response(json: "true")
     case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
       // A carried element is held where it lands, so that it drops there and is not flung. A finger that slows takes
@@ -67,8 +82,13 @@ final class Device {
       try pressKey(r["key"] as? String ?? "")
       return done
     case "toggle_keyboard":
-      try prefer("key") { try E2EPrivate.toggleKeyboard() } else: { throw Failure("this Xcode cannot hide the keyboard", code: "UNSUPPORTED_CAPABILITY") }
-      return done
+      #if targetEnvironment(simulator)
+        try prefer("key") { try E2EPrivate.toggleKeyboard() } else: { throw Failure("this Xcode cannot hide the keyboard", code: "UNSUPPORTED_CAPABILITY") }
+        return done
+      #else
+        // A phone takes the key and leaves its keyboard up.
+        throw Failure("a physical device has no key that hides its keyboard", code: "UNSUPPORTED_CAPABILITY")
+      #endif
 
     case "open_url":
       guard let url = URL(string: r["url"] as? String ?? "") else { throw Failure("the url is not valid", code: "INVALID_ARGUMENT") }
@@ -191,8 +211,9 @@ final class Device {
     return try fallback()
   }
 
-  /// Plays the strokes as one event, `times` in a row.
-  private func touch(_ strokes: [E2EStroke], times: Int = 1) throws {
+  /// Plays the strokes as one event, `times` in a row. The touch of a `secret` leaves no trace of where it went: a
+  /// recording marks no finger for it, and XCTest's own tap, which the log of the test names, is not for it.
+  private func touch(_ strokes: [E2EStroke], times: Int = 1, secret: Bool = false) throws {
     let front = foreground()
     try prefer("touch") {
       let turned = strokes.map { stroke in
@@ -203,12 +224,13 @@ final class Device {
       }
       if times > 1, turned.count == 1, try taps(turned[0], times) { return }
       for left in (0..<times).reversed() {
-        fingers.sent(turned)
+        if !secret { fingers.sent(turned) }
         // The confirmation names no touch, so only a single one can wait for it. One that another follows waits for
         // testmanagerd instead, which plays no two events at once.
         try E2EPrivate.touch(turned, count: turned.count, confirm: turned.count == 1 && left == 0)
       }
     } else: {
+      if secret { throw Failure("this Xcode cannot tap the key of a secret without logging it", code: "UNSUPPORTED_CAPABILITY") }
       let origin = front.coordinate(withNormalizedOffset: .zero)
       func coordinate(_ point: CGPoint) -> XCUICoordinate { origin.withOffset(CGVector(dx: point.x, dy: point.y)) }
       for stroke in Array(repeating: strokes, count: times).joined() {
@@ -223,6 +245,24 @@ final class Device {
         }
       }
     }
+  }
+
+  /// Whether a tap at the point lands on the key that the client read there. It is asked once the event before is over,
+  /// so that nothing but the question comes between the answer and the tap. Accessibility is asked where the display has
+  /// the point, as a touch is, and the interface may be `turned` on it.
+  private func isKey(at point: CGPoint, turned: Int, label: String, identifier: String) throws -> Bool {
+    func isIt(_ node: XCUIElementSnapshot) -> Bool {
+      (node.elementType == .key || node.elementType == .button) && node.label == label && node.identifier == identifier
+    }
+    try E2EPrivate.finish()
+    guard fast.contains("hit") else {
+      // The tree says whether the key is still there, though not whether something is over it.
+      func find(_ node: XCUIElementSnapshot) -> Bool { isIt(node) && node.frame.contains(point) || node.children.contains(where: find) }
+      return find(try foreground().snapshot())
+    }
+    // What accessibility cannot name, or does not answer for in time, is not known to be the key.
+    let found = E2EPrivate.elements(at: [NSValue(cgPoint: Self.portrait(point, turned))], before: Date(timeIntervalSinceNow: 5))
+    return (found.first as? XCUIElementSnapshot).map(isIt) ?? false
   }
 
   /// How long the finger is up between two of several taps. A recognizer that waits 200 ms for the second tap of a
@@ -268,8 +308,6 @@ final class Device {
 
   private func pressKey(_ name: String) throws {
     switch name {
-    case "Enter": try type("\n", rate: 60, sensitive: false)
-    case "Backspace": try type(XCUIKeyboardKey.delete.rawValue, rate: 60, sensitive: false)
     case "Tab", "Escape":
       let key = name == "Tab" ? XCUIKeyboardKey.tab : .escape
       try prefer("text") { try E2EPrivate.pressKey(key.rawValue) } else: { foreground().typeKey(key, modifierFlags: []) }

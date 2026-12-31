@@ -589,6 +589,12 @@ fn scrollers_around(nodes: &[RawNode], at: usize) -> Vec<Scroller> {
     around
 }
 
+/// The part of the node at `at` that the screen and the scrollers around it show, which is empty when they show none of
+/// it.
+pub fn shown_rect(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Rect {
+    shown_through(viewport, &scrollers_around(nodes, at)).clip(&nodes[at].rect)
+}
+
 /// Where a tap on the node at `at` goes, which is where `mark_hittable` found that one reaches it.
 pub fn tap_point(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Point {
     shown_part(nodes[at].rect, viewport, &scrollers_around(nodes, at)).unwrap_or(nodes[at].rect).center()

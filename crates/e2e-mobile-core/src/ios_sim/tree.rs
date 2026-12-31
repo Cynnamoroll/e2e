@@ -155,6 +155,8 @@ pub struct Element {
     pub expanded: Option<bool>,
     /// A descendant outside this scroller's frame passed UIKit's hit test with a visible point on screen.
     pub overflows: bool,
+    /// A fill saw this field take the text that it shows. iOS shows text that reads like the placeholder as it shows none.
+    pub holds_text: bool,
     /// The home screen draws it over the app in front, as it does the banner of a notification.
     pub system: bool,
     /// A view that it is in cuts it off whole, so nothing of it shows though its frame is on the screen.
@@ -206,7 +208,7 @@ impl Element {
     }
 
     fn shows_hint(&self) -> bool {
-        self.is_field() && !self.placeholder.is_empty() && (self.value.is_empty() || self.value == self.placeholder)
+        self.is_field() && !self.holds_text && !self.placeholder.is_empty() && (self.value.is_empty() || self.value == self.placeholder)
     }
 
     /// Whether UIKit says that a field takes text. A text field does also while it is disabled, and a text view only while it
@@ -321,6 +323,13 @@ pub fn controllers(elements: &[Element]) -> u64 {
 fn presents(elements: &[Element]) -> bool {
     let mut windows = elements.chunk_by(|_, next| next.kind != WINDOW);
     windows.any(|window| window.iter().filter(|element| element.class == PRESENTATION && element.depth == window[0].depth + 1).count() > 1)
+}
+
+/// Marks the field at this address as one that holds the text it shows, and answers whether it still shows the words of its
+/// placeholder. One that shows other words, or is gone, may be empty the next time it shows them.
+pub fn keep_text(elements: &mut [Element], address: &str) -> bool {
+    let field = elements.iter_mut().find(|element| element.is_field() && element.address == address && element.shows_hint() && !element.value.is_empty());
+    field.map(|field| field.holds_text = true).is_some()
 }
 
 /// Whether there is a text field of a web page at the point.
@@ -1662,6 +1671,27 @@ mod tests {
             ]
         );
         assert!(!node(&tree, "disabled").enabled);
+    }
+
+    #[test]
+    fn a_field_that_was_seen_to_take_the_words_of_its_placeholder_has_them_as_its_value_while_it_shows_them() {
+        let field = |value: &str| Element {
+            value: value.into(),
+            placeholder: "Name".into(),
+            address: "0x1".into(),
+            ..el(2, TEXT_FIELD, "Name", [0.0, 200.0, 200.0, 40.0])
+        };
+        let mut elements = app();
+        elements.push(field("Name"));
+        assert!(keep_text(&mut elements, "0x1") && !keep_text(&mut elements, "0x2"));
+        let named = read(&elements, SCREEN, false);
+        let named = node(&named, "Name");
+        assert_eq!((named.value.as_deref(), named.hint_showing), (Some("Name"), false));
+        for other in ["Ada", ""] {
+            let mut elements = app();
+            elements.push(field(other));
+            assert!(!keep_text(&mut elements, "0x1"), "{other}: it may be empty the next time it shows the placeholder");
+        }
     }
 
     #[test]

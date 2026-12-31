@@ -271,6 +271,10 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   return root;
 }
 
++ (BOOL)finish:(NSError **)error {
+  return Join(30, error);
+}
+
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node {
   id object = node;
   NSInteger flags = 0;

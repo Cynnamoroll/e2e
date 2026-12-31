@@ -1827,6 +1827,61 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([half, half]);
     });
 
+    const cards = (depth: number, y: number, height: number) =>
+      [0, 300].map((x, at) => ({ depth, role: 'button', label: `Card ${at + 1}`, rect: { x, y, width: 300, height } }));
+    const nextPage = (depth: number) => ({ depth, role: 'button', label: 'Page 2', rect: { x: 390, y: 100, width: 390, height: 600 } });
+
+    it.each([
+      { what: 'a pager that scrolls itself', wrapper: [] },
+      { what: 'an element whose own scroll view fills it', wrapper: [{ depth: 1, role: 'View', label: 'Pager', rect: { x: 0, y: 100, width: 390, height: 600 } }] },
+    ])('starts a sideways swipe on $what below the carousel that covers its centre', async ({ wrapper }) => {
+      const depth = wrapper.length + 1;
+      const pager = { depth, role: 'ScrollView', label: wrapper.length === 0 ? 'Pager' : undefined, rect: { x: 0, y: 100, width: 390, height: 600 } };
+      const carousel = { depth: depth + 1, role: 'ScrollView', label: 'Carousel', rect: { x: 0, y: 100, width: 390, height: 330 } };
+      const nodes = [LIST_SNAPSHOT.nodes[0], ...wrapper, pager, carousel, ...cards(depth + 2, 100, 330), nextPage(depth + 1)];
+      const h = await listHarness({ ...LIST_SNAPSHOT, nodes });
+      await h.handle.perform!((await observed(h, 'Pager')).ref, { kind: 'swipe', direction: 'right', distance: 0.65, durationMs: 400 }, operation());
+      await h.handle.perform!((await observed(h, 'Carousel')).ref, { kind: 'swipe', direction: 'right', distance: 0.65, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([
+        { from: { x: 292.5, y: 565 }, to: { x: 39, y: 565 }, durationMs: 400 },
+        { from: { x: 292.5, y: 265 }, to: { x: 39, y: 265 }, durationMs: 400 },
+      ]);
+    });
+
+    it('starts a sideways swipe of the screen on the shelf at the centre of its list', async () => {
+      const shelf = (label: string, y: number) => ({ depth: 2, role: 'ScrollView', label, rect: { x: 0, y, width: 390, height: 110 } });
+      const h = await listHarness({ ...LIST_SNAPSHOT, nodes: [...LIST_SNAPSHOT.nodes.slice(0, 2), shelf('Shelf 1', 120), shelf('Shelf 2', 300)] });
+      await h.handle.perform!((await screenRootOf(h)).ref, { kind: 'swipe', direction: 'right', distance: 0.65, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 292.5, y: 400 }, to: { x: 39, y: 400 }, durationMs: 400 }]);
+    });
+
+    it('starts a sideways swipe on a card at its centre, on the gallery under its header', async () => {
+      const card = { depth: 1, role: 'View', label: 'Card', rect: { x: 0, y: 100, width: 390, height: 600 } };
+      const header = { depth: 2, role: 'button', label: 'Header', rect: { x: 0, y: 100, width: 390, height: 60 } };
+      const gallery = { depth: 2, role: 'ScrollView', label: 'Gallery', rect: { x: 0, y: 160, width: 390, height: 540 } };
+      const h = await listHarness({ ...LIST_SNAPSHOT, nodes: [LIST_SNAPSHOT.nodes[0], card, header, gallery, ...cards(3, 160, 540)] });
+      await h.handle.perform!((await observed(h, 'Card')).ref, { kind: 'swipe', direction: 'right', distance: 0.65, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 292.5, y: 400 }, to: { x: 39, y: 400 }, durationMs: 400 }]);
+    });
+
+    it('starts a sideways swipe on a pager at its centre, on the list that scrolls down in its page', async () => {
+      const pager = { depth: 1, role: 'ScrollView', label: 'Pager', rect: { x: 0, y: 100, width: 390, height: 600 } };
+      const header = { depth: 2, role: 'button', label: 'Header', rect: { x: 0, y: 100, width: 390, height: 60 } };
+      const list = { depth: 2, role: 'ScrollView', label: 'List', rect: { x: 0, y: 160, width: 390, height: 540 } };
+      const rows = [160, 430, 700].map((y, at) => ({ depth: 3, role: 'button', label: `Entry ${at + 1}`, rect: { x: 0, y, width: 390, height: 270 } }));
+      const h = await listHarness({ ...LIST_SNAPSHOT, nodes: [LIST_SNAPSHOT.nodes[0], pager, header, list, ...rows, nextPage(2)] });
+      await h.handle.perform!((await observed(h, 'Pager')).ref, { kind: 'swipe', direction: 'right', distance: 0.65, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 292.5, y: 400 }, to: { x: 39, y: 400 }, durationMs: 400 }]);
+    });
+
+    it('starts a sideways swipe at the centre of a pager whose carousel leaves no room beside it', async () => {
+      const pager = { depth: 1, role: 'ScrollView', label: 'Pager', rect: { x: 0, y: 100, width: 390, height: 600 } };
+      const carousel = { depth: 2, role: 'ScrollView', label: 'Carousel', rect: { x: 0, y: 110, width: 390, height: 580 } };
+      const h = await listHarness({ ...LIST_SNAPSHOT, nodes: [LIST_SNAPSHOT.nodes[0], pager, carousel, ...cards(3, 110, 580), nextPage(2)] });
+      await h.handle.perform!((await observed(h, 'Pager')).ref, { kind: 'swipe', direction: 'left', distance: 0.5, durationMs: 400 }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 97.5, y: 400 }, to: { x: 292.5, y: 400 }, durationMs: 400 }]);
+    });
+
     it.each(['screen', 'Feed'])('scrolls %s to its top with drags that start past a header', async (target) => {
       const h = await behind({ depth: 1, role: 'View', label: 'Today', rect: { x: 0, y: 100, width: 390, height: 160 } });
       const { ref } = target === 'screen' ? await screenRootOf(h) : await observed(h, target);

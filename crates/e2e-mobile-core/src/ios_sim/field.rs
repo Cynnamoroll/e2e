@@ -7,7 +7,7 @@ use super::hid::us_key;
 use super::tree::Element;
 use crate::call::Call;
 use crate::types::*;
-use crate::typing::{Kept, incomplete, is_form_of, kept, refused};
+use crate::typing::{Kept, incomplete, is_form_of, kept, reads_like, refused};
 use std::time::{Duration, Instant};
 
 /// Between two looks at something that changes in its own time.
@@ -41,6 +41,9 @@ pub enum Typed {
     Unsure(String),
     /// What it held before.
     Old,
+    /// The words of its placeholder, which are what an app makes of the text. iOS shows a field that holds them as it shows an
+    /// empty one, so it holds all of the text or none.
+    Hint,
     Nothing,
     /// Nobody knows: the app took the focus away, or gave it to another field.
     Left,
@@ -164,11 +167,13 @@ fn compare(text: &str, before: &str, old: &str, field: &Element) -> Typed {
     let sent = expected.len() < text.len();
     if !field.is_filled() {
         if field.may_be_filled() && !expected.is_empty() {
-            let holds_all = if field.is_secure() { field.value.chars().count() == expected.chars().count() } else { field.value == expected };
-            if holds_all {
-                return Typed::Whole;
-            }
-            if !field.is_secure() && field.value == before {
+            if field.is_secure() {
+                if field.value.chars().count() == expected.chars().count() {
+                    return Typed::Whole;
+                }
+            } else if reads_like(&field.value, expected) {
+                return Typed::Hint;
+            } else if field.value == before {
                 return Typed::Old;
             }
         }
@@ -353,23 +358,47 @@ pub enum More {
 /// A tap that is to give a field the focus.
 pub struct Touch<'a> {
     /// What the screen showed before it.
-    pub before: &'a [Element],
-    pub at: Point,
+    before: &'a [Element],
+    at: Point,
+    /// Which of `before` the tap is for, where the element that was looked up is a field. Fields can lie over each other,
+    /// and the point is in each of them then. `None` for a bare point, and for an element that is no field itself.
+    field: Option<usize>,
     /// Whether the field gets a secret, which may go to no other.
-    pub sensitive: bool,
+    sensitive: bool,
     /// Whether the field never stops, so that the tap went to where it was heading. A neighbour may have taken it there, and
     /// is not a field that the app handed the focus on to.
-    pub moves: bool,
+    moves: bool,
 }
 
-impl Touch<'_> {
+impl<'a> Touch<'a> {
+    /// A tap at a point of the screen `before` it, for the `element` that was looked up there when one was. Only a field
+    /// is the one that the tap is for: anything else hands the focus to the field that is, as a search bar does, and
+    /// that one is known by the point alone.
+    pub fn at(before: &'a [Element], at: Point, element: Option<usize>, sensitive: bool, moves: bool) -> Self {
+        let field = element.filter(|at| before.get(*at).is_some_and(Element::is_field));
+        Self { before, at, field, sensitive, moves }
+    }
+
     fn is_on(&self, field: &Element) -> bool {
         let Rect { x, y, width, height } = field.frame;
         (x - 1.0..=x + width + 1.0).contains(&self.at.x) && (y - 1.0..=y + height + 1.0).contains(&self.at.y)
     }
 
+    /// Whether a field of `before` is the one the tap is for: the one that was looked up, or else the one at the point.
+    fn wants(&self, field: &Element) -> bool {
+        match self.field {
+            Some(at) => self.before.get(at).is_some_and(|wanted| std::ptr::eq(wanted, field)),
+            None => self.is_on(field),
+        }
+    }
+
     fn is_for(&self, target: &Target) -> bool {
-        matches!(target, Target::Named(named) if named.place(self.before).is_some_and(|field| self.is_on(field)))
+        matches!(target, Target::Named(named) if named.place(self.before).is_some_and(|field| self.wants(field)))
+    }
+
+    /// Whether the field that has the focus on a later screen, where it may have moved, is the one the tap is for.
+    fn reached(&self, now: &Element, has_it: &Target) -> bool {
+        if self.field.is_some() { self.is_for(has_it) } else { self.is_on(now) }
     }
 }
 
@@ -403,6 +432,8 @@ pub trait Keyboard: Sized {
     /// Runs `work` with a hardware keyboard attached. The software one is hidden meanwhile, and iOS brings it back about a
     /// second after the other left. This waits for that, since it would cover what the next touch is aimed at.
     fn with_hardware_keyboard<T>(&mut self, call: &Call, work: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T>;
+    /// Notes that the field at this address was seen to take the text that it shows, which reads like its placeholder.
+    fn keep_text(&mut self, address: &str);
 
     /// Looks until `done`, or for `limit`, and answers which of them ended it.
     fn until(&mut self, limit: Duration, call: &Call, mut done: impl FnMut(&mut Self, &Call) -> Outcome<bool>) -> Outcome<bool> {
@@ -414,7 +445,7 @@ pub trait Keyboard: Sized {
     fn take_focus(&mut self, touch: &Touch<'_>, limit: Duration, call: &Call, tap: impl FnOnce(&mut Self) -> Outcome<()>) -> Outcome<Option<Focused>> {
         let earlier = focused(touch.before);
         let was = Target::of_focused(touch.before);
-        if let Some(field) = earlier.filter(|field| touch.is_on(field)) {
+        if let Some(field) = earlier.filter(|field| touch.wants(field)) {
             return Ok(Some(Focused { field: Some(field.clone()), target: was, newly: false }));
         }
         let keyboard_was = self.shows_keyboard(touch.before);
@@ -427,10 +458,11 @@ pub trait Keyboard: Sized {
         self.until(limit, call, |state, call| {
             let elements = state.shown(call)?;
             keyboard_is = state.shows_keyboard(&elements);
-            let Some(now) = focused(&elements).filter(|field| touch.is_on(field) || is_new(field)) else { return Ok(false) };
+            let Some(now) = focused(&elements) else { return Ok(false) };
             let has_it = Target::of_focused(&elements);
-            if !touch.is_on(now) && was.has_focus(&elements) {
-                // The field that had the focus before only moved (for example, a validation message shifted it).
+            // The field that had the focus before kept it, where it was or where something moved it to (for example, a
+            // validation message shifted it).
+            if !touch.reached(now, &has_it) && (!is_new(now) || was.has_focus(&elements)) {
                 return Ok(false);
             }
             if (touch.sensitive || touch.moves) && !touch.is_for(&has_it) {
@@ -545,11 +577,19 @@ pub trait Keyboard: Sized {
         let busy_until = Instant::now() + if on.newly { Duration::from_millis(600) } else { Duration::ZERO };
         let may_be_code = params.key_delay_ms.is_some() && !params.sensitive;
         let mut unsent = "";
+        // Whether the field showed something else after a key. Only that tells text that reads like its placeholder from none.
+        let mut reacts = false;
+        let like_hint = matches!(target, Target::Named(named) if !named.name.secure && reads_like(&named.name.placeholder, text));
         let mut may_leave = match target {
             // What it leaves out is missing in the field, which is looked at next.
             Target::Named(named) if may_be_code && !named.name.secure && has_next_in_row(named, &self.shown(call)?) => {
                 unsent = self.enter_code(text, named, pace, call)?;
                 true
+            }
+            Target::Named(named) if like_hint => {
+                let mut rest = text.chars();
+                reacts = matches!(self.takes_more(rest.by_ref().take(1), named, pace, call)?, More::Taken);
+                self.enter(rest.as_str(), target, params.sensitive, busy_until, pace, call)?
             }
             _ => self.enter(text, target, params.sensitive, busy_until, pace, call)?,
         };
@@ -563,9 +603,18 @@ pub trait Keyboard: Sized {
         let mut slowly = false;
         loop {
             let typed = self.wait_for_text(text, before, &old, named, call)?;
-            let surely = matches!(typed, Typed::Unsure(_) | Typed::Old);
+            let surely = matches!(typed, Typed::Unsure(_) | Typed::Old | Typed::Hint);
             match typed {
                 Typed::Whole => return Ok(()),
+                Typed::Hint if reacts => {
+                    self.keep_text(&named.address);
+                    return Ok(());
+                }
+                // A text of one key has none before its last, after which a field would show something else. This one shows
+                // the text, and nothing tells whether it holds it.
+                Typed::Hint if text == named.name.placeholder && text.chars().count() == 1 => return Ok(()),
+                Typed::Hint if !slowly => {}
+                Typed::Hint => return Err(refused(call.label())),
                 Typed::Left if may_leave && params.sensitive => return Ok(()),
                 Typed::Left if may_leave => return self.follow_all(text, unsent, named, pace, call),
                 Typed::Left => return Err(lost_focus(call)),
@@ -609,9 +658,11 @@ pub trait Keyboard: Sized {
                 state.need_front(call)?;
                 state.select_all(call)?;
                 let left = state.empty(named, call)?;
-                Ok((left, state.enter(text, target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?))
+                let mut rest = text.chars();
+                let reacts = reacts || (like_hint && matches!(state.takes_more(rest.by_ref().take(1), named, pace.max(SLOW_PACE), call)?, More::Taken));
+                Ok((left, state.enter(rest.as_str(), target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?, reacts))
             };
-            (old, may_leave) = if surely {
+            (old, may_leave, reacts) = if surely {
                 self.switched(Some(target), call, |state| {
                     let done = again(state)?;
                     call.wait(READ)?;
@@ -846,7 +897,7 @@ pub trait Keyboard: Sized {
                 _ => Instant::now(),
             };
             last = Some((field.value.clone(), since));
-            let looks_empty = typed == Typed::Nothing || (typed == Typed::Old && !field.is_filled());
+            let looks_empty = typed == Typed::Nothing || (matches!(typed, Typed::Old | Typed::Hint) && !field.is_filled());
             Ok(typed == Typed::Whole || since.elapsed() >= if looks_empty { EMPTY } else { UNCHANGED })
         })?;
         Ok(typed)
@@ -986,6 +1037,10 @@ mod tests {
         leaves_after: Option<usize>,
         /// Whether the second field is beside the first one, as one for the next digit of a code is.
         in_a_row: bool,
+        /// Whether the second field lies over the lower half of the first one.
+        stacked: bool,
+        /// The field that was noted to hold text that reads like its placeholder.
+        kept: Option<String>,
     }
 
     impl Form {
@@ -1012,6 +1067,8 @@ mod tests {
                 is_away: false,
                 leaves_after: None,
                 in_a_row: false,
+                stacked: false,
+                kept: None,
             }
         }
 
@@ -1019,7 +1076,8 @@ mod tests {
             let field = |at: usize| {
                 let secure = at == 0 && self.secure;
                 let has_placeholder = at == 0 || self.in_a_row;
-                let (x, y) = if self.in_a_row { (200.0 * at as f64, 0.0) } else { (0.0, 100.0 * at as f64) };
+                let below = if self.stacked { 25.0 } else { 100.0 };
+                let (x, y) = if self.in_a_row { (200.0 * at as f64, 0.0) } else { (0.0, below * at as f64) };
                 Element {
                     kind: if secure { kind::SECURE_TEXT_FIELD } else { kind::TEXT_FIELD },
                     traits: if at == self.focus { EDITING } else { 0 },
@@ -1066,7 +1124,7 @@ mod tests {
             let call = Call::new("fill", Duration::from_secs(60), CancelToken::default());
             let (before, at) = (self.elements(), Point { x: 100.0, y: 25.0 });
             let params = FillParams { point: at, target: None, text: text.into(), sensitive, key_delay_ms: None };
-            let touch = Touch { before: &before, at, sensitive, moves: false };
+            let touch = Touch { before: &before, at, field: None, sensitive, moves: false };
             let taps = |form: &mut Self| {
                 tap(form);
                 Ok(())
@@ -1125,6 +1183,10 @@ mod tests {
 
         fn is_in_front(&mut self, _call: &Call) -> Outcome<bool> {
             Ok(!self.is_away)
+        }
+
+        fn keep_text(&mut self, address: &str) {
+            self.kept = Some(address.to_owned());
         }
 
         fn paste(&mut self, _text: &str, _target: Option<&Target>, _call: &Call) -> Outcome<()> {
@@ -1220,6 +1282,32 @@ mod tests {
             form.fill(text).expect("it is empty");
             assert_eq!((form.values[0].as_str(), form.keys, form.switches), (text, text.len(), 0));
         }
+    }
+
+    #[test]
+    fn text_that_reads_like_the_placeholder_is_in_a_field_that_was_seen_to_take_a_key() {
+        let phone: fn(&str, &str) -> String = |_, next| match next.len() {
+            10 => format!("({}) {}-{}", &next[..3], &next[3..6], &next[6..]),
+            _ => next.chars().filter(char::is_ascii_digit).collect(),
+        };
+        let refuses: fn(&str, &str) -> String = |now, _| now.into();
+        for (shows, text, placeholder) in [(phone, "5551234567", "(555) 123-4567"), (|_, next| next.into(), "tame", "tame")] {
+            let mut form = Form { shows, placeholder, ..Form::holding("") };
+            form.fill(text).unwrap_or_else(|failure| panic!("{text}: {}", failure.message));
+            assert_eq!((form.values[0].as_str(), form.keys, form.kept.as_deref()), (placeholder, text.len(), Some("0x0")));
+            // One that takes no key shows the same, and is empty.
+            let mut form = Form { shows: refuses, placeholder, ..Form::holding("") };
+            let failure = form.fill(text).expect_err("it stayed empty");
+            assert_eq!((failure.code, form.values[0].as_str(), form.kept.as_deref()), (DriverErrorCode::ElementNotActionable, "", None));
+        }
+    }
+
+    #[test]
+    fn one_character_that_is_the_placeholder_is_typed_once_and_taken_for_the_text() {
+        // The field shows a zero before the key and after it, and a text of one key has no other to show a change after.
+        let mut form = Form { placeholder: "0", ..Form::holding("") };
+        form.fill("0").expect("the field shows what was typed");
+        assert_eq!((form.values[0].as_str(), form.keys, form.switches, form.kept.as_deref()), ("0", 1, 0, None));
     }
 
     #[test]
@@ -1480,7 +1568,7 @@ mod tests {
         for (moves, takes) in [(true, 1), (true, 0), (false, 1)] {
             let mut form = Form { focus: 9, ..Form::holding("") };
             let before = form.shown(&call).unwrap();
-            let touch = Touch { before: &before, at: Point { x: 100.0, y: 25.0 }, sensitive: false, moves };
+            let touch = Touch { before: &before, at: Point { x: 100.0, y: 25.0 }, field: None, sensitive: false, moves };
             let focused = form.take_focus(&touch, Duration::ZERO, &call, |form| {
                 form.focus = takes;
                 Ok(())
@@ -1492,12 +1580,61 @@ mod tests {
         }
     }
 
+    /// Two fields can lie over each other, and a point where they do is in both. The one that was looked up is the field.
+    #[test]
+    fn a_tap_where_two_fields_overlap_is_for_the_one_that_was_looked_up() {
+        let call = Call::new("fill", Duration::from_secs(5), CancelToken::default());
+        // The focus before the tap and after it, with the second field looked up. `Some(taps)` once that one has the focus.
+        for (had, takes, taken) in [(0, 1, Some(1)), (1, 1, Some(0)), (0, 0, None), (9, 0, None)] {
+            for sensitive in [false, true] {
+                let mut form = Form { stacked: true, focus: had, ..Form::holding("") };
+                let before = form.shown(&call).unwrap();
+                let touch = Touch::at(&before, Point { x: 100.0, y: 40.0 }, Some(1), sensitive, false);
+                let mut taps = 0;
+                let focused = form.take_focus(&touch, Duration::from_millis(40), &call, |form| {
+                    taps += 1;
+                    form.focus = takes;
+                    Ok(())
+                });
+                let case = format!("had {had}, takes {takes}, sensitive {sensitive}");
+                match (taken, had == 9, sensitive) {
+                    (Some(tapped), ..) => {
+                        let field = focused.unwrap().and_then(|focused| focused.field).expect(&case);
+                        assert_eq!((field.identifier.as_str(), taps), ("1", tapped), "{case}");
+                    }
+                    // The field under it kept the focus, so no field took the tap.
+                    (None, false, _) => assert!(focused.unwrap().is_none(), "{case}"),
+                    // The field under it took the tap. A secret goes to no other field, and other text goes where the app sent it.
+                    (None, true, true) => assert_eq!(focused.err().map(|failure| failure.code), Some(DriverErrorCode::ElementNotActionable), "{case}"),
+                    (None, true, false) => assert!(focused.unwrap().is_some_and(|focused| focused.newly), "{case}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_for_something_that_is_no_field_is_for_the_field_at_its_point() {
+        // A search bar is looked up as the view around its field, and hands the focus to the field. A secret may go there.
+        let call = Call::new("fill", Duration::from_secs(5), CancelToken::default());
+        let mut form = Form { focus: 9, ..Form::holding("") };
+        let mut before = form.shown(&call).unwrap();
+        before.push(Element { kind: kind::OTHER, identifier: "bar".into(), frame: before[0].frame, ..Default::default() });
+        let touch = Touch::at(&before, before[0].frame.center(), Some(before.len() - 1), true, false);
+        let focused = form
+            .take_focus(&touch, Duration::from_millis(40), &call, |form| {
+                form.focus = 0;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(focused.and_then(|focused| focused.field).map(|field| field.identifier), Some("0".to_owned()));
+    }
+
     #[test]
     fn a_previously_focused_field_that_only_moved_is_not_overwritten() {
         let mut form = Form::holding("keep");
         let call = Call::new("fill", Duration::from_secs(5), CancelToken::default());
         let before = form.shown(&call).unwrap();
-        let touch = Touch { before: &before, at: Point { x: 100.0, y: 125.0 }, sensitive: false, moves: false };
+        let touch = Touch { before: &before, at: Point { x: 100.0, y: 125.0 }, field: None, sensitive: false, moves: false };
         let moved = form
             .take_focus(&touch, Duration::from_millis(40), &call, |form| {
                 // Tapping field B leaves focus in field A, which shifts down when a banner appears above it.

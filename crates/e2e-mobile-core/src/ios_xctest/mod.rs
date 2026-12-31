@@ -8,6 +8,7 @@ mod build;
 mod client;
 mod devicectl;
 mod doctor;
+mod keys;
 mod launch;
 mod protocol;
 mod session;

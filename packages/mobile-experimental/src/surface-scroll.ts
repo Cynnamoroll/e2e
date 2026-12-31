@@ -85,7 +85,8 @@ export class SurfaceScroll {
     const container = scrollBoxAt(screen.index, { x: bounds.width / 2, y: bounds.height / 2 }, action.direction);
     const region = scrollRegion(container ?? bounds, screen.viewport, screen.read, 'the screen');
     const drags = swipeDrags(region, action.direction, action.distance);
-    return container === undefined ? drags : drags.flatMap((drag) => startClear(drag, region, container.entry, screen.index));
+    if (container === undefined) return drags;
+    return drags.flatMap((drag) => (drag.dy === 0 ? [drag] : startClear(drag, region, container.entry, screen.index)));
   }
 
   async swipeNode(target: NodeBinding, action: SwipeAction, input: InputBudget, signal: AbortSignal): Promise<void> {

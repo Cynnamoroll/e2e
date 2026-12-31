@@ -198,6 +198,9 @@ struct AndroidSession {
     display_switched: bool,
     /// When this session last changed something, by whatever way.
     changed_at: Instant,
+    /// What `changed_at` was after the last action that no keyboard follows unasked: one that closed it, or typed into a field,
+    /// which had the focus before the text.
+    keyboard_settled: Option<Instant>,
     drawing: Drawing,
     /// The apps whose name was asked for, and the name if they have one.
     app_names: HashMap<String, Option<String>>,
@@ -260,6 +263,7 @@ impl AndroidSession {
             geometry,
             display_switched: false,
             changed_at: Instant::now(),
+            keyboard_settled: None,
             drawing: Drawing::default(),
             app_names: HashMap::new(),
             opened: None,
@@ -405,11 +409,15 @@ impl MobileSession for AndroidSession {
     }
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.fill_field(params, call))
+        self.changing(|session| session.fill_field(params, call))?;
+        self.keyboard_settled = Some(self.changed_at);
+        Ok(())
     }
 
     fn type_text(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.type_into_focus(params, call))
+        self.changing(|session| session.type_into_focus(params, call))?;
+        self.keyboard_settled = Some(self.changed_at);
+        Ok(())
     }
 
     fn press_key(&mut self, params: &PressKeyParams, call: &Call) -> Outcome<()> {
@@ -417,7 +425,9 @@ impl MobileSession for AndroidSession {
     }
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.close_keyboard(call))
+        self.changing(|session| session.close_keyboard(call))?;
+        self.keyboard_settled = Some(self.changed_at);
+        Ok(())
     }
 
     fn back(&mut self, call: &Call) -> Outcome<()> {

@@ -1895,6 +1895,30 @@ fn a_point_after_a_fold_is_measured_on_the_display_that_came_on() {
 }
 
 #[test]
+fn what_is_carried_goes_a_little_past_its_drop_and_a_swipe_does_not() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| {
+            log.lock().unwrap().push((operation, arguments.to_vec()));
+            if operation == Operation::Tree as u8 { screen(320, &[]) } else { Vec::new() }
+        },
+    );
+    let (from, to) = (Point { x: 100.0, y: 200.0 }, Point { x: 100.0, y: 312.0 });
+    session.drag(&DragParams { from, to, hold_ms: 600, duration_ms: 500, target: None }, &call(5000)).unwrap();
+    session.swipe(&SwipeParams { from, to, duration_ms: 300 }, &call(5000)).unwrap();
+    let seen = seen.lock().unwrap();
+    // The last of a finger's arguments: how many pixels it goes on past the end before it comes back to rest there.
+    let past: Vec<f32> = seen
+        .iter()
+        .filter(|(operation, _)| *operation == Operation::Drag as u8)
+        .map(|(_, arguments)| f32::from_be_bytes(arguments[arguments.len() - 4..].try_into().unwrap()))
+        .collect();
+    assert_eq!(past, [4.0, 0.0]);
+}
+
+#[test]
 fn only_the_first_slice_of_a_wait_starts_to_look_anew() {
     let anew = Arc::new(Mutex::new(Vec::new()));
     let log = anew.clone();
@@ -2457,7 +2481,8 @@ fn home_waits_for_the_launcher_which_is_in_front_only_while_an_app_is_open() {
 
 #[test]
 fn a_keyboard_on_its_way_in_is_waited_for_and_closed() {
-    for requested in [true, false] {
+    // A field that takes the focus by itself right after an action asks for its keyboard only then.
+    for (requested, comes) in [(true, true), (false, true), (false, false)] {
         let (looks, keys) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let pressed = keys.clone();
         let service = move |asked: &str, stream: &mut TcpStream| {
@@ -2466,16 +2491,17 @@ fn a_keyboard_on_its_way_in_is_waited_for_and_closed() {
         };
         let (_adb, mut session) = phone(service, move |operation, _| match operation {
             _ if operation == Operation::Keyboard as u8 => {
-                let up = looks.fetch_add(1, Ordering::SeqCst) >= 2 && pressed.load(Ordering::SeqCst) == 0;
+                let up = comes && looks.fetch_add(1, Ordering::SeqCst) >= 2 && pressed.load(Ordering::SeqCst) == 0;
                 Wire::default().byte(up.into()).0
             }
             _ if operation == Operation::Key as u8 => {
                 pressed.fetch_add(1, Ordering::SeqCst);
                 Vec::new()
             }
+            _ if operation == Operation::Tree as u8 => screen(420, &[]),
             _ => Vec::new(),
         });
         session.dismiss_keyboard(&call(5000)).unwrap();
-        assert_eq!(keys.load(Ordering::SeqCst), usize::from(requested), "going back with no keyboard would leave the screen");
+        assert_eq!(keys.load(Ordering::SeqCst), usize::from(comes), "going back with no keyboard would leave the screen");
     }
 }

@@ -185,6 +185,9 @@ struct State {
     banner: Option<Banner>,
     /// The process of the app that a text is for, while it is typed.
     filled: Option<i32>,
+    /// The app and the address of the field that the last fill saw take text which reads like its placeholder, until the next
+    /// operation that acts on the device. iOS shows that field as it shows an empty one.
+    holds_text: Option<(i32, String)>,
     link_prompts: Option<Vec<LinkPrompt>>,
     /// When the last operation that acts on the device ended. What it set off may not have been drawn yet.
     acted: Instant,
@@ -295,6 +298,8 @@ struct Aim {
     upright: Point,
     /// What was on the screen then, when a target was looked up.
     look: Option<Look>,
+    /// Which element of `look` the target is.
+    element: Option<usize>,
     /// Whether the target never stopped, so that `seen` is where it was heading.
     moves: bool,
 }
@@ -413,6 +418,7 @@ impl State {
             opened: None,
             banner: None,
             filled: None,
+            holds_text: None,
             link_prompts: None,
             acted: Instant::now(),
             seen: None,
@@ -477,6 +483,7 @@ impl State {
             self.set_us_keys(call)?;
             self.types = true;
         }
+        self.holds_text = None;
         let outcome = work(self);
         self.acted = Instant::now();
         self.seen = None;
@@ -645,6 +652,11 @@ impl State {
             tree::face_user(&mut elements.list, orientation, self.size);
         } else if let Some(banner) = self.banner(drawn, orientation, call)? {
             elements.list.extend(banner);
+        }
+        if let Some((_, address)) = self.holds_text.as_ref().filter(|(pid, _)| *pid == app.pid)
+            && !tree::keep_text(&mut elements.list, address)
+        {
+            self.holds_text = None;
         }
         self.transition.note(tree::drops_touches(&elements.list), (app.pid, tree::controllers(&elements.list)), Instant::now());
         Ok(Look {
@@ -859,20 +871,20 @@ impl State {
         self.touch_screen_only("touch screen")?;
         let screen = self.screen.clone();
         let started = Instant::now();
-        let (orientation, (seen, look, moves)) = facing_one_way(
+        let (orientation, (seen, look, element, moves)) = facing_one_way(
             call,
             || screen.orientation(),
             |orientation| {
                 let viewport = self.viewport(orientation);
                 match target {
                     Some(target) => loop {
-                        let Some((point, look, moves)) = self.locate(target, touches, orientation, call)? else { return Ok(None) };
+                        let Some((point, look, element, moves)) = self.locate(target, touches, orientation, call)? else { return Ok(None) };
                         if started.elapsed() >= PAGE_DRAWN || self.draws_page(&look.list, point, orientation)? {
-                            return Ok(Some((point, Some(look), moves)));
+                            return Ok(Some((point, Some(look), Some(element), moves)));
                         }
                         call.wait(POLL)?;
                     },
-                    None if viewport.contains(point) => Ok(Some((point, None, false))),
+                    None if viewport.contains(point) => Ok(Some((point, None, None, false))),
                     None => Err(DriverFailure::invalid_argument(format!(
                         "({}, {}) is outside the screen of {}x{} points",
                         point.x, point.y, viewport.width, viewport.height
@@ -880,7 +892,7 @@ impl State {
                 }
             },
         )?;
-        Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look, moves })
+        Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look, element, moves })
     }
 
     /// Whether the screen shows anything of the web page at the point. True where there is none.
@@ -893,14 +905,15 @@ impl State {
         Ok(areas.is_empty() || self.screen.draws_in(&areas, self.scale)?)
     }
 
-    /// Where a tap reaches the target, the look that found it there, and whether it never stopped. `None` once the interface
-    /// no longer faces `orientation`.
-    fn locate(&mut self, target: &NodeTarget, touches: u32, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look, bool)>> {
+    /// Where a tap reaches the target, the look that found it there, which element of that look it is, and whether it never
+    /// stopped. `None` once the interface no longer faces `orientation`.
+    fn locate(&mut self, target: &NodeTarget, touches: u32, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look, usize, bool)>> {
         let viewport = self.viewport(orientation);
         let started = Instant::now();
         let (mut last, mut tap, mut turned) = (None, None::<(Point, Rect)>, false);
-        // Which node of the tree the target is.
+        // Which node of the tree the target is, and which element of the look.
         let mut listed: Option<usize> = None;
+        let mut element: Option<usize> = None;
         let mut missing: Option<Instant> = None;
         let in_motion = self.in_motion.take();
         let covered_ahead = std::mem::take(&mut self.covered_ahead);
@@ -923,6 +936,7 @@ impl State {
             let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
             let found = target.find(&tree.nodes, app.as_deref());
             listed = found.map(|node| node.index as usize);
+            element = listed.map(|node| tree.sources[node]);
             tap = found.map(|node| (tree.taps[node.index as usize], node.rect));
             let mut seen = found.map(|node| tree.seen(target, node.index as usize));
             let asks = asks_about_points(look.orientation, look.app.pid);
@@ -990,7 +1004,7 @@ impl State {
             let ran_out = |failure: DriverFailure| if failure.code == DriverErrorCode::Timeout { settle::covered(call) } else { failure };
             return self.locate(target, touches, orientation, call).map_err(ran_out);
         }
-        Ok(tap.map(ahead).zip(last).map(|(point, look)| (point, look, held.moves)))
+        Ok(tap.map(ahead).zip(last).zip(element).map(|((point, look), element)| (point, look, element, held.moves)))
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
@@ -1055,18 +1069,24 @@ impl State {
         self.fill_field(&text, params, &focused, call)
     }
 
-    fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point, bool)> {
-        let Aim { seen, upright, look, moves, .. } = self.aim(params.point, params.target.as_ref(), call)?;
+    fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point, Option<usize>, bool)> {
+        let Aim { seen, upright, look, element, moves, .. } = self.aim(params.point, params.target.as_ref(), call)?;
         let look = match look {
             Some(look) => look,
             None => self.look(call)?,
         };
-        Ok((look, seen, upright, moves))
+        Ok((look, seen, upright, element, moves))
     }
 
     /// Gives the focus to the field at a point, which `aim_at_field` found there.
-    fn focus(&mut self, (look, seen, upright, moves): &(Look, Point, Point, bool), sensitive: bool, limit: Duration, call: &Call) -> Outcome<Option<Focused>> {
-        let touch = Touch { before: &look.list, at: *seen, sensitive, moves: *moves };
+    fn focus(
+        &mut self,
+        (look, seen, upright, element, moves): &(Look, Point, Point, Option<usize>, bool),
+        sensitive: bool,
+        limit: Duration,
+        call: &Call,
+    ) -> Outcome<Option<Focused>> {
+        let touch = Touch::at(&look.list, *seen, *element, sensitive, *moves);
         self.take_focus(&touch, limit, call, |state| state.hid.press(*upright, TAP, call))
     }
 
@@ -1615,6 +1635,10 @@ impl Keyboard for State {
 
     fn type_key(&mut self, key: char, pace: Duration, call: &Call) -> Outcome<()> {
         self.hid.type_keys(std::iter::once(key), pace, call)
+    }
+
+    fn keep_text(&mut self, address: &str) {
+        self.holds_text = self.filled.filter(|_| !address.is_empty()).map(|app| (app, address.to_owned()));
     }
 
     fn is_in_front(&mut self, call: &Call) -> Outcome<bool> {

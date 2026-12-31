@@ -79,6 +79,137 @@ tap, as the one of react-native-gesture-handler does by default. A count fails
 before the first tap when 260 ms a tap does not fit in the call's timeout, and
 says how long it can take: raise `timeout` for it.
 
+### Typing on an iPhone or iPad
+
+A physical device takes text in two ways. The engine picks one for each
+`fill()` and `screen.keyboard.type()` before the first key.
+
+**The keys on the screen.** The engine taps the keys of the keyboard as a
+finger does, and the keys that switch to capitals, digits, and symbols. The
+keyboard stays up, and the app gets each key as it does from a person. iOS
+takes one tap about every 0.28 s:
+
+| Character | Taps |
+| --- | --- |
+| Lowercase letter, digit after a digit, space, Enter, Backspace | 1 |
+| Capital letter | 2 |
+| First digit after letters, first letter after digits or symbols | 2 |
+| Symbol next to the digits, such as `@` | 1 after a digit, 2 after a letter |
+| Symbol behind the digits, such as `#` | 2 after a digit, 3 after a letter |
+
+**The runner's keys.** The test runner on the device types the text, 60
+characters a second. iOS takes these for the keys of a hardware keyboard: it
+hides its own keyboard at the first one and shows it again about a second and a
+half after the last, which the app sees as its keyboard closing and opening.
+The call returns when the keyboard is back, and waits up to 2.5 s for it.
+
+A text goes on the keys on the screen when all of this holds, and to the
+runner when any of it does not:
+
+- It takes 20 taps or fewer. The runner is the faster one from about 7 taps,
+  and 20 keep a code, a name, or a short message on the keys that leave the
+  keyboard up.
+- The taps fit the time that the call has left.
+- Every character has a key. `ï` has none on an English keyboard.
+- iOS will not correct it: the text has no letter, or the keyboard offers no
+  words above its keys. iOS corrects what its own keys type in a field with
+  autocorrection on, where `i dont know` becomes `I don’t know`, and leaves the
+  runner's keys as they are.
+- A keyboard is on the screen. There is none with a hardware keyboard attached.
+
+A text never fails for its length. On an iPhone 16 `fill()` put 100 characters
+into an empty field in 6.5 s and 300 in 11.5 s with the runner's keys, and
+`i dont know` into a field with autocorrection on in 4.5 s. The 13 characters
+of `jane@shop.com` took 5.8 s on the keys on the screen.
+
+The keyboard of a field with autocorrection on offers words from before the
+first key. A field with it off, such as a React Native `TextInput` with
+`autoCorrect={false}`, an email field, and a password field offer none. Behind
+a digit iOS offers no word in either kind of field. So a text with a letter
+also goes to the runner where the field holds text that does not end in a
+letter.
+
+After the keys on the screen typed a text with a letter, `fill()` compares the
+field with the text. If iOS changed it all the same, or has another word ready
+for the last one, `fill()` empties the field and the runner types the text
+once. A field that shows the words of its placeholder for the text, as an app
+does that turns `john smith` into its placeholder `John Smith`, is left as it
+is. It compares a text with a straight quote, two spaces, two hyphens or
+three full stops as well, with a letter in it or without: on these keys the
+test iPhone wrote `5'2"` as `5’2”` and `3  4` as `3. 4`, in a field with
+autocorrection off too. `screen.keyboard.type()` has no field to compare with,
+so it goes by the words above the keys alone, and such marks stay the way iOS
+wrote them.
+
+Once the runner typed a part of a text, it types the rest. It takes over in
+the middle of a text when a key is not where the keyboard showed it twice in a
+row.
+
+When the new text goes on the keys on the screen, `fill()` erases up to four
+characters with the delete key. It selects longer text of one paragraph with
+four taps on the part of the field above the keyboard and erases it with one
+key. The runner's backspaces erase any other old text, with the new text
+behind them: text of several paragraphs, text in a field that its keyboard
+covers, and text before a new one that the runner types. In a web page four
+taps select a word, and the runner's backspaces take what is left.
+
+Backspaces take what is before the caret, and the tap that gives a field the
+focus can put the caret inside its text. Four taps select what the backspaces
+left. They go to the part of the field that shows, which is not its middle
+where a scroller cuts the field off. A field that its keyboard covers has no point for those taps while the
+keyboard is up, so they go in the moment that the keyboard is away after the
+runner's backspaces. They set out only within 0.15 s of the last backspace: on
+the test iPhone they took 0.86 s, and the keyboard was back after 1.46 s. When
+that moment has passed, and in a password field under its keyboard, `fill()` fails with the text that is left in the field and
+says to scroll the field out from under its keyboard first.
+
+A `sensitive` text is for its field alone. On the keys on the screen the engine
+looks where the focus is before each key, and fails once another field has it,
+with nothing typed there. A key took 0.29 s that way on the test iPhone, on a
+screen of two fields. Such a text is not held to 20 taps: it stays on these
+keys as long as it fits the time that the call has left, at 0.43 s for a key,
+which leaves room for a look at a fuller screen. The runner types such a text
+one character to a request too, and checks the focus before each, so a field
+that hands the focus on at any key keeps the rest from the field beside it.
+Any other text goes up to 60 characters to a request.
+
+A recording with `videoTouches` marks no finger on the keys of a `sensitive`
+text, since the marks would spell it. The frames are screenshots, and iOS 27.3
+on the test iPhone left the keyboard of a password field and the dots in the
+field out of them: the fill showed as an empty field with no keyboard. In any
+other field a `sensitive` text shows as the screen does, in the field and on
+each key that iOS enlarges under a tap. An Xcode that can only tap through
+XCTest, which names each tap in the test log, taps no key of such a text: the
+runner types it.
+
+Before each tap the engine checks that the key is still under that point, which
+takes about 0.01 s. If the app closed the keyboard partway through a text, the
+call fails and says how many characters were typed. For a `sensitive` text it
+gives no numbers. Nothing is tapped where the keyboard was.
+
+The first key waits until a keyboard that has just come up holds still, for up
+to a second. While a field has the focus and no keyboard is on the screen, as
+with a hardware keyboard attached, the first key waits half a second for one.
+
+`screen.keyboard.type()` sends a code of up to 12 letters and digits into a row
+of boxes a key at a time, each once the app has moved the focus to the next box.
+
+No key hides the keyboard of a physical device. `screen.keyboard.dismiss()` taps
+a "Hide keyboard" button or a "Done" button above the keyboard. Without one it
+moves a finger 12 points sideways on a free part of the scroll view around the
+field, which makes a React Native app put the keyboard away, and after that
+drags down onto the keyboard. With no keyboard up, the call waits for one that
+a field may still bring, until 1.5 s after the last action or the launch of
+the app. It does not wait after typed text.
+
+A screen that answers none of these keeps its keyboard, and the call fails. A
+SwiftUI `Form` is one: no touch on it hides the keyboard, only its return key
+does. The call never presses that key, since it can also submit the form. Call
+`press('Enter')` on the field when that is what you want.
+
+A fill that ends with the words of the field's placeholder is checked [as on a
+simulator](#typing-on-a-simulator-during-a-run).
+
 ### iOS locators
 
 The tabs at the top of an iPad are `tab`s in locators, as the ones at the bottom
@@ -125,6 +256,14 @@ attaches the keyboard for such a fill, so the software keyboard leaves and comes
 back, which takes about a second. If the app moves the focus meanwhile, the fill
 fails and types nothing.
 
+iOS reports a field that holds the words of its placeholder like an empty one.
+When a fill ends with those words, as when the app formats `5551234567` into a
+placeholder of `(555) 123-4567`, the engine types the first key alone and checks
+that the field takes it. The field then reads as holding the text until the next
+action, and as empty after that. A text of one character that is the placeholder,
+as `0` is in many a quantity field, has no first key to check: the fill types it
+and passes, and the field reads as empty.
+
 ### Settings a session leaves on a simulator
 
 A session turns on two accessibility settings, `ApplicationAccessibilityEnabled`
@@ -148,6 +287,14 @@ On iOS, a coordinate tap, double tap, or long press is refused if the software
 keyboard or its dock covers the point, or if the engine cannot place the
 keyboard. Call `screen.keyboard.dismiss()`, then read the screen again before
 tapping the underlying control.
+
+### Taps that only close the keyboard
+
+A scroll view that closes the keyboard on a tap, the default in React Native,
+spends a tap on a control inside it on the keyboard. The control is not pressed.
+The engine does not tap again: it cannot tell this from a control that closes
+the keyboard itself, and a second tap would press that one twice. Call
+`screen.keyboard.dismiss()` before the tap.
 
 ### Names of Android controls
 
@@ -200,6 +347,13 @@ changes no setting.
 
 On a physical iPhone or iPad a swipe of 800 ms or longer takes its full time
 and slows to a stop the same way, so a list rests where it was dragged.
+
+### Drags on Android
+
+`dragTo()` carries the element 4 pixels past the point of its drop and comes
+back to it before it lets go. A list gives a row the place of another only once
+the row has gone past that one, so a row that stops right on the other would
+stay one place short.
 
 ### Android apps without an emulator (apksim)
 
@@ -300,7 +454,20 @@ covers them. These parts differ:
 - **Keyboard on Android:** the device's own keyboard stays in use and covers the
   lower part of the screen after a fill. `@e2e-dev/mobile` types with one that
   shows nothing. Call `screen.keyboard.dismiss()` before you tap something under
-  the keyboard.
+  the keyboard. With no keyboard up, the call waits for one that a field may
+  still bring by taking the focus itself, until 1.5 s after the last action.
+  It does not wait after a fill or typed text.
+- **Typing on an iPhone or iPad:** a physical device gets a text of up to 20
+  taps on the keys of its own keyboard, about 0.28 s each, where iOS will not
+  correct it. `@e2e-dev/mobile` sends hardware keys, and so does this engine
+  for [any other text](#typing-on-an-iphone-or-ipad).
+- **Swipes on a pager:** a sideways swipe on an element that scrolls sideways
+  itself starts beside a carousel or another sideways scroller inside it when
+  there is room, so it turns the page and does not move the carousel.
+  `@e2e-dev/mobile` starts at the centre. So does this engine on any other
+  element, such as a card that holds a gallery. iOS does not report which way a
+  scroll view scrolls: one counts as sideways when some of its own content lies
+  past its left or right edge.
 - **Names on Android:** a control with no label [takes its name from its
   content](#names-of-android-controls), and the tabs and switches of Jetpack
   Compose have the `tab` and `switch` roles on a device set to English.
