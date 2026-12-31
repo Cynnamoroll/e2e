@@ -193,6 +193,17 @@ describe('locators', () => {
     await expect(screen.locator('#host .hit')).toHaveCount(0);
   });
 
+  it('matches getByText() on the title of an svg icon as hidden, as the web engine does', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <button><svg width="24" height="24" aria-hidden="true"><title>Delete</title><circle cx="12" cy="12" r="9"/></svg></button>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await expect(screen.getByText('Delete')).toHaveCount(1);
+    await expect(screen.getByText('Delete')).toBeHidden();
+    await expect(screen.getByText('Delete', { visible: true })).toHaveCount(0);
+  });
+
   it('reports how much of an element a clipping scroller leaves in the viewport', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <body style="margin: 0">
