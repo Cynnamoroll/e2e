@@ -129,7 +129,7 @@ fn a_target_asked_for_by_its_identifier_is_told_by_its_label_once_another_has_th
         identifier: Some("row-4".into()),
         label: Some(label.into()),
         rect: Rect { x: 0.0, y: 40.0, width: 100.0, height: 40.0 },
-        parent: scoped.then(|| NodeTargetParent { role: "Table".into(), identifier: Some("list".into()), label: None }),
+        parent: scoped.then(|| NodeTargetParent { role: "Table".into(), identifier: Some("list".into()), label: None, by_identifier: false, content: None }),
         secure: false,
         bundle_id: None,
         content: None,
@@ -142,6 +142,68 @@ fn a_target_asked_for_by_its_identifier_is_told_by_its_label_once_another_has_th
         assert_eq!(target("Row 4, beat 7", scoped).find(&two, None), None, "neither says what the element said");
         assert_eq!(target("Row 4, beat 7", scoped).find(&one, None).map(|node| node.index), Some(1), "the only one is the element, whatever it says");
     }
+}
+
+/// The box of a checkbox has nothing of its own, and is looked for in the checkbox. A checkbox that was asked for by its
+/// identifier is the checkbox whatever it says by now, as a target of its own is, and is told by its label once another
+/// has that identifier.
+#[test]
+fn a_target_in_an_element_asked_for_by_its_identifier_is_found_whatever_that_element_says_by_now() {
+    let checkbox = |index: u32, label: &str, y: f64| RawNode {
+        identifier: Some("agree".into()),
+        label: Some(label.into()),
+        rect: Rect { x: 0.0, y, width: 300.0, height: 44.0 },
+        ..RawNode::new(index, 1, "Other")
+    };
+    let small = |index: u32, y: f64| RawNode { rect: Rect { x: 0.0, y: y + 10.0, width: 24.0, height: 24.0 }, ..RawNode::new(index, 2, "Other") };
+    let target = |by_identifier: bool| NodeTarget {
+        role: "Other".into(),
+        identifier: None,
+        label: None,
+        rect: small(1, 0.0).rect,
+        parent: Some(NodeTargetParent { role: "Other".into(), identifier: Some("agree".into()), label: Some("Accept".into()), by_identifier, content: None }),
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let found = |target: &NodeTarget, nodes: &[RawNode]| target.find(nodes, None).map(|node| node.index);
+    let renamed = [checkbox(0, "Accepted", 0.0), small(1, 0.0)];
+    assert_eq!((found(&target(true), &renamed), target(true).holder(&renamed, 1)), (Some(1), Some(0)), "the only one is the checkbox, whatever it says");
+    assert_eq!((found(&target(false), &renamed), target(false).holder(&renamed, 1)), (None, None), "one asked for by its label has to say it");
+    let two = [checkbox(0, "Decline", 0.0), small(1, 0.0), checkbox(2, "Accept", 100.0), small(3, 100.0)];
+    assert_eq!((found(&target(true), &two), target(true).holder(&two, 1)), (Some(3), None), "the nearer one says something else");
+    let neither = [checkbox(0, "Decline", 0.0), small(1, 0.0), checkbox(2, "Accepted", 100.0), small(3, 100.0)];
+    assert_eq!(found(&target(true), &neither), None, "neither says what the checkbox said");
+}
+
+/// Android names a checkbox that has no label and no identifier after the text in it, and the box in it has neither.
+#[test]
+fn a_target_in_an_element_with_nothing_of_its_own_is_found_in_the_one_that_shows_the_same() {
+    let row = |index: u32, y: f64| RawNode { rect: Rect { x: 0.0, y, width: 390.0, height: 48.0 }, ..RawNode::new(index, 1, "android.widget.CheckBox") };
+    let small = |index: u32, y: f64| RawNode { rect: Rect { x: 12.0, y: y + 12.0, width: 24.0, height: 24.0 }, ..RawNode::new(index, 2, "android.view.View") };
+    let text = |index: u32, label: &str| RawNode { label: Some(label.into()), ..RawNode::new(index, 2, "android.widget.TextView") };
+    let target = NodeTarget {
+        role: "android.view.View".into(),
+        identifier: None,
+        label: None,
+        rect: small(1, 200.0).rect,
+        parent: Some(NodeTargetParent {
+            role: "android.widget.CheckBox".into(),
+            identifier: None,
+            label: None,
+            by_identifier: false,
+            content: Some(vec!["Email".into()]),
+        }),
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let swapped = [row(0, 200.0), small(1, 200.0), text(2, "SMS"), row(3, 300.0), small(4, 300.0), text(5, "Email")];
+    assert_eq!(target.find(&swapped, None).map(|node| node.index), Some(4), "the box of the row that shows Email, which moved");
+    assert_eq!((target.holder(&swapped, 4), target.holder(&swapped, 1)), (Some(3), None));
+    assert_eq!(target.find(&swapped[..3], None), None, "no row shows Email by now");
 }
 
 #[test]
@@ -202,7 +264,7 @@ fn an_anonymous_trigger_follows_its_menu_when_rows_move() {
         identifier: None,
         label: None,
         rect: trigger(3, 100.0).rect,
-        parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: Some("actions".into()), label: None }),
+        parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: Some("actions".into()), label: None, by_identifier: false, content: None }),
         secure: false,
         bundle_id: None,
         content: None,
@@ -223,7 +285,7 @@ fn a_more_menu_trigger_is_found_in_the_nearest_matching_row() {
         identifier: None,
         label: None,
         rect: trigger(6, 170.0).rect,
-        parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: None, label: Some("More".into()) }),
+        parent: Some(NodeTargetParent { role: "PopUpButton".into(), identifier: None, label: Some("More".into()), by_identifier: false, content: None }),
         secure: false,
         bundle_id: None,
         content: None,

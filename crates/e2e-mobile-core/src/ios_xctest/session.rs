@@ -9,7 +9,7 @@ use crate::call::Call;
 use crate::driver::MobileSession;
 use crate::frames::{Thumbnail, wait_until_still};
 use crate::ios_tree::{NO_WAY_OUT, NO_WAY_OUT_HINT, alert_button, alert_button_by_place, cancel_button, put_behind, subtree_ends};
-use crate::settle::{BOUNDS_GAP, BoundsTracker, Hold, Seen, wait_until_in_place};
+use crate::settle::{BOUNDS_GAP, BoundsTracker, Hold, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
 use crate::typing::{Kept, incomplete, kept};
 use serde::Deserialize;
@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// From this long on a swipe is a step through a list, not a fling: the finger slows to a stop, so that the list rests
+/// where it was dragged.
+const STEP_MS: u32 = 800;
 /// How fast text is typed, in characters a second. Apps start to lose characters well above it.
 const TYPING_RATE: u32 = 60;
 /// The time between two keys for an app that lost some.
@@ -214,6 +217,27 @@ impl Session {
         self.read_tree(json!({ "op": "snapshot", "app": app }), call)
     }
 
+    /// Hides the nodes of the app in front that a view they are in cuts off whole, by what accessibility finds where they
+    /// lie. A runner that does not answer for each of them leaves the nodes as they were read: a node that shows in one that
+    /// something else was found on is told only by its own answer.
+    fn hide_cut_off(&mut self, screen: &mut RawSnapshot, call: &Call) {
+        let candidates = tree::outside_candidates(&screen.nodes, screen.viewport);
+        if candidates.is_empty() || !asks_about(screen) {
+            return;
+        }
+        let points: Vec<Point> = candidates.iter().map(|at| screen.nodes[*at].rect.center()).collect();
+        let answers = self.elements_at(&points, call).unwrap_or_default();
+        if let Some(hits) = answers.into_iter().collect::<Option<Vec<_>>>() {
+            tree::hide_cut_off(&mut screen.nodes, &candidates, &hits);
+        }
+    }
+
+    /// What accessibility finds at each point of the screen. No point has an answer when the runner cannot ask.
+    fn elements_at(&mut self, points: &[Point], call: &Call) -> Outcome<Vec<tree::Answer>> {
+        let flat: Vec<f64> = points.iter().flat_map(|point| [point.x, point.y]).collect();
+        Ok(self.read::<tree::Hits>(json!({ "op": "elements_at", "points": flat }), call)?.into_answers(points.len()))
+    }
+
     fn read_tree(&mut self, request: Value, call: &Call) -> Outcome<RawSnapshot> {
         self.read_capture(request, call).map(|(capture, took)| capture.into_snapshot(took))
     }
@@ -276,6 +300,7 @@ impl Session {
                 // It is listed as it answered. iOS stops it before a second read of what its popover hides could come back.
                 self.behind = Some(behind.into_snapshot(0.0).nodes);
             }
+            self.hide_cut_off(&mut front, call);
             return Ok(front);
         };
         let known = self.app.clone();
@@ -336,7 +361,7 @@ impl Session {
             && !system
             && let Some(banner) = self.banner(call)?
         {
-            tree::under_banner(&mut screen.nodes, banner);
+            tree::under_banner(&mut screen.nodes, screen.viewport, banner);
         }
         Ok(screen)
     }
@@ -367,49 +392,112 @@ impl Session {
         target.map_or(Ok(point), |target| self.place(target, call))
     }
 
-    /// The center of an element that holds still and that a tap reaches.
+    /// Where a tap reaches an element that holds still: its center, or the part of it that shows. One that something else
+    /// lies over is waited for, as one that reads as covered is.
     fn place(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
-        self.placed(target, call).map(|(point, _)| point)
+        self.placed(target, 1, call).map(|(point, ..)| point)
     }
 
-    /// The same, with the screen that it was found on.
-    fn placed(&mut self, target: &NodeTarget, call: &Call) -> Outcome<(Point, RawSnapshot)> {
-        self.held(target, 1, call).map(|(hold, screen)| (hold.rect.center(), screen))
+    /// The same for `touches` in a row, with the screen that it was found on, and whether it never stopped.
+    fn placed(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, RawSnapshot, bool)> {
+        // Where the element held still when accessibility last found something else all over it.
+        let mut under: Option<Rect> = None;
+        loop {
+            // The time may run out in a look at an element that is still under what was found over it, which is then why.
+            let still_under = |failure: DriverFailure| if failure.code == DriverErrorCode::Timeout { covered(call) } else { failure };
+            let again = match under.take() {
+                Some(rect) => self.placed_again(target, rect, call).map_err(still_under)?,
+                None => None,
+            };
+            let (reached, screen, moves) = match again {
+                Some((reached, screen)) => (reached, screen, false),
+                // It is new to this call, or no longer as it was: a look of its own tells why it takes no tap now.
+                None => self.placed_now(target, touches, call)?,
+            };
+            if let Some(point) = reached {
+                return Ok((point, screen, moves));
+            }
+            under = target.find(&screen.nodes, screen.app_bundle_id.as_deref()).map(|node| node.rect);
+            call.wait(BOUNDS_GAP).map_err(still_under)?;
+        }
     }
 
-    /// Where a tap reaches an element and whether it never stopped, with the screen that it was found on. More than one of
-    /// the `touches` wait for it to hold still.
-    fn held(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Hold, RawSnapshot)> {
+    /// Where a tap reaches the element once it holds still, or nowhere when accessibility finds something else all over it,
+    /// with the screen that it was found on, and whether it never stopped.
+    fn placed_now(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Option<Point>, RawSnapshot, bool)> {
+        let (hold, screen, at) = self.held(target, touches, call)?;
+        if hold.moves {
+            // One that never stops is ahead of where it was read, and what accessibility finds on it now says nothing of there.
+            return Ok((Some(ahead(&screen, at, hold.rect)), screen, true));
+        }
+        let reached = self.reached(target, &screen, at, false, call)?;
+        Ok((reached, screen, false))
+    }
+
+    /// One more look at an element that held still at `rect` under something that accessibility found all over it: one read
+    /// tells whether it is still there as it was, and then what is found on it now. Nothing when it is not, since why it
+    /// takes no tap then is for a look of its own to tell.
+    fn placed_again(&mut self, target: &NodeTarget, rect: Rect, call: &Call) -> Outcome<Option<(Option<Point>, RawSnapshot)>> {
+        let screen = self.sight(target.bundle_id.as_deref() == Some(SPRINGBOARD), call)?;
+        let is_as_it_was = |at: &usize| Seen::of(target, &screen.nodes, *at).reach == Reach::Open && in_place(&screen.nodes[*at].rect, &rect);
+        let Some(at) = listed(target, &screen).filter(is_as_it_was) else { return Ok(None) };
+        let reached = self.reached(target, &screen, at, true, call)?;
+        Ok(Some((reached, screen)))
+    }
+
+    /// Where a tap reaches the node at `at` of a screen, by what accessibility finds on it, or nowhere.
+    ///
+    /// A question that the runner leaves open, for a read that failed or ran out of time, sends the tap to the point of the
+    /// tree: that is all there is to go by on an Xcode that cannot ask. Not so for a node that is `under` something which
+    /// was found all over it a moment ago, in the place where it still is. Accessibility answered then, so an open question
+    /// says nothing of the cover, and the node stays under it until every question of a look is answered.
+    fn reached(&mut self, target: &NodeTarget, screen: &RawSnapshot, at: usize, under: bool, call: &Call) -> Outcome<Option<Point>> {
+        let tap = tree::tap_point(&screen.nodes, at, screen.viewport);
+        if !asks_about(screen) {
+            return Ok(Some(tap));
+        }
+        let holder = target.holder(&screen.nodes, at);
+        let mut is_open = false;
+        let reached = tree::reached(&screen.nodes, at, holder, tap, screen.viewport, |points| {
+            let found = self.elements_at(points, call)?;
+            is_open |= found.contains(&None);
+            Ok(found)
+        })?;
+        Ok(reached.filter(|_| !(under && is_open)))
+    }
+
+    /// Where an element holds still or is heading, and whether it never stopped, with the screen that it was found on and
+    /// its place among the nodes of that. More than one of the `touches` wait for it to hold still.
+    fn held(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Hold, RawSnapshot, usize)> {
         let system = target.bundle_id.as_deref() == Some(SPRINGBOARD);
         let mut screen = self.sight(system, call)?;
         let mut read = true;
-        let mut listed = None;
         // A row of a list that this session flung slows down on a steady course, and a touch that met it on its way would
         // only stop the list. So until a fling has ended no element is met on its way.
         let coasts_until = self.coasts_until;
         let tracker_of = |viewport| coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
         let mut tracker = tracker_of(screen.viewport).for_touches(touches);
-        let hold = loop {
+        loop {
             let hold = wait_until_in_place(tracker, call, || {
                 if !std::mem::take(&mut read) {
                     screen = self.sight(system, call)?;
                 }
-                let found = target.find(&screen.nodes, screen.app_bundle_id.as_deref());
-                listed = found.map(|node| node.index as usize);
-                Ok(found.map(Seen::from))
+                // A touch goes to the part of it that shows, which is what has to stay on it while it moves.
+                let seen = |at: usize| Seen { at: Some(tree::tap_point(&screen.nodes, at, screen.viewport)), ..Seen::of(target, &screen.nodes, at) };
+                Ok(listed(target, &screen).map(seen))
             })?;
-            // One that is met on its way is touched ahead of where it was read, and the read tells only of its center that
-            // neither the keyboard nor a bar is over it. Where one is, it is read again.
-            let hidden = hold.moves && listed.is_some_and(|node| !tree::takes_tap_at(&screen, node, hold.rect.center()));
-            if !hidden {
-                break hold;
+            let at = listed(target, &screen).expect("the wait ends on a read that lists the element");
+            // One that is met on its way is touched ahead of where it was read, and the read tells only of the point as read
+            // that nothing is over it. Where something is, it is read again.
+            if hold.moves && !tree::takes_tap_at(&screen, at, ahead(&screen, at, hold.rect)) {
+                tracker = tracker_of(screen.viewport).after_cover_ahead();
+                continue;
             }
-            tracker = tracker_of(screen.viewport).after_cover_ahead();
-        };
-        if !hold.moves && tree::is_presented(&screen.nodes, hold.rect) {
-            self.come_in(call)?;
+            if !hold.moves && tree::is_presented(&screen.nodes, hold.rect) {
+                self.come_in(call)?;
+            }
+            return Ok((hold, screen, at));
         }
-        Ok((hold, screen))
     }
 
     /// Waits for a system alert that took a tap at `pressed` to go, and for the app under it to be in front again. An alert
@@ -755,7 +843,10 @@ impl Session {
 
     /// Swipes over the screen without a target.
     fn stroke(&mut self, from: Point, to: Point, hold_ms: u32, duration_ms: u32, call: &Call) -> Outcome<()> {
-        let request = json!({ "op": "drag", "x": from.x, "y": from.y, "toX": to.x, "toY": to.y, "holdMs": hold_ms, "durationMs": duration_ms.max(1) });
+        // A list that coasts goes further than the step, and a row can go past between two of them.
+        let slows = hold_ms == 0 && duration_ms >= STEP_MS;
+        let request =
+            json!({ "op": "drag", "x": from.x, "y": from.y, "toX": to.x, "toY": to.y, "holdMs": hold_ms, "durationMs": duration_ms.max(1), "slows": slows });
         self.act(request, call).map(drop)
     }
 
@@ -983,6 +1074,25 @@ fn alert_text(screen: &RawSnapshot) -> Vec<(&str, Option<&str>)> {
     alert.iter().map(|node| (node.role.as_str(), node.label.as_deref())).collect()
 }
 
+/// Where the target is in the nodes of a screen.
+fn listed(target: &NodeTarget, screen: &RawSnapshot) -> Option<usize> {
+    let found = target.find(&screen.nodes, screen.app_bundle_id.as_deref())?;
+    screen.nodes.iter().position(|node| std::ptr::eq(node, found))
+}
+
+/// Where a touch goes on the node at `at` of a screen once it is at `there`: the point of it that a tap aims at, moved as
+/// the node has moved since it was read.
+fn ahead(screen: &RawSnapshot, at: usize, there: Rect) -> Point {
+    let (tap, read) = (tree::tap_point(&screen.nodes, at, screen.viewport), screen.nodes[at].rect);
+    Point { x: tap.x + there.x - read.x, y: tap.y + there.y - read.y }
+}
+
+/// Whether accessibility can be asked what lies at a point of this screen. A point is asked about as the app has it, which
+/// is as the screen has it only while it stands upright, and the frames of the home screen are turned once read.
+fn asks_about(screen: &RawSnapshot) -> bool {
+    screen.orientation == Orientation::Portrait && screen.app_bundle_id.as_deref() != Some(SPRINGBOARD)
+}
+
 fn has_focus(screen: &RawSnapshot) -> Option<()> {
     let shown = matches!(screen.keyboard, KeyboardInfo::Visible { .. });
     (shown || in_focus(screen).is_some()).then_some(())
@@ -1163,7 +1273,7 @@ impl MobileSession for Session {
             let point = self.aim(params.point, params.target.as_ref(), call)?;
             return self.touch(point, call);
         };
-        let (point, asked) = self.placed(system, call)?;
+        let (point, asked, _) = self.placed(system, 1, call)?;
         self.touch(point, call)?;
         // iOS takes no press on a banner that is still coming in, so one that stayed where it was is pressed once more.
         // Nothing else of SpringBoard's is asked about: an alert button would pay for a read of the home screen.
@@ -1176,7 +1286,7 @@ impl MobileSession for Session {
     fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let count = params.count.max(1);
         let point = match &params.target {
-            Some(target) => self.held(target, count, call)?.0.rect.center(),
+            Some(target) => self.placed(target, count, call)?.0,
             None => params.point,
         };
         // The runner taps on after the call is over, under whatever the test does next, and answers nothing until it is done.
@@ -1209,7 +1319,7 @@ impl MobileSession for Session {
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         let (point, moves) = match &params.target {
-            Some(target) => self.held(target, 1, call).map(|(hold, _)| (hold.rect.center(), hold.moves))?,
+            Some(target) => self.placed(target, 1, call).map(|(point, _, moves)| (point, moves))?,
             None => (params.point, false),
         };
         let only = match (params.sensitive, moves) {

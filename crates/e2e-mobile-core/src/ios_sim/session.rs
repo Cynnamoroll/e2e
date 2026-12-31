@@ -630,7 +630,17 @@ impl State {
     fn look(&mut self, call: &Call) -> Outcome<Look> {
         let screen = self.screen.clone();
         let drawn = screen.frames();
-        let (orientation, (app, mut elements)) = facing_one_way(call, || screen.orientation(), |_| self.elements(call).map(Some))?;
+        let (orientation, (app, mut elements)) = facing_one_way(
+            call,
+            || screen.orientation(),
+            |facing| {
+                let (app, mut elements) = self.elements(call)?;
+                if asks_about_points(facing, app.pid) {
+                    self.accessibility.mark_cut_off(&mut elements.list, call)?;
+                }
+                Ok(Some((app, elements)))
+            },
+        )?;
         if is_home(app.pid) {
             tree::face_user(&mut elements.list, orientation, self.size);
         } else if let Some(banner) = self.banner(drawn, orientation, call)? {
@@ -914,7 +924,18 @@ impl State {
             let found = target.find(&tree.nodes, app.as_deref());
             listed = found.map(|node| node.index as usize);
             tap = found.map(|node| (tree.taps[node.index as usize], node.rect));
-            let seen = found.map(|node| Seen { at: Some(tree.taps[node.index as usize]), ..Seen::from(node) });
+            let mut seen = found.map(|node| tree.seen(target, node.index as usize));
+            let asks = asks_about_points(look.orientation, look.app.pid);
+            if let (Some(node), Some((at, _)), Some(open)) =
+                (found.filter(|node| asks && !node.on_keyboard), tap, seen.as_mut().filter(|seen| seen.reach == Reach::Open))
+            {
+                let source = tree.sources[node.index as usize];
+                let holder = target.holder(&tree.nodes, node.index as usize).map(|holder| tree.sources[holder]);
+                match tree::reached(&look.list, source, holder, at, viewport.rect(), |point| state.accessibility.element_at(point, call))? {
+                    Some(point) => (tap, open.at) = (Some((point, node.rect)), Some(point)),
+                    None => open.reach = Reach::Covered,
+                }
+            }
             last = Some(look);
             if dropped {
                 return Ok(seen.map(|seen| Seen { reach: Reach::Dropped, ..seen }));
@@ -1712,6 +1733,13 @@ fn drops_shift(os_version: &str) -> bool {
 /// Whether the process is the one that draws the home screen.
 fn is_home(pid: i32) -> bool {
     process_name(pid).is_some_and(|name| draws_home(&name))
+}
+
+/// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
+/// it, which is as the screen has it only while it stands upright: turned on its side, nothing is found where an element
+/// plainly is. The frames of the home screen are turned once read.
+fn asks_about_points(facing: Orientation, pid: i32) -> bool {
+    facing == Orientation::Portrait && !is_home(pid)
 }
 
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device

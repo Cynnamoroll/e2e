@@ -1305,6 +1305,38 @@ fn a_finger_that_cannot_finish_is_lifted_off() {
     assert_eq!(engine.changes(), ["input down 10 900", "input move 10 100", "input cancel 10 900"]);
 }
 
+/// The engine numbers no view, so each node has the number of the root. A button lies over the middle of another, and
+/// leaves a strip of it clear.
+#[test]
+fn a_tap_on_a_view_under_another_goes_to_the_part_of_it_that_is_clear() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "layers" => ok(json!({ "root": { "id": 0, "children": [{ "id": 3, "buffer": { "frame": 1 } }] } }).to_string()),
+        "dump-views" => {
+            let display = json!({ "width": 1000, "height": 1000, "densityDpi": 160, "rotation": 0 });
+            let button = |text: &str, right: u32| json!({ "class": "android.widget.Button", "shown": true, "enabled": true, "clickable": true, "text": text, "bounds": [0, 100, right, 200] });
+            let rows = [button("Under", 400), button("Over", 300)];
+            let root = json!({ "class": "android.widget.FrameLayout", "shown": true, "enabled": true, "bounds": [0, 0, 1000, 1000], "children": rows });
+            let window = json!({ "name": "ViewRootImpl@1", "title": "dev.form/dev.form.Main", "type": 1, "frame": [0, 0, 1000, 1000], "focused": true, "appDisplay": display, "root": root });
+            ok(json!({ "display": display, "windows": [window] }).to_string())
+        }
+        _ => ok("ok\n"),
+    });
+    let under = NodeTarget {
+        role: "android.widget.Button".into(),
+        identifier: None,
+        label: Some("Under".into()),
+        rect: Rect { x: 0.0, y: 100.0, width: 400.0, height: 100.0 },
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    engine.session().tap(&TapParams { point: Point { x: 200.0, y: 150.0 }, target: Some(under) }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input tap 350 150"]);
+}
+
 #[test]
 fn an_alert_is_answered_by_the_button_of_its_dialog() {
     let engine = FakeEngine::replying(|command| match command {

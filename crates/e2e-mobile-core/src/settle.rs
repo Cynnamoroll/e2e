@@ -1,7 +1,7 @@
 //! Telling when one element on the screen has stopped moving, and whether a tap reaches it.
 
 use crate::call::Call;
-use crate::types::{DriverErrorCode, DriverFailure, Outcome, Point, RawNode, Rect, ViewportSize};
+use crate::types::{DriverErrorCode, DriverFailure, NodeTarget, Outcome, Point, RawNode, Rect, ViewportSize};
 use std::time::{Duration, Instant};
 
 /// The least time between two reads of an element that prove it stopped: two frames at 60 Hz. Closer reads can see one frame twice.
@@ -24,7 +24,7 @@ const LANDS: Duration = Duration::from_millis(16);
 pub enum Placement {
     /// It moved, or was read only once so far.
     Moving,
-    /// It holds still, but its center is off the screen or it has no size, so no tap reaches it.
+    /// It holds still, but no tap reaches it where it is: it is off the screen, or has no size.
     OutOfReach,
     /// It holds still, but it is disabled, or a tap at its center reaches something else.
     Blocked(Reach),
@@ -68,6 +68,19 @@ impl From<&RawNode> for Seen {
             _ => Reach::Open,
         };
         Self { rect: node.rect, reach, at: None }
+    }
+}
+
+impl Seen {
+    /// One read of the node at `at`, which was found for `target`. A target that was looked for in an element, as the box
+    /// of a checkbox is, takes the tap for that element. So it is disabled while the element is: a plain view never says
+    /// that of itself, and a tap on it would be dropped with nothing to tell why.
+    pub fn of(target: &NodeTarget, nodes: &[RawNode], at: usize) -> Self {
+        let seen = Self::from(&nodes[at]);
+        match target.holder(nodes, at) {
+            Some(holder) if !nodes[holder].enabled => Self { reach: Reach::Disabled, ..seen },
+            _ => seen,
+        }
     }
 }
 
@@ -133,8 +146,10 @@ impl BoundsTracker {
         }
         self.moves = None;
         match reach {
-            _ if rect.is_empty() || !self.viewport.contains(rect.center()) => Placement::OutOfReach,
+            _ if rect.is_empty() || !rect.overlaps(&self.viewport.rect()) => Placement::OutOfReach,
+            // One that an edge cuts off takes a tap on the part that shows, which its backend aims at.
             Reach::Open => Placement::Still(rect),
+            _ if !self.viewport.contains(rect.center()) => Placement::OutOfReach,
             blocked => Placement::Blocked(blocked),
         }
     }

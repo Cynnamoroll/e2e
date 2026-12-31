@@ -298,7 +298,9 @@ pub struct RawNode {
     pub hidden_above: bool,
     /// Content a vertical scroller holds below what it shows.
     pub hidden_below: bool,
-    /// A tap at the node's center reaches it: on screen, enabled, and with nothing in front.
+    /// A tap reaches the node: on screen, enabled, and with a part of it that nothing is in front of. It goes to the center,
+    /// or to the middle of the part that shows: of a node that an edge cuts off there, and on Android and an iOS simulator
+    /// also of one that has something over its center.
     pub hittable: bool,
     /// Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -484,6 +486,27 @@ pub struct NodeTargetParent {
     pub identifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The element was asked for by its identifier, which no other had. As for a target, its label is then what it says
+    /// and not who it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub by_identifier: bool,
+    /// The texts shown inside an element that nothing of its own tells from others, as for a target: a checkbox that
+    /// Android names after the text in it is one of several with the same role, and the box in it says nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<String>>,
+}
+
+impl NodeTargetParent {
+    /// Tells which of `nodes` is this element, by its place: one with its role, identifier, label and content. The label is
+    /// left out for an element that was asked for by its identifier, as long as no other has that identifier by now. With
+    /// two of them the label is all that tells which was meant: none says it, none is the element.
+    fn among<'a>(&'a self, nodes: &'a [RawNode]) -> impl Fn(usize) -> bool + 'a {
+        let named = move |node: &RawNode| node.role == self.role && node.identifier == self.identifier;
+        let is_alone = self.by_identifier && nodes.iter().filter(|node| named(node)).count() == 1;
+        let shows_content = move |at: usize| self.content.as_ref().is_none_or(|content| content.iter().map(String::as_str).eq(content_of(&nodes[at..])));
+        move |at| named(&nodes[at]) && (is_alone || nodes[at].label == self.label) && shows_content(at)
+    }
 }
 
 impl NodeTarget {
@@ -503,16 +526,29 @@ impl NodeTarget {
         let Some(parent) = &self.parent else {
             return self.nearest(nodes.iter().enumerate().filter(|(at, node)| self.is_like(node, app) && shows_content(*at)).map(|(_, node)| node));
         };
+        let is_parent = parent.among(nodes);
         let mut scopes = Vec::new();
-        let scoped = nodes.iter().filter(|node| {
+        let scoped = nodes.iter().enumerate().filter(|(at, node)| {
             while scopes.pop_if(|(depth, _)| *depth >= node.depth).is_some() {}
             let scoped = scopes.last().is_some_and(|(_, matched)| *matched);
             if node.role == parent.role {
-                scopes.push((node.depth, node.identifier == parent.identifier && node.label == parent.label));
+                scopes.push((node.depth, is_parent(*at)));
             }
             scoped && !node.invisible && !node.rect.is_empty()
         });
-        self.nearest(scoped.filter(matches))
+        self.nearest(scoped.map(|(_, node)| node).filter(matches))
+    }
+
+    /// The place of the element that this one was looked for in, around the node at `at`.
+    pub fn holder(&self, nodes: &[RawNode], at: usize) -> Option<usize> {
+        let is_parent = self.parent.as_ref()?.among(nodes);
+        let mut depth = nodes.get(at)?.depth;
+        (0..at).rev().find(|place| {
+            let node = &nodes[*place];
+            let is_around = node.depth < depth;
+            depth = depth.min(node.depth);
+            is_around && is_parent(*place)
+        })
     }
 
     /// The nearest of the nodes that are like this element. An identifier that one element had when it was asked for may be

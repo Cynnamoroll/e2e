@@ -147,7 +147,9 @@ hiddenAbove: boolean,
  */
 hiddenBelow: boolean,
 /**
- * A tap at the node's center reaches it: on screen, enabled, and with nothing in front.
+ * A tap reaches the node: on screen, enabled, and with a part of it that nothing is in front of. It goes to the center,
+ * or to the middle of the part that shows: of a node that an edge cuts off there, and on Android and an iOS simulator
+ * also of one that has something over its center.
  */
 hittable: boolean,
 /**
@@ -277,7 +279,17 @@ content?: Array<string>,
  */
 byIdentifier?: boolean, };
 
-export type NodeTargetParent = { role: string, identifier?: string, label?: string, };
+export type NodeTargetParent = { role: string, identifier?: string, label?: string,
+/**
+ * The element was asked for by its identifier, which no other had. As for a target, its label is then what it says
+ * and not who it is.
+ */
+byIdentifier?: boolean,
+/**
+ * The texts shown inside an element that nothing of its own tells from others, as for a target: a checkbox that
+ * Android names after the text in it is one of several with the same role, and the box in it says nothing.
+ */
+content?: Array<string>, };
 
 export type TapParams = { point: Point, target?: NodeTarget, };
 

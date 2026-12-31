@@ -73,6 +73,11 @@ impl Geometry {
         Point { x: point.x * self.scale(), y: point.y * self.scale() }
     }
 
+    /// A point in the pixels of the screen, in the session's unit.
+    pub fn units(&self, pixels: Point) -> Point {
+        Point { x: pixels.x / self.scale(), y: pixels.y / self.scale() }
+    }
+
     /// The order `Surface.ROTATION_*` turns a phone through. A tablet starts at landscape.
     const TURNS: [Orientation; 4] = [Orientation::Portrait, Orientation::LandscapeLeft, Orientation::PortraitUpsideDown, Orientation::LandscapeRight];
 
@@ -218,19 +223,30 @@ fn names_role(nodes: &[Node], at: usize, parent: usize) -> bool {
 
 /// The nodes of a snapshot, which are the ones the user sees something of.
 pub fn shown_nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
-    shown(tree, geometry).map(|(node, _)| node).collect()
+    shown(tree, geometry).map(|(node, ..)| node).collect()
 }
 
-/// The nodes the user sees something of, each with what the server said of it.
-fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node)> {
-    let nodes = nodes(tree, geometry);
+/// The same nodes, each with where a tap reaches it when something lies over its center: the middle of a part of it that
+/// is clear, in the pixels of the screen. `None` for one that takes a tap at its center, or nowhere.
+///
+/// The point stays with the node that it was found for. No number tells a view of apksim from the next, so one that is
+/// looked up again by its number is the root of its window.
+pub fn shown_beside(tree: &Tree, geometry: &Geometry) -> (Vec<RawNode>, Vec<Option<(i32, i32)>>) {
+    shown(tree, geometry).map(|(node, source, tap)| (node, tap.filter(|tap| *tap != center(&source.bounds)))).unzip()
+}
+
+/// The nodes the user sees something of, each with what the server said of it and where a tap reaches it.
+fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node, Option<(i32, i32)>)> {
+    let taps = taps(tree);
+    let nodes = nodes(tree, geometry, &taps);
     let seen = seen(&nodes, &keyboard(tree, geometry));
     let sources = back_to_front(tree).into_iter().flat_map(|window| &window.nodes);
-    nodes.into_iter().zip(sources).zip(seen).filter_map(|(node, seen)| seen.then_some(node))
+    nodes.into_iter().zip(sources).zip(taps).zip(seen).filter_map(|(((node, source), tap), seen)| seen.then_some((node, source, tap)))
 }
 
-/// The nodes of every window, the app's first and the ones in front of it after it, and which of them a tap reaches.
-fn nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
+/// The nodes of every window, the app's first and the ones in front of it after it. A tap reaches the ones that have a
+/// place in `taps`.
+fn nodes(tree: &Tree, geometry: &Geometry, taps: &[Option<(i32, i32)>]) -> Vec<RawNode> {
     let app = app_of(&tree.windows);
     let mut nodes = Vec::with_capacity(tree.windows.iter().map(|window| window.nodes.len()).sum());
     for window in back_to_front(tree) {
@@ -238,8 +254,8 @@ fn nodes(tree: &Tree, geometry: &Geometry) -> Vec<RawNode> {
             nodes.push(raw(node, window, app, nodes.len() as u32, geometry));
         }
     }
-    for (node, hittable) in nodes.iter_mut().zip(hittable(tree)) {
-        node.hittable = hittable;
+    for (node, tap) in nodes.iter_mut().zip(taps) {
+        node.hittable = tap.is_some();
     }
     nodes
 }
@@ -445,7 +461,8 @@ pub enum Gap {
 
 pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_names: &HashMap<String, Option<String>>, capture_ms: f64) -> RawSnapshot {
     let app = app_of(&tree.windows);
-    let mut nodes = if params.interactive_only { interactive(shown(tree, geometry)) } else { shown_nodes(tree, geometry) };
+    let mut nodes =
+        if params.interactive_only { interactive(shown(tree, geometry).map(|(node, source, _)| (node, source))) } else { shown_nodes(tree, geometry) };
     (0..).zip(&mut nodes).for_each(|(index, node)| node.index = index);
     let is_whole = tree.windows.iter().any(holds_content) && gaps(tree).is_empty();
     let mut warnings: Vec<String> = unanswered(tree).map(str::to_owned).into_iter().collect();
@@ -485,18 +502,15 @@ fn keyboard(tree: &Tree, geometry: &Geometry) -> KeyboardInfo {
     }
 }
 
-/// Whether a tap at each node's center reaches it, in the order of `nodes`. A window takes a touch only where it says it
-/// does, and a toast does nowhere: a tap on its text goes through to the app under it.
-fn hittable(tree: &Tree) -> Vec<bool> {
+/// Where a tap reaches each node, at its center or on a part of it that nothing lies over, in the pixels of the screen and
+/// in the order of `nodes`. Nowhere for one that takes none. A window takes a touch only where it says it does, and a toast
+/// does nowhere: a tap on its text goes through to the app under it.
+fn taps(tree: &Tree) -> Vec<Option<(i32, i32)>> {
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let mut answers = Vec::new();
     for window in back_to_front(tree) {
         let front = Front::of(tree, window, |_| true);
-        for (at, node) in window.nodes.iter().enumerate() {
-            let center = center(&node.bounds);
-            let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, center) && contains(&screen, center);
-            answers.push(is_shown && contains(&window.touchable, center) && !front.covers(at));
-        }
+        answers.extend((0..window.nodes.len()).map(|at| front.tap(at, &screen).filter(|&point| contains(&window.touchable, point))));
     }
     answers
 }
@@ -507,10 +521,14 @@ pub fn notifications(tree: &Tree) -> impl Iterator<Item = (u32, Bounds)> + '_ {
     rows.filter(|row| row.has(bits::VISIBLE)).map(|row| (row.view, row.bounds))
 }
 
-/// Whether the app has something over the center of a view, also where the keyboard is over both.
-pub fn is_covered_by_app(tree: &Tree, view: u32) -> bool {
+/// Where the app leaves a view clear, in the pixels of the screen: its center, or the middle of a part of it that the app
+/// has nothing over, as a tap finds one. Also where the keyboard is over it. Nowhere when the app has something over all
+/// of it.
+pub fn clear_of_app(tree: &Tree, view: u32) -> Option<(i32, i32)> {
+    let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let place = |window: &Window| window.nodes.iter().position(|node| node.view == view);
-    tree.windows.iter().find_map(|window| Some((window, place(window)?))).is_some_and(|(window, at)| Front::of(tree, window, holds_content).covers(at))
+    let (window, at) = tree.windows.iter().find_map(|window| Some((window, place(window)?)))?;
+    Front::of(tree, window, holds_content).clear(at, &screen)
 }
 
 /// Whether something takes a touch at `point`, in pixels, that is meant for the node a snapshot lists as `index`: what a
@@ -535,8 +553,33 @@ fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
     (left + (right - left) / 2, top + (bottom - top) / 2)
 }
 
+/// Whether a view acts on a tap or holds text of its own.
 fn takes_touches(node: &Node) -> bool {
     node.has(bits::CLICKABLE | bits::LONG_CLICKABLE | bits::EDITABLE)
+}
+
+/// Whether a view blocks touches from reaching what lies under it. One that a screen reader stops at or that scrolls does so
+/// as well as one that acts on a tap: a sheet that rests over a list is read out as one thing and presses nothing under it.
+fn blocks_touches(node: &Node) -> bool {
+    takes_touches(node) || node.has(bits::FOCUSABLE | bits::SCROLLABLE)
+}
+
+/// The smallest side, in pixels, of a part of a view that a tap aims at.
+const CLEAR_PART: i32 = 24;
+
+/// The largest part of `bounds` beside everything `taken`, found by cutting off what is in its middle.
+fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
+    while let Some(other) = taken.iter().find(|other| contains(other, center(&bounds))) {
+        let parts = [
+            Bounds { bottom: other.top, ..bounds },
+            Bounds { top: other.bottom, ..bounds },
+            Bounds { right: other.left, ..bounds },
+            Bounds { left: other.right, ..bounds },
+        ];
+        let is_large = |part: &Bounds| part.right - part.left >= CLEAR_PART && part.bottom - part.top >= CLEAR_PART;
+        bounds = parts.into_iter().filter(is_large).max_by_key(|part| i64::from(part.right - part.left) * i64::from(part.bottom - part.top))?;
+    }
+    Some(bounds)
 }
 
 /// What takes the touches meant for the views of a window: other windows, and views of its own.
@@ -553,16 +596,36 @@ impl<'a> Front<'a> {
         Self {
             nodes,
             parents: parents(nodes),
-            touched: (0..nodes.len()).filter(|at| takes_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
+            touched: (0..nodes.len()).filter(|at| blocks_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
         }
     }
 
-    fn covers(&self, at: usize) -> bool {
+    /// Where a tap reaches the node at `at`: its center, or the middle of a part of it that no view lies over, as the
+    /// dimmed area beside an open drawer has.
+    fn tap(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
+        let node = &self.nodes[at];
+        let middle = center(&node.bounds);
+        let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, middle) && contains(screen, middle);
+        self.clear(at, screen).filter(|_| is_shown)
+    }
+
+    /// The center of the node at `at`, or the middle of a part of it on the screen, where no window and no view lies over it.
+    fn clear(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
         let Self { nodes, parents, touched, above } = self;
-        let center = center(&nodes[at].bounds);
-        above.iter().any(|other| contains(&other.touchable, center))
-            || touched.iter().any(|other| contains(&nodes[*other].bounds, center) && is_drawn_over(*other, at, nodes, parents))
+        let node = &nodes[at];
+        let middle = center(&node.bounds);
+        let under_window = |point: (i32, i32)| above.iter().any(|other| contains(&other.touchable, point));
+        if under_window(middle) {
+            return None;
+        }
+        let over: Vec<&Bounds> = touched.iter().filter(|other| is_drawn_over(**other, at, nodes, parents)).map(|other| &nodes[*other].bounds).collect();
+        if !over.iter().any(|bounds| contains(bounds, middle)) {
+            return Some(middle);
+        }
+        let Bounds { left, top, right, bottom } = node.bounds;
+        let shown = Bounds { left: left.max(0), top: top.max(0), right: right.min(screen.right), bottom: bottom.min(screen.bottom) };
+        Some(center(&clear_part(shown, &over)?)).filter(|beside| !under_window(*beside))
     }
 }
 

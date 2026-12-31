@@ -242,10 +242,12 @@ final class Input {
    * that is not known. A field of another app that came to the front has nothing to do with the tap, but a search bar that is
    * no field itself may open the search of another app. `view` is the view of a field on a screen that never stops drawing,
    * or 0. Such a field may have left the point by the time the fields were read, so it is known by its view and tapped where
-   * it is then. Another field may be at the point by then, or get there before the tap lands, and it was not asked for: so
-   * nothing is tapped once that view is gone, and no field but that view gets the text, secret or not.
+   * it is then: `right` and `down` pixels from the center of its box, which is how far from the center the point was found.
+   * Something may be over the center, and a tap there would go to that. Another field may be at the point by then, or get
+   * there before the tap lands, and it was not asked for: so nothing is tapped once that view is gone, and no field but that
+   * view gets the text, secret or not.
    */
-  void focus(float x, float y, int timeout, boolean sensitive, int view, String aimed) throws Exception {
+  void focus(float x, float y, int timeout, boolean sensitive, int view, float right, float down, String aimed) throws Exception {
     handed = null;
     AccessibilityNodeInfo before = field();
     if (before != null && isAt(before, x, y, view)) {
@@ -267,8 +269,8 @@ final class Input {
       if (wanted == null || !wanted.refresh()) throw new Refusal(Refusal.NO_FIELD, "the field is gone from the screen");
       Rect now = new Rect();
       wanted.getBoundsInScreen(now);
-      x = now.exactCenterX();
-      y = now.exactCenterY();
+      x = now.exactCenterX() + right;
+      y = now.exactCenterY() + down;
     }
     touch(x, y, 1, 0, 0);
     long deadline = SystemClock.uptimeMillis() + timeout;

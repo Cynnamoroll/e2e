@@ -46,6 +46,17 @@ test.describe('device fixture', QUICK, () => {
     expect(await screen.viewport()).toEqual(portrait);
   });
 
+  test('a tap lands on a tab while the device is on its side', async ({ context, screen }) => {
+    try {
+      await context.setOrientation('landscape-left');
+      await expect(screen.getByTestId('orientation')).toHaveText('orientation: landscape');
+      await screen.getByTestId('tab-toggles').tap();
+      await expect(screen.getByTestId('tab-toggles')).toBeSelected();
+    } finally {
+      await context.setOrientation('portrait');
+    }
+  });
+
   test('the clipboard reads back what was written', { platforms: ['ios'] }, async ({ context }) => {
     unsupported(context, { iosDevice: 'the host reads and writes the clipboard of a simulator, not of a physical iPhone' });
     const text = `e2e clipboard ${Date.now()}`;

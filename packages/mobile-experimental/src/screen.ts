@@ -3,6 +3,7 @@ import type { LocatorExpression, SemanticNode, ViewportSize } from '@e2e-dev/cor
 import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
 import { isScrolledAway, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
+import { clipTo } from './scroll-to.ts';
 import { centreOf, contains, sameRect } from './support.ts';
 import type { NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
 
@@ -79,6 +80,9 @@ const KEPT_SHARE = 2 / 3;
 const COVERING_WIDTH = 0.9;
 
 const COVERING_HEIGHT = 0.4;
+const BOX_MIN = 12;
+const BOX_MAX = 48;
+const PLAIN_VIEW_ROLES: ReadonlySet<string | undefined> = new Set(['other', 'group']);
 
 export function stageChange(before: Stage | undefined, now: Stage | undefined, viewport: ViewportSize): StageChange {
   if (before === undefined || now === undefined || before.windows !== now.windows) return 'unknown';
@@ -253,7 +257,9 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
   const place = lookalikesIn(screen.index).places.get(entry);
   const unnamed = unnamedIn(screen.index).places.get(entry);
   const byTestId = locatedBy?.kind === 'query' && locatedBy.query.kind === 'testId' && named(entry, screen.index).length === 1;
-  const aim = aimAt(entry, screen, undefined, byTestId);
+  const box = boxOf(entry, screen.index);
+  const content = hasOwnTestId(entry, screen.index) ? undefined : entry.content;
+  const aim = box === undefined ? aimAt(entry, screen, undefined, byTestId) : aimAt(box, screen, obj({ ...targetIdentity(entry), byIdentifier: byTestId || undefined, content }));
   const trigger = menuTriggerOf(entry, screen.index);
   const control = trigger ?? controlOf(entry, screen.index);
   return {
@@ -278,6 +284,14 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
   };
 }
 
+export function shownOnScreen(node: SemanticNode, viewport: ViewportSize): SemanticNode {
+  const { rect } = node;
+  if (rect === undefined) return node;
+  const shown = clipTo(rect, viewport);
+  if (shown.width <= 0 || shown.height <= 0) return node;
+  return shown.x === rect.x && shown.y === rect.y ? { ...node, rect: shown } : { ...node, rect: shown, origin: { x: rect.x, y: rect.y } };
+}
+
 function targetIdentity({ raw: { role, identifier, label } }: ProjectedNode): Pick<NodeTarget, 'role' | 'identifier' | 'label'> {
   return obj({ role, identifier, label });
 }
@@ -286,7 +300,8 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, pare
   const { raw } = entry;
   const rect = rectOf(raw);
   if (rect === undefined) return undefined;
-  const point = centreOf(rect);
+  const shown = clipTo(rect, viewport);
+  const point = centreOf(shown.width > 0 && shown.height > 0 ? shown : rect);
   const blocked = blockedAt(point, entry, index, viewport, keyboard);
   const alert = blocked === 'covered' ? systemAlert(index) : undefined;
   const under = alert !== undefined && alert.entry !== entry && !isWithin(entry, alert.entry);
@@ -299,9 +314,13 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, pare
 }
 
 function blockedAt(point: Point, entry: ProjectedNode, index: readonly ProjectedNode[], viewport: ViewportSize, keyboard: Rect | undefined): Aim['blocked'] {
-  if (!contains({ x: 0, y: 0, ...viewport }, point)) return isScrolledAway(point, entry) ? 'scrolled away' : 'off screen';
+  const screen = { x: 0, y: 0, ...viewport };
+  const outside = (at: Point): Aim['blocked'] => (isScrolledAway(at, entry) ? 'scrolled away' : 'off screen');
+  if (!contains(screen, point)) return outside(point);
   const { raw } = entry;
   if (raw.hittable || !raw.enabled || raw.invisible) return undefined;
+  const centre = centreOf(raw.rect);
+  if (!contains(screen, centre)) return outside(centre);
   const position = lookalikesIn(index).places.get(entry)?.position ?? index.length;
   for (let at = position + 1; at < index.length; at += 1) {
     const inside = (index[at] as ProjectedNode).raw;
@@ -334,6 +353,23 @@ function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[]): Proje
     }
   }
   return control;
+}
+
+function boxOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode | undefined {
+  const row = rectOf(entry.raw);
+  if (entry.node.role !== 'checkbox' || row === undefined) return undefined;
+  const boxes = index.filter((candidate) => candidate.parent === entry && isBox(candidate, row));
+  return boxes.length === 1 ? boxes[0] : undefined;
+}
+
+function isBox({ raw, node }: ProjectedNode, row: Rect): boolean {
+  if (raw.invisible || node.name !== undefined || node.testId !== undefined) return false;
+  if (!PLAIN_VIEW_ROLES.has(node.role) || raw.touchable === true) return false;
+  const { x, width, height } = raw.rect;
+  const square = Math.abs(width - height) <= Math.max(width, height) / 4;
+  const small = Math.min(width, height) >= BOX_MIN && Math.max(width, height) <= BOX_MAX && width * 2 <= row.width;
+  const atAnEnd = x - row.x <= width || row.x + row.width - (x + width) <= width;
+  return square && small && atAnEnd;
 }
 
 export function sameInputPolicy(before: SemanticNode, after: SemanticNode): boolean {

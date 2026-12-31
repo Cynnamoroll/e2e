@@ -29,7 +29,7 @@ import { requireLocale } from './locale.ts';
 import { resolveExpression } from './locate.ts';
 import { ROOT_ID, screenRoot, screenTitle, withEmptyState } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
-import { bindNode, readScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
+import { bindNode, readScreen, shownOnScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import { isValidAppId, MobileStateLifecycle, receiptDirectory, type StorageBackend } from './state/lifecycle.ts';
 import { invalidState, screenLocation, shownViewport, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
@@ -471,7 +471,7 @@ export class NativeMobileSurface {
       if (this.located.size <= MAX_LOCATED_REFS) break;
       this.located.delete(oldest);
     }
-    return matches.map((entry) => withEmptyState(entry.node));
+    return matches.map((entry) => withEmptyState(shownOnScreen(entry.node, screen.viewport)));
   }
 
   private isPushedAway(expression: LocatorExpression, { index, read }: Screen, budget: InputBudget): boolean {

@@ -1,7 +1,7 @@
 //! Touches, keys, and text.
 
 use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, app_of, is_covered_at, is_covered_by_app, notifications, shown_nodes};
+use super::tree::{Geometry, alert_button, app_of, clear_of_app, is_covered_at, notifications, shown_beside, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
@@ -194,12 +194,14 @@ pub(super) fn millis(limit: Duration, call: &Call) -> u32 {
 
 /// What one read of the screen says of a target.
 pub(super) struct Sighting {
-    /// Its box and whether a tap at its center reaches it, when it is there.
+    /// Its box and whether a tap there reaches it, when it is there.
     seen: Option<Seen>,
     /// Whether nothing on the screen moved.
     quiet: bool,
     /// Its view, when it is a text field.
     view: Option<u32>,
+    /// The pixel a tap goes to when that is not the center of the box.
+    beside: Option<Point>,
     tree: Tree,
     /// Which node of a snapshot of that tree it is.
     listed: Option<u32>,
@@ -277,7 +279,7 @@ pub(super) trait Screen {
     /// the screen has to stop drawing too, unless it is known to draw on by itself. There a text field comes with its view:
     /// one that never stops, or that was read where it turns back, is somewhere else by the time a touch goes out that
     /// something was asked about first. More than one of the `touches` wait for the control to hold still.
-    fn aim_at(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<u32>)> {
+    fn aim_at(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>)> {
         let began = Instant::now();
         let mut read = self.place_of(target, call)?;
         let viewport = self.geometry().viewport();
@@ -285,7 +287,7 @@ pub(super) trait Screen {
         if read.quiet
             && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
         {
-            return Ok((self.geometry().pixels(rect.center()), None));
+            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None));
         }
         let mut missing: Option<Instant> = read.seen.is_none().then(Instant::now);
         // The read that found the screen in motion is the first of the two that tell whether the element is.
@@ -303,20 +305,34 @@ pub(super) trait Screen {
                 }
                 Ok(read.seen)
             })?;
-            let at = self.geometry().pixels(held.rect.center());
-            // One that is met on its way is touched ahead of where it was read, and the read tells only of its center that
-            // nothing is over it. Where something is, it is read again.
-            if held.moves && read.is_covered_at(at) {
+            let center = self.geometry().pixels(held.rect.center());
+            // One that is met on its way is touched ahead of where it was read: at its center, or at the clear point that was
+            // read beside what is over its center, moved as it has moved since.
+            let moved = |(beside, seen): (Point, Seen)| {
+                let by = self.geometry().pixels(Point { x: held.rect.x - seen.rect.x, y: held.rect.y - seen.rect.y });
+                Point { x: beside.x + by.x, y: beside.y + by.y }
+            };
+            let ahead = read.beside.zip(read.seen).map_or(center, moved);
+            // The read tells only of the point as read that nothing is over it. Where something is ahead, it is read again.
+            if held.moves && read.is_covered_at(ahead) {
                 tracker = Some(self.tracker(viewport).after_cover_ahead());
                 continue;
             }
+            // The device taps a field that it finds by its view where the box of the field is by then. So it is told how far
+            // from the center of the box the point is: the center may be the one part of the field that something is over.
+            let followed = |at: Point| read.view.map(|view| Followed { view, off: Point { x: at.x - center.x, y: at.y - center.y } });
             // One that never stops is gone from there by the time the screen was watched.
-            if held.moves || self.drawing().is_some_and(|drawing| drawing.goes_on(Instant::now())) {
-                return Ok((at, read.view));
+            if held.moves {
+                return Ok((ahead, followed(ahead)));
+            }
+            if self.drawing().is_some_and(|drawing| drawing.goes_on(Instant::now())) {
+                let at = read.beside.unwrap_or(center);
+                return Ok((at, followed(at)));
             }
             self.wait_still(&STOPS_DRAWING, call)?;
-            if self.place_of(target, call)?.seen.is_some_and(|now| now.reach == Reach::Open && in_place(&held.rect, &now.rect)) {
-                return Ok((at, None));
+            let now = self.place_of(target, call)?;
+            if now.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&held.rect, &seen.rect)) {
+                return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None));
             }
         }
     }
@@ -328,11 +344,16 @@ pub(super) trait Screen {
         if let Some(drawing) = self.drawing() {
             drawing.note(&tree, Instant::now());
         }
-        let nodes = shown_nodes(&tree, &self.geometry());
+        let (nodes, beside) = shown_beside(&tree, &self.geometry());
         let found = target.find(&nodes, app_of(&tree.windows));
-        let (seen, listed) = (found.map(Seen::from), found.map(|node| node.index));
         let view = found.filter(|node| node.editable == Some(true)).and_then(|node| node.view_id);
-        Ok(Sighting { seen, quiet, view, tree, listed })
+        let listed = found.map(|node| node.index);
+        let place = found.and_then(|found| nodes.iter().position(|node| std::ptr::eq(node, found)));
+        let beside = place.and_then(|place| beside[place]).map(|(x, y)| Point { x: f64::from(x), y: f64::from(y) });
+        // Whether a touch stays on one that moves is reckoned from where the touch goes.
+        let at = beside.map(|beside| self.geometry().units(beside));
+        let seen = place.map(|place| Seen { at, ..Seen::of(target, &nodes, place) });
+        Ok(Sighting { seen, quiet, view, beside, tree, listed })
     }
 
     /// Waits for an alert, and answers where the button is that `action` means.
@@ -359,6 +380,13 @@ pub(super) trait Screen {
     }
 }
 
+/// A text field that the device finds by its view at the moment its tap goes out.
+pub(super) struct Followed {
+    view: u32,
+    /// How far from the center of its box the tap goes, in pixels.
+    off: Point,
+}
+
 /// The notifications on the screen, and when the session first saw each. Android does not say when one came in, and it came
 /// in no later than that.
 #[derive(Default)]
@@ -380,11 +408,10 @@ impl Notifications {
     }
 }
 
-/// The view and the center of the target, if it is a field that has the focus and nothing else looks the same.
-fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> Option<(u32, Point)> {
+/// The view of the target, if it is a field that has the focus and nothing else looks the same.
+fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> Option<u32> {
     let is_only = nodes.iter().filter(|node| target.is_like(node, app)).count() == 1;
-    let field = target.find(nodes, app).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?;
-    Some((field.view_id?, field.rect.center()))
+    target.find(nodes, app).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?.view_id
 }
 
 /// The field that has the focus, unless it hides its text.
@@ -535,29 +562,31 @@ impl AndroidSession {
         {
             return self.replace_text(params, call).map_err(DriverFailure::delivered);
         }
-        let (at, view) = match &params.target {
+        let (at, followed) = match &params.target {
             Some(target) => self.aim_at(target, 1, call)?,
             None => (self.aim(params.point, None, call)?, None),
         };
         let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
         // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
-        let followed = view.map_or(0, |view| view as i32);
-        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(followed).text(app);
+        let (view, off) = followed.map_or((0, Point::default()), |field| (field.view as i32, field.off));
+        let arguments =
+            Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app);
         self.agent.request(Operation::Focus, &arguments, call)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_text(params, call).map_err(DriverFailure::delivered)
     }
 
     /// Whether the target has the focus already. It then takes the text without a tap, which something over it, such as the
-    /// keyboard, may be in the way of. What the app itself has over it has to go first. Of several that look the same, none is
-    /// known to be the target.
+    /// keyboard, may be in the way of. What the app itself has over it has to go first, as for a tap: one that a tap reaches
+    /// beside what lies over its center is clear here too. Of several that look the same, none is known to be the target.
     fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<bool> {
         let mut is_covered = false;
         let found = call.until(Duration::MAX, POLL, || {
             let tree = self.read_tree(call)?;
-            let Some((view, at)) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else { return Ok(Some(None)) };
-            is_covered = is_covered_by_app(&tree, view);
-            Ok((!is_covered).then_some(Some((view, self.geometry.pixels(at)))))
+            let Some(view) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else { return Ok(Some(None)) };
+            let clear = clear_of_app(&tree, view).map(|(x, y)| Point { x: f64::from(x), y: f64::from(y) });
+            is_covered = clear.is_none();
+            Ok(clear.map(|at| Some((view, at))))
         });
         let found = found.map_err(|failure| if is_covered && failure.code == DriverErrorCode::Timeout { covered(call) } else { failure })?;
         let Some((view, at)) = found.flatten() else { return Ok(false) };

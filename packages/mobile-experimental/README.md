@@ -198,6 +198,9 @@ A swipe of 800 ms, the default for scrolling, takes 400 ms there. It ends just
 as slowly, so the content stops where it would have. This is timing only and
 changes no setting.
 
+On a physical iPhone or iPad a swipe of 800 ms or longer takes its full time
+and slows to a stop the same way, so a list rests where it was dragged.
+
 ### Android apps without an emulator (apksim)
 
 `apksim`, part of Google's [Android CLI](https://developer.android.com/tools/agents/android-cli),
@@ -306,6 +309,21 @@ covers them. These parts differ:
   that takes taps has the role `button`, and the message of a toast is on the
   screen for as long as it shows. A toast takes no touches, so a tap on its
   message is refused as covered.
+- **Covered controls on Android:** a tap on a control that lies wholly under a
+  view that takes touches is refused as covered. A native view that can take
+  focus counts as one, also when it would let the touch through.
+- **Nodes outside their view on iOS:** iOS does not say whether a view cuts off
+  what lies outside it. A node that lies wholly outside a view it is in reads as
+  hidden when accessibility finds another element where it lies, and as visible
+  when it finds the node there, as for a menu that hangs below its parent. One
+  that is drawn there under something else reads as hidden too, not as covered.
+  What is in a hidden node is hidden with it, except a node that is found where
+  it lies itself: a row of a menu shows also when a badge lies over the middle
+  of the menu. Up to 16 such nodes are asked about in one read.
+- **Landscape and the home screen on iOS:** the engine asks accessibility what
+  lies at a point only in an app in portrait. In landscape and on the home
+  screen, a tap on a node that lies under another view can press that view, and
+  a node that a view cuts off whole reads as visible.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to

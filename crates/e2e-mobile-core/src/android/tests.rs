@@ -646,7 +646,7 @@ fn a_secret_is_bound_to_its_field_and_never_goes_out_key_by_key_unchecked() {
         session.fill(&fill(sensitive, Some(1)), &call(5000)).unwrap();
         let sent = sent.lock().unwrap();
         let focuses: Vec<_> = sent.iter().filter(|(operation, _)| *operation == Operation::Focus as u8).collect();
-        assert!(focuses.len() == 2 && focuses.iter().all(|(_, arguments)| arguments.len() == 17 && arguments[12] == flag));
+        assert!(focuses.len() == 2 && focuses.iter().all(|(_, arguments)| arguments.len() == 25 && arguments[12] == flag));
         // What a plain field holds is read, and what a secret's does is not.
         let is_entry = |operation: u8| operation != Operation::Focus as u8 && (sensitive || operation != Operation::Tree as u8);
         let texts: Vec<_> = sent.iter().filter(|(operation, _)| is_entry(*operation)).cloned().collect();
@@ -815,13 +815,58 @@ fn a_focused_field_takes_no_text_behind_an_overlay_or_under_another_parent() {
     assert!(sent.lock().unwrap().is_empty());
 
     covered.store(false, Ordering::SeqCst);
-    let elsewhere = NodeTarget { parent: Some(NodeTargetParent { role: "Form".into(), identifier: None, label: None }), ..target };
+    let elsewhere =
+        NodeTarget { parent: Some(NodeTargetParent { role: "Form".into(), identifier: None, label: None, by_identifier: false, content: None }), ..target };
     let failure = session.fill(&FillParams { target: Some(elsewhere), ..fill.clone() }, &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotFound, false));
     assert!(sent.lock().unwrap().is_empty());
 
     session.fill(&fill, &call(5000)).unwrap();
     assert_eq!(*sent.lock().unwrap(), [Operation::Bind as u8, Operation::SetText as u8]);
+}
+
+/// A bar over the center of a field leaves a part of it clear, where a tap gives it the focus. The field is as clear once
+/// it has the focus.
+#[test]
+fn a_field_that_a_tap_reaches_beside_a_cover_takes_text_with_and_without_the_focus() {
+    use protocol::bits::{CLICKABLE, EDITABLE, FOCUSED};
+    let (focused, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
+    let (has_focus, log) = (focused.clone(), sent.clone());
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| {
+            if operation == Operation::Tree as u8 {
+                let bits = if has_focus.load(Ordering::SeqCst) { EDITABLE | FOCUSED } else { EDITABLE };
+                return window_of(
+                    420,
+                    &[(bits, "android.widget.EditText", "", [0, 1000, 400, 1100]), (CLICKABLE, "android.widget.Button", "Bar", [0, 900, 300, 1800])],
+                );
+            }
+            let from = usize::from(operation == Operation::Bind as u8) * 4;
+            if operation == Operation::Focus as u8 || operation == Operation::Bind as u8 {
+                log.lock().unwrap().push((operation, [from, from + 4].map(|at| f32::from_be_bytes(arguments[at..at + 4].try_into().unwrap()))));
+            }
+            if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let fill = FillParams { point: node.rect.center(), target: Some(target), text: "".into(), sensitive: true, key_delay_ms: None };
+    session.fill(&fill, &call(5000)).unwrap();
+    focused.store(true, Ordering::SeqCst);
+    session.fill(&fill, &call(5000)).unwrap();
+    assert_eq!(*sent.lock().unwrap(), [(Operation::Focus as u8, [350.0, 1050.0]), (Operation::Bind as u8, [350.0, 1050.0])]);
 }
 
 #[test]
@@ -839,7 +884,7 @@ fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
                 }
                 if [Operation::Touch, Operation::Focus, Operation::Bind, Operation::SetText].map(|sent| sent as u8).contains(&operation) {
                     // The device checks that the field it taps is of the app the element is in.
-                    assert!(operation != Operation::Focus as u8 || arguments[17..] == *b"dev.app");
+                    assert!(operation != Operation::Focus as u8 || arguments[25..] == *b"dev.app");
                     log.lock().unwrap().push(operation);
                 }
                 if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
@@ -1501,6 +1546,153 @@ fn a_control_that_was_covered_ahead_and_left_the_screen_since_took_no_tap_for_be
     assert!(failure.message.ends_with("the element is off the screen"), "{}", failure.message);
 }
 
+/// A window with a checkbox that holds its box: a small view with no name at the start of the row. `off` are the bits
+/// that the checkbox lacks.
+fn checkbox_with_a_box(off: u32) -> Vec<u8> {
+    use protocol::bits;
+    let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
+    let (null, whole) = (0xffff, [0, 0, 1080, 2400]);
+    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(1000).int(-1).byte(0).short(1);
+    wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
+    let node = |wire: Wire, bits: u32, view: u16, bounds| ints(wire.int((bits ^ (bits::VISIBLE | bits::ENABLED)) as i32).int(view.into()), bounds).short(view);
+    let plain = |wire: Wire, children: u16| wire.text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(children);
+    wire = plain(node(wire, 0, 0, whole), 1);
+    wire = node(wire, bits::CLICKABLE | off, 1, [40, 800, 1040, 920]).text("android.view.ViewGroup").text("dev.app");
+    wire = wire.short(null).text("Accept the terms").short(null).short(null).short(1);
+    plain(node(wire, bits::CLICKABLE, 2, [40, 830, 100, 890]), 0).0
+}
+
+/// The box of a checkbox is a plain view, which never reads as disabled. A tap on it is for the checkbox, so it waits while
+/// the app has the checkbox disabled, and goes out once the app has enabled it.
+#[test]
+fn a_tap_on_the_box_of_a_checkbox_waits_while_the_checkbox_is_disabled() {
+    let disabled = Arc::new(AtomicBool::new(true));
+    let (touches, is_disabled) = (Arc::new(AtomicUsize::new(0)), disabled.clone());
+    let touched = touches.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => checkbox_with_a_box(if is_disabled.load(Ordering::SeqCst) { protocol::bits::ENABLED } else { 0 }),
+            _ if operation == Operation::Touch as u8 => {
+                touched.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let nodes = tree::shown_nodes(&tree, &session.geometry);
+    let row = nodes.iter().position(|node| node.label.as_deref() == Some("Accept the terms")).unwrap();
+    let (checkbox, small) = (nodes[row].clone(), nodes[row + 1].clone());
+    assert!(!checkbox.enabled && small.enabled && small.hittable, "the box says nothing of the checkbox");
+    let target = NodeTarget {
+        role: small.role,
+        identifier: small.identifier,
+        label: small.label,
+        rect: small.rect,
+        parent: Some(NodeTargetParent { role: checkbox.role, identifier: checkbox.identifier, label: checkbox.label, by_identifier: false, content: None }),
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: small.rect.center(), target: Some(target) };
+    let failure = session.tap(&tap, &call(600)).unwrap_err();
+    assert!(failure.message.ends_with("the element is disabled"), "{}", failure.message);
+    assert_eq!((failure.delivered, touches.load(Ordering::SeqCst)), (false, 0));
+    disabled.store(false, Ordering::SeqCst);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(touches.load(Ordering::SeqCst), 1);
+}
+
+/// Taps a card that never stops, within `timeout` milliseconds. `drawn` says what is on the screen so many milliseconds
+/// in: the card, and then what is drawn over it. Answers how the tap ended, and for each touch how many milliseconds in it
+/// came and where it went.
+fn tap_card(timeout: u64, drawn: impl Fn(i32) -> Vec<(&'static str, [i32; 4])> + Send + Sync + 'static) -> (Outcome<()>, Vec<(i32, [f32; 2])>) {
+    let touches = Arc::new(Mutex::new(Vec::new()));
+    let touched = touches.clone();
+    let began = Instant::now();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &drawn(began.elapsed().as_millis() as i32));
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Touch as u8 => {
+                let at = [0, 4].map(|at| f32::from_be_bytes(arguments[at..at + 4].try_into().unwrap()));
+                touched.lock().unwrap().push((began.elapsed().as_millis() as i32, at));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Card")).unwrap();
+    assert!(node.hittable, "a part of it is clear");
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let outcome = session.tap(&TapParams { point: node.rect.center(), target: Some(target) }, &call(timeout));
+    let touches = touches.lock().unwrap().clone();
+    (outcome, touches)
+}
+
+/// A view with something over its center is tapped on a part of it that is clear. One that never stops is touched ahead of
+/// where it was read, and so is that part: the touch goes to the clear point, moved as the view has moved, and not to its
+/// center, where the bar is.
+#[test]
+fn a_view_that_never_stops_is_tapped_on_the_clear_part_of_it_beside_a_cover() {
+    // The card goes down by 100 pixels a second, and a bar is over its left three quarters.
+    let (outcome, touches) = tap_card(4000, |after| {
+        let top = 1000 + after / 10;
+        vec![("Card", [0, top, 400, top + 100]), ("Bar", [0, 900, 300, 1800])]
+    });
+    outcome.unwrap();
+    // How long the tap takes is up to the machine, so the touch is held against where the card is when it lands, which is
+    // 16 milliseconds after it went out.
+    let [(after, [x, y])] = touches[..] else { panic!("one touch goes out: {touches:?}") };
+    let top = 1000.0 + (after + 16) as f32 / 10.0;
+    assert!(x == 350.0 && (top..top + 100.0).contains(&y), "the card is at {top} when the touch lands: {touches:?}");
+}
+
+/// The clear point is where the touch goes, so it is the point that is asked about ahead. Here a button stays 12 pixels
+/// below it, which the touch would reach at 1000 pixels a second.
+#[test]
+fn a_view_that_never_stops_takes_no_tap_where_something_is_over_its_clear_part_ahead() {
+    let (outcome, touches) = tap_card(1800, |after| {
+        let top = 200 + after;
+        vec![("Card", [0, top, 400, top + 100]), ("Bar", [0, 100, 300, 2400]), ("Ahead", [300, top + 24, 400, top + 400])]
+    });
+    let failure = outcome.unwrap_err();
+    assert!(failure.message.contains("something covers the element"), "{}", failure.message);
+    assert_eq!(touches, []);
+}
+
+/// Whether a touch stays on a view that never stops is reckoned from where the touch goes. Here that is the 24 pixels at
+/// its bottom that a bar leaves clear, which a touch sent 12 pixels from the edge has left by the time it lands, at 1000
+/// pixels a second. Its center would still be on it.
+#[test]
+fn a_view_that_is_too_fast_for_the_clear_part_of_it_is_not_met_on_its_way() {
+    let (outcome, touches) = tap_card(1400, |after| {
+        let top = 200 + after;
+        vec![("Card", [0, top, 400, top + 100]), ("Bar", [0, top - 100, 400, top + 76])]
+    });
+    let failure = outcome.unwrap_err();
+    assert!(failure.message.ends_with("the element never stopped moving"), "{}", failure.message);
+    assert_eq!(touches, []);
+}
+
 /// A spinner that ran for longer than a transition takes says nothing of what the app shows once it is done. That comes into
 /// the same window while the screen draws as before, and may still be on its way.
 #[test]
@@ -1617,6 +1809,63 @@ fn a_field_on_a_screen_that_draws_on_is_tapped_by_its_view_and_one_on_a_still_sc
     state.store(MOVES, Ordering::SeqCst);
     session.fill(&field, &call(5000)).unwrap();
     assert_eq!(*focuses.lock().unwrap(), [0, view, 0, view]);
+}
+
+/// The device taps a field that it finds by its view where the box of the field is by then, which was at its center. A
+/// field with a bar over its center is aimed at a part of it that is clear, so the device is told how far from the center
+/// that is. At the center it would tap the bar, and hand the text to whatever field took the focus there.
+#[test]
+fn a_field_that_is_found_by_its_view_is_tapped_as_far_from_its_center_as_its_clear_part_is() {
+    use protocol::bits::{CLICKABLE, EDITABLE};
+    let (moves, focuses) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
+    let (is_moving, asked) = (moves.clone(), focuses.clone());
+    let began = Instant::now();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| {
+            if operation == Operation::Tree as u8 {
+                // The field holds still, or goes down by 100 pixels a second, and a bar is over its left three quarters.
+                let top = if is_moving.load(Ordering::SeqCst) { 1000 + (began.elapsed().as_millis() / 10) as i32 } else { 1000 };
+                let field = (EDITABLE, "android.widget.EditText", "", [0, top, 400, top + 100]);
+                let mut tree = window_of(420, &[field, (CLICKABLE, "android.widget.Button", "Bar", [0, 900, 300, 1800])]);
+                // It drew a frame just now.
+                tree[16..24].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                return tree;
+            }
+            if operation == Operation::Focus as u8 {
+                let float = |at: usize| f32::from_be_bytes(arguments[at..at + 4].try_into().unwrap());
+                let view = i32::from_be_bytes(arguments[13..17].try_into().unwrap());
+                asked.lock().unwrap().push(([float(0), float(4)], view, [float(17), float(21)]));
+            }
+            if operation == Operation::Settle as u8 { Wire::default().byte(0).int(1).0 } else { Vec::new() }
+        },
+    );
+    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
+    assert!(node.hittable, "a part of the field is clear");
+    let view = node.view_id.unwrap() as i32;
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let fill = FillParams { point: node.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
+    watched(&mut session, &tree);
+    session.fill(&fill, &call(5000)).unwrap();
+    moves.store(true, Ordering::SeqCst);
+    session.fill(&fill, &call(5000)).unwrap();
+    let sent = focuses.lock().unwrap().clone();
+    // The center of the field is at 200 pixels, and its clear part at 350.
+    assert_eq!(sent[0], ([350.0, 1050.0], view, [150.0, 0.0]));
+    let ([x, y], found, [right, down]) = sent[1];
+    assert!(x == 350.0 && y > 1050.0 && found == view && (right - 150.0).abs() < 1.0 && down.abs() < 1.0, "{sent:?}");
+    assert_eq!(sent.len(), 2);
 }
 
 #[test]

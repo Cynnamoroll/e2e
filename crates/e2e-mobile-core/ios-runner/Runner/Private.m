@@ -49,6 +49,7 @@ const NSInteger E2EFailureMissing = 3;
 - (double)AXTimeout;
 - (BOOL)_setAXTimeout:(double)timeout error:(NSError **)error;
 - (id)accessibilityElement;
+- (void)requestElementAtPoint:(CGPoint)point reply:(void (^)(id _Nullable element, NSError *_Nullable error))reply;
 - (NSArray *)activeForegroundApplications;
 - (BOOL)hasKeyboardFocus;
 - (uint64_t)traits;
@@ -89,6 +90,8 @@ static BOOL Has(Class class, NSArray<NSString *> *selectors) {
       && Has(XCUIApplication.class, @[@"processID"])) [found addObject:@"snapshot"];
   if (Has(XCUIScreen.class, @[@"screenshotWithEncoding:options:"]) && Has(NSClassFromString(@"XCTImageEncoding"), @[@"initWithUniformTypeIdentifier:compressionQuality:"])
       && Has(XCUIScreenshot.class, @[@"internalImage"])) [found addObject:@"screenshot"];
+  if ([found containsObject:@"snapshot"] && Has(NSClassFromString(@"XCTRunnerDaemonSession"), @[@"sharedSession", @"requestElementAtPoint:reply:"])
+      && [client respondsToSelector:@selector(AXTimeout)] && [client respondsToSelector:@selector(_setAXTimeout:error:)]) [found addObject:@"hit"];
   if ([client respondsToSelector:@selector(activeForegroundApplications)] && Has(XCUIApplication.class, @[@"bundleID", @"processID"])) [found addObject:@"foreground"];
   return found;
 }
@@ -135,11 +138,18 @@ static BOOL Send(XCSynthesizedEventRecord *record, NSString *_Nullable confirmat
         // finger is then fast enough for iOS to throw a list further with every swipe. These take some four and a half. A
         // short move takes shorter ones: with two alone, a list that is pulled down does not refresh.
         NSInteger stretches = MAX((NSInteger)(stroke.move * 14), MIN(MAX((NSInteger)(stroke.move * 28), 2), 4));
+        // UIKit goes by the last move it saw, so a finger that stands still before it lifts flings a list all the same. One
+        // that slows creeps over its last 3 points instead, too slowly for a flick, in the time it has before it lifts.
+        double length = hypot(stroke.to.x - stroke.from.x, stroke.to.y - stroke.from.y);
+        double reach = stroke.slows && stroke.lift > stroke.hold + stroke.move && length > 3 ? 1 - 3 / length : 1;
         for (NSInteger stretch = 1; stretch <= stretches; stretch++) {
           double part = (double)stretch / stretches;
-          CGPoint at = CGPointMake(stroke.from.x + (stroke.to.x - stroke.from.x) * part, stroke.from.y + (stroke.to.y - stroke.from.y) * part);
+          // One speed for the first half of the time, and then slower down to a stop.
+          double gone = (!stroke.slows ? part : part <= 0.5 ? part * 4 / 3 : 1 - (1 - part) * (1 - part) * 4 / 3) * reach;
+          CGPoint at = CGPointMake(stroke.from.x + (stroke.to.x - stroke.from.x) * gone, stroke.from.y + (stroke.to.y - stroke.from.y) * gone);
           [path moveToPoint:at atOffset:stroke.start + stroke.hold + stroke.move * part];
         }
+        if (reach < 1) [path moveToPoint:stroke.to atOffset:stroke.start + stroke.lift];
       }
       [path liftUpAtOffset:stroke.start + stroke.lift];
       [record addPointerEventPath:path];
@@ -316,6 +326,58 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
     }
   }, nil);
   return point;
+}
+
++ (NSArray *)elementsAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline {
+  static NSArray *attributes;
+  // A finger is asked about at several points, and most of them are on one element, which is read once.
+  NSMutableArray *elements = [NSMutableArray array], *nodes = [NSMutableArray array];
+  Reach(^{
+    if (!attributes) {
+      id names = [NSClassFromString(@"XCElementSnapshot") axAttributesForElementSnapshotKeyPaths:@[@"elementType", @"identifier", @"label", @"frame"] isMacOS:NO];
+      attributes = [names isKindOfClass:NSSet.class] ? [names allObjects] : names;
+    }
+    id client = [XCUIDevice.sharedDevice accessibilityInterface], session = [NSClassFromString(@"XCTRunnerDaemonSession") sharedSession];
+    NSMutableDictionary *parameters = [NSMutableDictionary dictionaryWithDictionary:[client defaultParameters] ?: @{}];
+    parameters[@"maxDepth"] = @1;
+    double usual = [client AXTimeout];
+    @try {
+      for (NSValue *point in points) {
+        NSTimeInterval remaining = deadline.timeIntervalSinceNow;
+        if (remaining <= 0) return;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block id element = nil;
+        // The daemon answers a point that no element lies at with an error, "No AXElement found", so an error is no sign
+        // that it could not ask, and is not read.
+        [session requestElementAtPoint:point.CGPointValue reply:^(id reply, NSError *failure) {
+          element = reply;
+          dispatch_semaphore_signal(done);
+        }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC))) != 0) return;
+        NSUInteger known = element ? [elements indexOfObject:element] : NSNotFound;
+        id node = known == NSNotFound ? nil : nodes[known];
+        if (element && !node) {
+          remaining = deadline.timeIntervalSinceNow;
+          if (remaining <= 0) return;
+          // The read has no deadline of its own, so it gets the time that is left, and is not made when it cannot be given
+          // one: a slow read would hold the runner for as long as accessibility takes.
+          if ([client _setAXTimeout:remaining error:nil] && deadline.timeIntervalSinceNow > 0) {
+            node = [[client requestSnapshotForElement:element attributes:attributes parameters:parameters error:nil] valueForKey:@"_rootElementSnapshot"];
+          }
+          // Something is at the point, and what it is could not be read. Written down as nothing there, it would read as
+          // something that takes the touch.
+          if (!node) node = @NO;
+        }
+        [elements addObject:element ?: NSNull.null];
+        [nodes addObject:node ?: NSNull.null];
+      }
+    } @finally {
+      [client _setAXTimeout:usual error:nil];
+    }
+  }, nil);
+  // What was found by the time that ran out, or that a call failed, still holds.
+  while (nodes.count < points.count) [nodes addObject:@NO];
+  return nodes;
 }
 
 + (NSArray<XCUIApplication *> *)foreground {

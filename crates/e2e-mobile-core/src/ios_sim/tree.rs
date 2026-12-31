@@ -1,7 +1,10 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
 use super::device::{LinkPrompt, is_running};
-use crate::ios_tree::{self, ElementType, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled};
+use crate::ios_tree::{
+    self, Asked, CLEAR_PART, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled,
+};
+use crate::settle::Seen;
 use crate::types::*;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -128,9 +131,6 @@ const CARD: &str = "card:";
 /// The app that draws the home screen, and what the system shows over an app.
 const HOME_SCREEN: &str = "com.apple.springboard";
 
-/// The least width and height of a clear part of an element that a tap aims for.
-const CLEAR_PART: f64 = 8.0;
-
 /// One element, with its frame on the screen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Element {
@@ -157,6 +157,10 @@ pub struct Element {
     pub overflows: bool,
     /// The home screen draws it over the app in front, as it does the banner of a notification.
     pub system: bool,
+    /// A view that it is in cuts it off whole, so nothing of it shows though its frame is on the screen.
+    pub cut_off: bool,
+    /// Accessibility finds it where it lies, so it shows there whatever was found on a view that it is in.
+    pub in_place: bool,
 }
 
 impl Element {
@@ -387,12 +391,14 @@ pub fn overflow_candidates(elements: &[Element], screen: Rect) -> Vec<(usize, Ve
 /// Beside them the elements that take a tap themselves, each with the part of it that its scrollers show.
 fn on_screen(elements: &[Element], screen: Rect) -> (Vec<bool>, Vec<(usize, Rect)>) {
     let (mut shown, mut controls) = (vec![false; elements.len()], Vec::new());
+    let cut_off = cut_off(elements);
     // Per open ancestor: its position, and what it clips its content to.
     let mut open: Vec<(usize, Rect)> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
         while open.pop_if(|(last, _)| elements[*last].depth >= element.depth).is_some() {}
         let clip = open.last().map_or(screen, |(_, clip)| *clip);
-        let seen = clip.clip(&element.frame);
+        let part = clip.clip(&element.frame);
+        let seen = if cut_off[at] { Rect::default() } else { part };
         if !seen.is_empty() {
             shown[at] = true;
             open.iter().for_each(|(ancestor, _)| shown[*ancestor] = true);
@@ -400,21 +406,43 @@ fn on_screen(elements: &[Element], screen: Rect) -> (Vec<bool>, Vec<(usize, Rect
                 controls.push((at, seen));
             }
         }
-        // UIKit lists the rows of a table that it has not laid out. Such a cell says where it will be, and what it holds says
-        // where the table starts.
-        let clips = !element.frame.is_empty() && (element.clips_children() || (element.kind == CELL && seen.is_empty()));
-        let inner = if clips { seen } else { clip };
-        open.push((at, if element.class == MORPH { Rect::default() } else { inner }));
+        open.push((at, clip_inside(element, part, clip)));
     }
     let mut parents: Vec<usize> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
         while parents.pop_if(|last| elements[*last].depth >= element.depth).is_some() {}
         if element.frame.is_empty() {
-            shown[at] |= parents.last().is_none_or(|parent| shown[*parent]);
+            shown[at] |= !cut_off[at] && parents.last().is_none_or(|parent| shown[*parent]);
         }
         parents.push(at);
     }
     (shown, controls)
+}
+
+/// Which elements a view cuts off whole: each that accessibility finds something else on, with what is in it. Nothing of
+/// that was asked about, so it goes with the element. One in it that was asked about tells of its own place, and the middle
+/// of the element around it tells nothing of that place: a badge may lie there, over a menu that shows. So one that is
+/// found where it lies is not cut off, and neither is what is in it.
+fn cut_off(elements: &[Element]) -> Vec<bool> {
+    let mut cut_off = vec![false; elements.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (at, element) in elements.iter().enumerate() {
+        while open.pop_if(|last| elements[*last].depth >= element.depth).is_some() {}
+        cut_off[at] = element.cut_off || (!element.in_place && open.last().is_some_and(|holder| cut_off[*holder]));
+        open.push(at);
+    }
+    cut_off
+}
+
+/// What an element shows of what it holds, when `seen` of it shows and `clip` is what shows of what holds it.
+fn clip_inside(element: &Element, seen: Rect, clip: Rect) -> Rect {
+    if element.class == MORPH {
+        return Rect::default();
+    }
+    // UIKit lists the rows of a table that it has not laid out. Such a cell says where it will be, and what it holds says
+    // where the table starts.
+    let clips = !element.frame.is_empty() && (element.clips_children() || (element.kind == CELL && seen.is_empty()));
+    if clips { seen } else { clip }
 }
 
 /// Something in front of other elements.
@@ -448,7 +476,16 @@ pub struct Tree {
     pub nodes: Vec<RawNode>,
     /// Where a tap on each node goes: its activation point or its center, unless only another part of it is clear.
     pub taps: Vec<Point>,
+    /// Which element each node was read from.
+    pub sources: Vec<usize>,
     pub keyboard: KeyboardInfo,
+}
+
+impl Tree {
+    /// One read of the node at `at`, which was found for `target`, with the point that a tap on it goes to.
+    pub fn seen(&self, target: &NodeTarget, at: usize) -> Seen {
+        Seen { at: Some(self.taps[at]), ..Seen::of(target, &self.nodes, at) }
+    }
 }
 
 /// Reads the elements of one app as the nodes of a snapshot, which has those that are on the screen.
@@ -458,11 +495,13 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
     let on_keyboard = keyboard_parts(elements, &ends, &screen);
     let keyboard = keyboard(elements, &on_keyboard, &screen);
     let (on_screen, controls) = on_screen(elements, screen);
+    let cut_off = cut_off(elements);
     let presentation_ends = presentation_ends(elements, &ends);
     let covers = covers(elements, &ends, &presentation_ends, viewport, &keyboard);
     let front = Front { elements, ends: &ends, covers, presentation_ends: &presentation_ends, controls };
 
     let mut taps: Vec<Point> = Vec::with_capacity(elements.len());
+    let mut sources: Vec<usize> = Vec::with_capacity(elements.len());
     let mut nodes: Vec<RawNode> = Vec::with_capacity(elements.len());
     // Per open ancestor: its position, whether it was kept, and what it clips its content to.
     let mut open: Vec<(usize, bool, Rect)> = Vec::new();
@@ -485,7 +524,8 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             continue;
         }
         let (above, below) = if scrolls { hidden(elements, at, ends[at]) } else { (false, false) };
-        let tap = front.tap_point(at, on_keyboard[at], &clip, &in_front);
+        // One that shows only what it holds is cut off itself, and something else is found on it.
+        let tap = front.tap_point(at, on_keyboard[at], &clip, &in_front).filter(|_| !cut_off[at]);
         let Spoken { role, checked } = element.spoken();
         let secure = element.is_secure();
         let text = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
@@ -533,10 +573,11 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             ..RawNode::new(nodes.len() as u32, depth, name(kind))
         });
         taps.push(tap.unwrap_or(element.frame.center()));
+        sources.push(at);
     }
     let kept_ends = subtree_ends(&nodes);
     name_held_alone(&mut nodes, &kept_ends);
-    Tree { nodes, taps, keyboard }
+    Tree { nodes, taps, sources, keyboard }
 }
 
 pub fn name(kind: u16) -> &'static str {
@@ -552,7 +593,7 @@ pub fn name(kind: u16) -> &'static str {
 /// tells the two apart, but not of an element that is disabled, so it is read as one that is enabled: the answer is of the
 /// tap, and not of what the element does with it.
 pub fn takes_tap_at(elements: &[Element], viewport: ViewportSize, node: usize, point: Point) -> bool {
-    let Some(at) = element_of(elements, viewport, node) else { return true };
+    let Some(&at) = read(elements, viewport, false).sources.get(node) else { return true };
     let mut asked = elements.to_vec();
     let element = &mut asked[at];
     let Rect { x, y, .. } = element.frame;
@@ -563,20 +604,13 @@ pub fn takes_tap_at(elements: &[Element], viewport: ViewportSize, node: usize, p
         element.activation = Some(Point { x: point.x - x, y: point.y - y });
     }
     element.traits &= !(1 << trait_bit::NOT_ENABLED);
+    let tree = read(&asked, viewport, false);
     // One that is off the screen where it lies around `point` is not listed, and the node is another element then.
-    if element_of(&asked, viewport, node) != Some(at) {
+    if tree.sources.get(node) != Some(&at) {
         return false;
     }
-    let tree = read(&asked, viewport, false);
     let reaches = tree.nodes.get(node).is_some_and(|node| node.hittable);
     reaches && tree.taps.get(node).is_some_and(|tap| (tap.x - point.x).abs() < 0.01 && (tap.y - point.y).abs() < 0.01)
-}
-
-/// Which element `read` lists as its node `node`.
-fn element_of(elements: &[Element], viewport: ViewportSize, node: usize) -> Option<usize> {
-    let (on_screen, _) = on_screen(elements, viewport.rect());
-    let mut listed = elements.iter().enumerate().filter(|(at, element)| on_screen[*at] && element.class != SCROLL_INDICATOR);
-    listed.nth(node).map(|(at, _)| at)
 }
 
 /// Whether a user can act on the element, or needs it to place one that they can.
@@ -918,7 +952,12 @@ impl Front<'_> {
         // A slider says where its thumb is, and a tap there does not move it.
         let activation =
             self.elements[at].activation.filter(|_| self.elements[at].kind != SLIDER).map(|Point { x, y }| Point { x: frame.x + x, y: frame.y + y });
-        let points: Vec<Point> = activation.into_iter().chain([center]).filter(is_clear).collect();
+        let mut points: Vec<Point> = activation.into_iter().chain([center]).filter(is_clear).collect();
+        // A row that the edge of its list or of the screen cuts off is on the screen, and takes a tap on the part that shows.
+        if points.is_empty() && !clip.contains(center) {
+            let shown = clip.clip(&frame);
+            points.extend(Some(shown.center()).filter(|point| shown.width >= CLEAR_PART && shown.height >= CLEAR_PART && is_clear(point)));
+        }
         if frame.is_empty() || points.is_empty() {
             return None;
         }
@@ -970,6 +1009,127 @@ impl Front<'_> {
                 && elements.get(cover.at..cover.end).is_some_and(|parts| parts.iter().any(|part| elements[at].is_listed_again_as(part)))
         };
         !twin()
+    }
+}
+
+/// How many elements outside a view they are in are asked about in one read. Each costs a lookup of a millisecond or
+/// three in every read, so there is a limit. The rest stay as they were read, which is visible, and the order of the tree
+/// decides which they are. So the limit is well above the four that the fullest screen of the benchmark has.
+const MAX_OUTSIDE_PROBES: usize = 16;
+
+/// The elements with a name that lie wholly outside a view they are in, on the screen. UIKit lists such an element the same
+/// whether that view cuts it off or lets it show, and only what accessibility finds where it lies tells the two apart.
+///
+/// One that a scroller hides is left out, since that is known without asking: a list keeps rows mounted beyond its edges,
+/// under the bar above it, and they would take every turn there is.
+pub fn outside_candidates(elements: &[Element]) -> Vec<usize> {
+    let screen = elements.first().map_or_else(Rect::default, |app| app.frame);
+    // Per open ancestor: its position, and what it clips its content to, as in `on_screen`.
+    let mut open: Vec<(usize, Rect)> = Vec::new();
+    let mut candidates = Vec::new();
+    for (at, element) in elements.iter().enumerate() {
+        while open.pop_if(|(last, _)| elements[*last].depth >= element.depth).is_some() {}
+        let clip = open.last().map_or(screen, |(_, clip)| *clip);
+        let seen = clip.clip(&element.frame);
+        let named = !element.label.is_empty() || element.takes_tap();
+        let is_outside = |(holder, _): &(usize, Rect)| !elements[*holder].frame.is_empty() && !elements[*holder].frame.overlaps(&element.frame);
+        // It is the app that is asked, and where another process draws it finds what is behind: see `reached`.
+        let in_remote = open.iter().any(|(holder, _)| elements[*holder].kind == kind::REMOTE);
+        let asked = named && !in_remote && !seen.is_empty() && screen.contains(element.frame.center()) && open.iter().any(is_outside);
+        if asked && candidates.len() < MAX_OUTSIDE_PROBES {
+            candidates.push(at);
+        }
+        open.push((at, clip_inside(element, seen, clip)));
+    }
+    candidates
+}
+
+/// Marks the elements that a view they are in cuts off whole, and the ones that are found where they lie: see `cut_off`.
+/// `found` is what accessibility finds at a point, which may be nothing, or no answer once it cannot be asked.
+///
+/// Nothing is marked unless each of them was answered. An element that shows in one that something else was found on is
+/// told only by its own answer, so the answers for some would hide what the rest would show.
+pub fn mark_cut_off(elements: &mut [Element], mut found: impl FnMut(Point) -> Option<Option<Element>>) {
+    let candidates = outside_candidates(elements);
+    let Some(hits) = candidates.iter().map(|at| found(elements[*at].frame.center())).collect::<Option<Vec<_>>>() else { return };
+    let ends = subtree_ends(elements);
+    for (at, hit) in candidates.into_iter().zip(hits) {
+        let found = hit.map(|hit| self::found(elements, &ends, at, Some(&hit)));
+        (elements[at].cut_off, elements[at].in_place) = (found == Some(Found::Other), found == Some(Found::Own));
+    }
+}
+
+fn found(elements: &[Element], ends: &[usize], at: usize, hit: Option<&Element>) -> Found {
+    // Nothing is found where a view that is no element lies over the element, as the bar that SwiftUI pins over a list.
+    let Some(hit) = hit else { return Found::Other };
+    if hit.address.is_empty() {
+        return Found::Around;
+    }
+    // The system lists some elements twice.
+    let places: Vec<usize> = elements.iter().enumerate().filter(|(_, element)| element.address == hit.address).map(|(place, _)| place).collect();
+    if places.iter().any(|place| (at..ends[at]).contains(place)) {
+        return Found::Own;
+    }
+    let element = &elements[at];
+    // A text is found for each link in it, and is listed beside them.
+    let reads_out = |holder: &Element| !element.label.is_empty() && holder.label.contains(&element.label) && holder.frame.clip(&element.frame) == element.frame;
+    let holds = |place: &usize| (*place < at && ends[*place] > at) || reads_out(&elements[*place]);
+    if places.is_empty() || places.iter().any(holds) { Found::Around } else { Found::Other }
+}
+
+/// Where a tap reaches an element that reads as clear, by what accessibility finds on it: see `ios_tree::reached`. `hit`
+/// tells nothing of a view that is not an element, so one without a name is left as it is. Unless it was looked for in an
+/// element, the one at `holder`, as the box of a checkbox is: a tap on it is for that element, and reaches it where that
+/// element is found.
+pub fn reached<Hit>(elements: &[Element], at: usize, holder: Option<usize>, tap: Point, screen: Rect, hit: Hit) -> Outcome<Option<Point>>
+where
+    Hit: FnMut(Point) -> Outcome<Option<Element>>,
+{
+    let element = &elements[at];
+    let is_named = |at: &usize| !elements[*at].label.is_empty() || elements[*at].takes_tap();
+    let Some(asked) = Some(at).filter(is_named).or(holder.filter(is_named)) else { return Ok(Some(tap)) };
+    let ends = subtree_ends(elements);
+    // It is the app that is asked, and where another process draws it finds what is behind: in a browser inside the app,
+    // and under what the home screen draws over it, as the banner of a notification.
+    if element.system || elements[..at].iter().zip(&ends).any(|(holder, end)| *end > at && holder.kind == kind::REMOTE) {
+        return Ok(Some(tap));
+    }
+    ios_tree::reached(screen.clip(&element.frame), tap, &mut Asking { elements, ends, at: asked, hit })
+}
+
+/// Asks the simulator about the element at `at`.
+struct Asking<'a, Hit> {
+    elements: &'a [Element],
+    ends: Vec<usize>,
+    at: usize,
+    hit: Hit,
+}
+
+impl<Hit: FnMut(Point) -> Outcome<Option<Element>>> Asked for Asking<'_, Hit> {
+    fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
+        points.iter().map(|point| Ok(found(self.elements, &self.ends, self.at, (self.hit)(*point)?.as_ref()))).collect()
+    }
+
+    /// A part of the scroller that accessibility finds where the element is too says that it is the one in front.
+    fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>> {
+        let Self { elements, ends, at, hit } = self;
+        let frame = elements[*at].frame;
+        for (place, scroller) in elements.iter().enumerate() {
+            let is_apart = !(place..ends[place]).contains(at) && !(*at..ends[*at]).contains(&place);
+            if !(is_apart && scroller.is_scroller() && scroller.frame.contains(tap)) {
+                continue;
+            }
+            let tells = |part: &&Element| {
+                let center = part.frame.center();
+                !part.frame.is_empty() && (!part.label.is_empty() || part.takes_tap()) && frame.contains(center) && scroller.frame.contains(center)
+            };
+            let Some(part) = elements[place + 1..ends[place]].iter().find(tells) else { continue };
+            let found = hit(part.frame.center())?.filter(|found| !found.address.is_empty());
+            if found.is_some_and(|found| elements[place..ends[place]].iter().any(|part| part.address == found.address)) {
+                return Ok(Some(scroller.frame));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -1584,6 +1744,245 @@ mod tests {
     fn tap(tree: &Tree, label: &str) -> Option<Point> {
         let at = tree.nodes.iter().position(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
         tree.nodes[at].hittable.then_some(tree.taps[at])
+    }
+
+    /// The home list of the benchmark app on an iPhone 17 Pro, whose last row shows 10 points above the bottom of the screen,
+    /// and a list that shows 12 points of the next row and of the next card.
+    #[test]
+    fn a_row_that_an_edge_cuts_off_takes_a_tap_on_the_part_that_shows() {
+        let screen = ViewportSize { width: 402.0, height: 874.0 };
+        let mut elements = vec![el(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]), el(1, WINDOW, "", [0.0, 0.0, 402.0, 874.0])];
+        elements.push(el(2, SCROLL_VIEW, "home", [0.0, 116.0, 402.0, 758.0]));
+        elements.push(el(3, OTHER, "whole", [0.0, 820.0, 201.0, 44.0]));
+        elements.push(el(3, OTHER, "cut by the screen", [0.0, 864.0, 201.0, 44.0]));
+        elements.push(el(3, OTHER, "a sliver", [201.0, 868.0, 201.0, 44.0]));
+        elements.push(el(3, SCROLL_VIEW, "rows", [0.0, 200.0, 402.0, 188.0]));
+        elements.push(el(4, BUTTON, "cut by the list", [0.0, 376.0, 402.0, 56.0]));
+        elements.push(el(3, SCROLL_VIEW, "cards", [0.0, 400.0, 402.0, 96.0]));
+        elements.push(el(4, BUTTON, "cut on the right", [390.0, 408.0, 140.0, 80.0]));
+        let tree = read(&elements, screen, false);
+        assert_eq!(tap(&tree, "whole"), Some(Point { x: 100.5, y: 842.0 }));
+        assert_eq!(tap(&tree, "cut by the screen"), Some(Point { x: 100.5, y: 869.0 }));
+        assert_eq!(tap(&tree, "a sliver"), None, "6 points are too few to aim at");
+        assert_eq!(tap(&tree, "cut by the list"), Some(Point { x: 201.0, y: 382.0 }));
+        assert_eq!(tap(&tree, "cut on the right"), Some(Point { x: 396.0, y: 448.0 }));
+    }
+
+    /// The box of a checkbox is a plain view, which never reads as disabled. A tap on it is for the checkbox, so a read says
+    /// of the box that it is disabled while the checkbox is.
+    #[test]
+    fn the_box_of_a_disabled_checkbox_reads_as_disabled() {
+        let reach = |traits: u64| {
+            let row = Element { traits, identifier: "agree".into(), ..el(2, OTHER, "Accept the terms", [12.0, 318.0, 300.0, 44.0]) };
+            let tree = read(&[app().as_slice(), &[row, el(3, OTHER, "", [12.0, 328.0, 24.0, 24.0])]].concat(), SCREEN, false);
+            let small = tree.nodes.iter().position(|node| node.rect.width == 24.0).unwrap();
+            let RawNode { role, identifier, label, .. } = tree.nodes[small - 1].clone();
+            let target = NodeTarget {
+                role: tree.nodes[small].role.clone(),
+                identifier: None,
+                label: None,
+                rect: tree.nodes[small].rect,
+                parent: Some(NodeTargetParent { role, identifier, label, by_identifier: false, content: None }),
+                secure: false,
+                bundle_id: None,
+                content: None,
+                by_identifier: false,
+            };
+            (Seen::from(&tree.nodes[small]).reach, tree.seen(&target, small).reach)
+        };
+        use crate::settle::Reach;
+        assert_eq!(reach(1 << trait_bit::NOT_ENABLED), (Reach::Open, Reach::Disabled));
+        assert_eq!(reach(0), (Reach::Open, Reach::Open));
+    }
+
+    /// Frames of the Visibility Edges and Bottom Sheet screens of the benchmark app on iOS 26.5. A white frame cuts its boxes
+    /// off at its bottom edge, where UIKit finds the pad behind it, and one box lies under another. UIKit reads a sheet out
+    /// as one, and names it for every option in it, as it names a text for a link in it.
+    #[test]
+    fn a_tap_goes_where_accessibility_finds_the_element() {
+        let screen = Rect { x: 0.0, y: 0.0, width: 402.0, height: 874.0 };
+        let named = |depth, kind, label: &str, frame| Element { address: label.into(), ..el(depth, kind, label, frame) };
+        let elements = [
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            Element { address: "frame".into(), ..el(1, OTHER, "", [0.0, 144.0, 402.0, 200.0]) },
+            named(2, BUTTON, "cover", [180.0, 148.0, 88.0, 88.0]),
+            named(2, BUTTON, "under", [184.0, 152.0, 80.0, 80.0]),
+            named(2, BUTTON, "3/4", [8.0, 284.0, 80.0, 80.0]),
+            named(2, BUTTON, "half", [96.0, 304.0, 80.0, 80.0]),
+            named(2, BUTTON, "1/4", [184.0, 324.0, 80.0, 80.0]),
+            named(1, OTHER, "Miss pad", [0.0, 144.0, 402.0, 320.0]),
+            named(1, OTHER, "Sheet", [0.0, 600.0, 402.0, 274.0]),
+            named(2, BUTTON, "Option", [12.0, 620.0, 378.0, 44.0]),
+            named(1, STATIC_TEXT, "You agree to the Terms.", [12.0, 500.0, 300.0, 48.0]),
+            named(1, LINK, "Terms", [129.0, 524.0, 99.0, 24.0]),
+        ];
+        let holds = |element: &&Element, point: Point| {
+            let Rect { x, y, width, height } = element.frame;
+            (x..x + width).contains(&point.x) && (y..y + height).contains(&point.y)
+        };
+        let finds = |point: Point| {
+            // The bottom edge of the frame itself still counts as inside it, though a touch there goes to the pad.
+            let boxes = elements[2..7].iter().filter(|_| point.y <= 344.0);
+            boxes.chain([&elements[7], &elements[8], &elements[10]]).find(|element| holds(element, point)).cloned()
+        };
+        let reached = |label: &str| {
+            let at = elements.iter().position(|element| element.label == label).unwrap();
+            super::reached(&elements, at, None, elements[at].frame.center(), screen, |point| Ok(finds(point))).unwrap()
+        };
+        assert_eq!(reached("3/4"), Some(Point { x: 48.0, y: 324.0 }));
+        assert_eq!(reached("half"), Some(Point { x: 136.0, y: 328.0 }), "its center is on the edge of the frame");
+        assert_eq!(reached("1/4"), Some(Point { x: 224.0, y: 332.0 }));
+        assert_eq!(reached("under"), None);
+        assert_eq!(reached("Option"), Some(Point { x: 201.0, y: 642.0 }));
+        assert_eq!(reached("Terms"), Some(Point { x: 178.5, y: 536.0 }), "a link in a text, for which the text is found");
+        let under_bar = super::reached(&elements, 2, None, Point { x: 224.0, y: 192.0 }, screen, |_| Ok(None));
+        assert_eq!(under_bar.unwrap(), None, "a view that is no element lies over it, and nothing is found there");
+        let browser = [
+            el(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            el(1, kind::REMOTE, "", [0.0, 0.0, 402.0, 874.0]),
+            el(2, BUTTON, "Done", [16.0, 60.0, 60.0, 44.0]),
+        ];
+        let in_browser =
+            super::reached(&browser, 2, None, Point { x: 46.0, y: 82.0 }, screen, |_| unreachable!("what another process draws is not asked about"));
+        assert_eq!(in_browser.unwrap(), Some(Point { x: 46.0, y: 82.0 }));
+        let under_banner =
+            [el(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]), Element { system: true, ..el(1, BUTTON, "Messages", [8.0, 60.0, 386.0, 76.0]) }];
+        let on_banner = super::reached(&under_banner, 1, None, Point { x: 201.0, y: 98.0 }, screen, |_| unreachable!("the app is not asked about a banner"));
+        assert_eq!(on_banner.unwrap(), Some(Point { x: 201.0, y: 98.0 }));
+        let unnamed =
+            super::reached(&elements, 1, None, Point { x: 201.0, y: 244.0 }, screen, |_| unreachable!("a view that is no element is not asked about"));
+        assert_eq!(unnamed.unwrap(), Some(Point { x: 201.0, y: 244.0 }));
+        // The box of a checkbox, which is a view without a name: the checkbox is what is found on it.
+        let checkbox = [
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            named(1, OTHER, "Accept the terms", [12.0, 318.0, 300.0, 44.0]),
+            Element { address: "box".into(), ..el(2, OTHER, "", [12.0, 328.0, 24.0, 24.0]) },
+        ];
+        let on_box = |finds: Option<&Element>| super::reached(&checkbox, 2, Some(1), Point { x: 24.0, y: 340.0 }, screen, |_| Ok(finds.cloned())).unwrap();
+        assert_eq!(on_box(Some(&checkbox[1])), Some(Point { x: 24.0, y: 340.0 }));
+        assert_eq!(on_box(None), None, "a view that is no element lies over the box");
+        // The dimmed area beside an open drawer, whose panel scrolls and is listed after it.
+        let drawer = [
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            named(1, BUTTON, "Close drawer", [0.0, 0.0, 402.0, 874.0]),
+            Element { address: "panel".into(), ..el(1, SCROLL_VIEW, "", [0.0, 0.0, 346.0, 874.0]) },
+            named(2, BUTTON, "Inbox", [12.0, 137.0, 322.0, 54.0]),
+        ];
+        let behind_panel = |point: Point| Ok([&drawer[3], &drawer[1]].into_iter().find(|element| holds(element, point)).cloned());
+        assert_eq!(super::reached(&drawer, 1, None, Point { x: 201.0, y: 437.0 }, screen, behind_panel).unwrap(), Some(Point { x: 374.0, y: 437.0 }));
+    }
+
+    /// A panel that scrolls lies over the left of a button, and another button over a part of the rest. A scroller takes a
+    /// touch in all of its frame, also where it shows nothing, and there accessibility names the button behind it. So most
+    /// of the points where the button is found are under the panel, and a tap on one of them would go to the panel.
+    #[test]
+    fn a_tap_goes_to_no_point_of_an_element_that_a_scroller_in_front_takes() {
+        let screen = Rect { x: 0.0, y: 0.0, width: 402.0, height: 874.0 };
+        let named = |depth, kind, label: &str, frame| Element { address: label.into(), ..el(depth, kind, label, frame) };
+        // Where a tap on the button goes when the panel is so many points wide. The tree has it one point left of the other
+        // button, which accessibility finds right beside it, so points all over the button are asked about.
+        let reached = |width: f64| {
+            let elements = [
+                named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+                Element { address: "list".into(), ..el(1, SCROLL_VIEW, "", [0.0, 0.0, 402.0, 874.0]) },
+                named(2, BUTTON, "Behind", [20.0, 185.0, 350.0, 34.0]),
+                named(2, BUTTON, "Beside", [331.0, 185.0, 20.0, 34.0]),
+                Element { address: "panel".into(), ..el(1, SCROLL_VIEW, "", [0.0, 144.0, width, 200.0]) },
+                named(2, BUTTON, "Row", [30.0, 190.0, 60.0, 24.0]),
+            ];
+            let holds = |element: &&Element, point: Point| {
+                let Rect { x, y, width, height } = element.frame;
+                (x..x + width).contains(&point.x) && (y..y + height).contains(&point.y)
+            };
+            let finds = |point: Point| Ok([&elements[5], &elements[3], &elements[2]].into_iter().find(|element| holds(element, point)).cloned());
+            super::reached(&elements, 2, None, Point { x: 330.0, y: 202.0 }, screen, finds).unwrap()
+        };
+        assert_eq!(reached(230.0), Some(Point { x: 265.0, y: 202.0 }), "the middle of what is found beside the panel");
+        assert_eq!(reached(300.0), Some(Point { x: 330.0, y: 202.0 }), "nothing else is found beside the panel, and the tree's point is");
+        assert_eq!(reached(331.0), None, "all that is found of the button is under the panel");
+    }
+
+    /// Frames of the Visibility Edges screen of the benchmark app: a box below the white frame that cuts its boxes off, where
+    /// UIKit finds the pad behind the frame, and a box that hangs out of a view that lets it show. The list of the screen
+    /// behind keeps rows above its top edge, where the navigation bar is.
+    #[test]
+    fn an_element_that_a_view_cuts_off_whole_is_not_on_the_screen() {
+        let named = |depth, kind, label: &str, frame| Element { address: label.into(), ..el(depth, kind, label, frame) };
+        let mut elements = vec![
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            Element { address: "list".into(), ..el(1, SCROLL_VIEW, "", [-121.0, 116.0, 402.0, 758.0]) },
+            named(2, OTHER, "Photo Picker", [80.0, 18.0, 201.0, 44.0]),
+            named(2, OTHER, "Error Recovery", [80.0, 62.0, 201.0, 44.0]),
+            Element { address: "frame".into(), ..el(1, OTHER, "", [0.0, 144.0, 402.0, 200.0]) },
+            named(2, BUTTON, "inside", [8.0, 152.0, 80.0, 80.0]),
+            named(2, BUTTON, "outside", [272.0, 364.0, 80.0, 80.0]),
+            named(2, BUTTON, "hangs out", [100.0, 364.0, 80.0, 80.0]),
+            named(1, OTHER, "Miss pad", [0.0, 144.0, 402.0, 320.0]),
+            Element { address: "browser".into(), ..el(1, kind::REMOTE, "", [0.0, 500.0, 402.0, 100.0]) },
+            named(2, BUTTON, "Done", [16.0, 620.0, 60.0, 44.0]),
+        ];
+        assert_eq!(outside_candidates(&elements), [6, 7], "neither a row that its list hides nor what another process draws is asked about");
+        let (pad, hangs_out) = (elements[8].clone(), elements[7].clone());
+        mark_cut_off(&mut elements, |point| Some(Some(if point.x > 272.0 { pad.clone() } else { hangs_out.clone() })));
+        let cut_off: Vec<bool> = elements.iter().map(|element| element.cut_off).collect();
+        assert_eq!(cut_off[6..8], [true, false], "the pad is found where the box would be, and the other box where it lies");
+        let tree = read(&elements, ViewportSize { width: 402.0, height: 874.0 }, false);
+        let labels: Vec<_> = tree.nodes.iter().filter_map(|node| node.label.as_deref()).collect();
+        assert_eq!(labels, ["App", "inside", "hangs out", "Miss pad", "Done"]);
+        elements[1].overflows = true;
+        assert_eq!(outside_candidates(&elements), [2, 3, 6, 7], "a list that lets its rows show past its edges");
+        // A closed section keeps its rows, and each of them is asked about, not the first few in the tree.
+        let mut section = vec![named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]), el(1, OTHER, "", [0.0, 100.0, 402.0, 1.0])];
+        section.extend((0..6).map(|row| named(2, BUTTON, &format!("row {row}"), [0.0, 110.0 + 50.0 * f64::from(row), 402.0, 44.0])));
+        assert_eq!(outside_candidates(&section), [2, 3, 4, 5, 6, 7]);
+    }
+
+    /// A menu that scrolls opens below the view that holds it, which does not clip, and a badge lies over the middle of the
+    /// menu. The badge is all that the middle tells of, so each row that accessibility finds where it lies shows. One that
+    /// the badge is found on does not, and neither does one where the app behind the menu is found. A panel that a view
+    /// does cut off holds nothing with a name, and stays hidden whole.
+    #[test]
+    fn an_element_that_is_found_where_it_lies_shows_in_a_view_that_something_is_found_on() {
+        let named = |depth, kind, label: &str, frame| Element { address: label.into(), ..el(depth, kind, label, frame) };
+        let mut elements = vec![
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            el(1, OTHER, "", [20.0, 100.0, 200.0, 44.0]),
+            named(2, SCROLL_VIEW, "Menu", [20.0, 150.0, 200.0, 220.0]),
+            el(3, OTHER, "", [20.0, 150.0, 200.0, 220.0]),
+            el(3, OTHER, "", [0.0, 0.0, 0.0, 0.0]),
+            named(3, BUTTON, "Alpha", [20.0, 150.0, 200.0, 44.0]),
+            named(4, IMAGE, "", [30.0, 160.0, 24.0, 24.0]),
+            named(3, BUTTON, "Beta", [20.0, 238.0, 200.0, 44.0]),
+            named(3, BUTTON, "Gamma", [20.0, 282.0, 200.0, 44.0]),
+            named(3, BUTTON, "Delta", [20.0, 326.0, 200.0, 44.0]),
+            el(1, OTHER, "", [20.0, 510.0, 200.0, 44.0]),
+            named(2, OTHER, "Closed", [20.0, 570.0, 200.0, 88.0]),
+            el(3, IMAGE, "", [20.0, 570.0, 200.0, 44.0]),
+            named(1, OTHER, "Pad", [0.0, 560.0, 402.0, 240.0]),
+            named(1, OTHER, "Badge", [100.0, 250.0, 40.0, 20.0]),
+        ];
+        assert_eq!(outside_candidates(&elements), [2, 5, 7, 8, 9, 11]);
+        let read_as = elements.clone();
+        // The badge over the middle of the menu and of one row, the rows themselves, the app, and the pad.
+        let finds = |point: Point| match point.y as u32 {
+            150..194 => 5,
+            250..270 => 14,
+            282..326 => 8,
+            326..370 => 0,
+            _ => 13,
+        };
+        let mut left = 1;
+        mark_cut_off(&mut elements, |point| {
+            left -= 1;
+            (left >= 0).then(|| Some(read_as[finds(point)].clone()))
+        });
+        let marked = elements.iter().filter(|element| element.cut_off || element.in_place).count();
+        assert_eq!(marked, 0, "an answer for the menu alone hides nothing: its rows were not asked about yet");
+        mark_cut_off(&mut elements, |point| Some(Some(read_as[finds(point)].clone())));
+        let tree = read(&elements, ViewportSize { width: 402.0, height: 874.0 }, false);
+        let shown: Vec<_> = tree.sources.iter().zip(&tree.nodes).map(|(at, node)| (*at, node.hittable)).collect();
+        assert_eq!(shown[2..5], [(2, false), (5, true), (6, true)], "the menu shows and takes no tap, and the row that is found shows with what it holds");
+        assert_eq!(shown[5..], [(8, true), (10, true), (13, true), (14, true)], "of the other rows the one that is found, and nothing of the panel");
     }
 
     /// Frames of a menu picker in a SwiftUI form on iOS 26.5, which opens only by its value on the right.

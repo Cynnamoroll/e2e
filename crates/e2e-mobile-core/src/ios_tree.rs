@@ -1,6 +1,6 @@
 //! What the elements of an iOS app mean, however they were read: through a simulator's own bridge or an XCTest runner.
 
-use crate::types::{AlertAction, Checked, Mixed, RawNode, Rect};
+use crate::types::{AlertAction, Checked, Mixed, Outcome, Point, RawNode, Rect};
 
 macro_rules! element_types {
     ($($name:ident,)*) => {
@@ -39,6 +39,91 @@ impl ElementType {
     /// `Other` for a value that XCTest has no name for.
     pub fn from_raw(raw: u32) -> Self {
         usize::try_from(raw).ok().and_then(|raw| Self::ALL.get(raw)).copied().unwrap_or(Self::Other)
+    }
+}
+
+/// The least width and height of a clear part of an element that a tap aims for.
+pub const CLEAR_PART: f64 = 8.0;
+/// How far around a point a tap has to reach an element too, for the point to count as inside what shows of it.
+const EDGE: f64 = 2.0;
+/// How many points across an element, and as many down it, are tried for one where a tap reaches it.
+const TRIED_ACROSS: usize = 5;
+
+/// What accessibility finds at a point, as seen from an element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Found {
+    /// The element, or a part of it.
+    Own,
+    /// What the element is in, or something that is not listed. Neither says whether a tap there reaches the element: UIKit
+    /// names the holder for every part of a group that it reads out as one.
+    Around,
+    /// Something else, which takes the touch, or nothing at all.
+    Other,
+    /// No answer, which says nothing of the point.
+    Unread,
+}
+
+/// What accessibility says of an element that is to take a tap, however it is asked.
+pub trait Asked {
+    /// What it finds at each of `points`, in their order.
+    fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>>;
+
+    /// The frame of what scrolls in front of the element at `tap`. Such a view takes a touch in all of its frame, also where
+    /// it shows nothing, and there accessibility finds the element behind it.
+    fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>>;
+}
+
+/// Where a tap reaches an element that reads as clear, of which `shown` is on the screen: `tap`, or the middle of the part
+/// where accessibility finds the element when it finds something else at `tap` or right beside it, or nowhere when it finds
+/// something else all over the element. The elements do not say which of two views is in front of the other, nor what a
+/// view that does not scroll cuts off, and accessibility does.
+///
+/// When accessibility does not answer for `tap`, the elements are all there is to go by, and the tap goes there. Once it
+/// found something else there or right beside it, a point that is left open leaves the element covered for now, unless it
+/// is found at another one: the next look asks again.
+///
+/// A point where the element is found is no point to tap while something scrolls in front of it there, wherever on the
+/// element the point is.
+pub fn reached(shown: Rect, tap: Point, asked: &mut impl Asked) -> Outcome<Option<Point>> {
+    // A point on the very edge of what shows is found as the element, and a touch there misses it.
+    let (across, down) = (EDGE.min(shown.width / 4.0), EDGE.min(shown.height / 4.0));
+    let beside = [(-across, 0.0), (across, 0.0), (0.0, -down), (0.0, down)].map(|(x, y)| Point { x: tap.x + x, y: tap.y + y });
+    let near: Vec<Point> = std::iter::once(tap).chain(beside.into_iter().filter(|point| shown.contains(*point))).collect();
+    let found = asked.find(&near)?;
+    let first = found.first().copied().unwrap_or(Found::Unread);
+    let is_beside_other = found.contains(&Found::Other);
+    if first == Found::Around || first == Found::Unread && !is_beside_other {
+        return Ok(Some(tap));
+    }
+    if first == Found::Own && !is_beside_other {
+        let Some(taken) = asked.scroller_in_front(tap)? else { return Ok(Some(tap)) };
+        let Some(beside) = clear_part(shown, &[taken], CLEAR_PART).map(|part| part.center()) else { return Ok(None) };
+        let reaches = asked.find(&[beside])? == [Found::Own];
+        return Ok(reaches.then_some(beside));
+    }
+    let part = |step: usize, length: f64| (step as f64 + 0.5) / TRIED_ACROSS as f64 * length;
+    let across = |step: usize| Point { x: shown.x + part(step % TRIED_ACROSS, shown.width), y: shown.y + part(step / TRIED_ACROSS, shown.height) };
+    let points: Vec<Point> = (0..TRIED_ACROSS * TRIED_ACROSS).map(across).collect();
+    let tried = asked.find(&points)?;
+    let is_open = tried.contains(&Found::Unread);
+    // The frames of what scrolls in front of the element. Accessibility finds the element in the part of such a frame that
+    // shows nothing, and a touch there goes to the scroller, so no point in one is a point to tap.
+    let mut taken: Vec<Rect> = Vec::new();
+    loop {
+        let is_beside = |point: &Point| !taken.iter().any(|frame| frame.contains(*point));
+        let middle_of = |kind: Found| {
+            let found = points.iter().zip(&tried).filter(|(point, found)| **found == kind && is_beside(point));
+            let points: Vec<Point> = found.map(|(point, _)| *point).collect();
+            let count = points.len() as f64;
+            let middle = Point { x: points.iter().map(|point| point.x).sum::<f64>() / count, y: points.iter().map(|point| point.y).sum::<f64>() / count };
+            let off = |point: &Point| (point.x - middle.x).hypot(point.y - middle.y);
+            points.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)))
+        };
+        let unsure = || middle_of(Found::Around).or((first == Found::Own).then_some(tap).filter(is_beside));
+        let Some(chosen) = middle_of(Found::Own).or_else(|| if is_open { None } else { unsure() }) else { return Ok(None) };
+        // Every frame that is taken holds the point that was chosen, so there is one point less to choose from each time.
+        let Some(frame) = asked.scroller_in_front(chosen)?.filter(|frame| frame.contains(chosen)) else { return Ok(Some(chosen)) };
+        taken.push(frame);
     }
 }
 
@@ -235,6 +320,41 @@ mod tests {
             assert_eq!((kind as u32, ElementType::from_raw(raw)), (raw, kind));
         }
         assert_eq!((ElementType::ALL.len(), ElementType::from_raw(83), TabBar.name()), (83, Other, "TabBar"));
+    }
+
+    /// Answers from `near` for the points at and beside the tap, and from `grid` for the ones all over the element.
+    struct Answers<'a> {
+        near: &'a [Found],
+        grid: &'a dyn Fn(Point) -> Found,
+    }
+
+    impl Asked for Answers<'_> {
+        fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
+            Ok(if points.len() == 5 { self.near.to_vec() } else { points.iter().map(|point| (self.grid)(*point)).collect() })
+        }
+
+        fn scroller_in_front(&mut self, _: Point) -> Outcome<Option<Rect>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn a_point_that_is_left_open_does_not_undo_what_was_found_at_another() {
+        use Found::*;
+        let shown = Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+        let tap = shown.center();
+        let aim = |near: [Found; 5], grid: &dyn Fn(Point) -> Found| reached(shown, tap, &mut Answers { near: &near, grid }).unwrap();
+        let right = |point: Point, rest: Found| if point.x > 80.0 { Own } else { rest };
+        let beside = Some(Point { x: 90.0, y: 50.0 });
+
+        assert_eq!(aim([Unread; 5], &|_| unreachable!("nothing was found over it")), Some(tap));
+        assert_eq!(aim([Own, Unread, Unread, Unread, Unread], &|_| unreachable!("the element was found at the tap")), Some(tap));
+        assert_eq!(aim([Other, Unread, Unread, Unread, Unread], &|_| Unread), None, "the cover was found before a read failed");
+        assert_eq!(aim([Unread, Unread, Other, Unread, Unread], &|_| Unread), None, "a cover right beside the tap");
+        assert_eq!(aim([Own, Other, Unread, Unread, Unread], &|_| Unread), None, "a cover right beside the element");
+        assert_eq!(aim([Other, Unread, Unread, Unread, Unread], &|point| right(point, Unread)), beside, "the element was found at some points");
+        assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Unread }), None, "what it is in may not be all there is to find");
+        assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Other }), beside, "every point has an answer");
     }
 
     #[test]

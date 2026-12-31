@@ -57,9 +57,22 @@ fn a_row_that_creeps_to_a_stop_still_coasts_until_its_last_pixel() {
 #[test]
 fn an_element_a_tap_cannot_reach_never_counts_as_in_place() {
     let start = Instant::now();
-    for rect in [button(-90.0), button(400.0), Rect { width: 0.0, ..button(10.0) }] {
+    for rect in [button(-100.0), button(400.0), Rect { width: 0.0, ..button(10.0) }] {
         assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach);
     }
+}
+
+#[test]
+fn an_element_that_an_edge_cuts_off_is_in_place_when_a_tap_reaches_the_part_that_shows() {
+    let start = Instant::now();
+    let cut = button(-90.0);
+    assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(cut), start, start, true), Placement::Still(cut));
+    let covered = Some(Seen { rect: cut, reach: Reach::Covered, at: None });
+    assert_eq!(
+        BoundsTracker::new(VIEWPORT).observe(covered, start, start, true),
+        Placement::OutOfReach,
+        "its center is off the screen, and nothing else of it takes a tap"
+    );
 }
 
 #[test]
@@ -74,7 +87,7 @@ fn an_element_that_never_gets_in_place_fails_with_the_reason() {
         open(button(x))
     };
     assert_eq!(fails(Box::new(sliding)), (DriverErrorCode::ElementNotActionable, "tap: the element never stopped moving".into()));
-    assert_eq!(fails(Box::new(|| open(button(-90.0)))), (DriverErrorCode::ElementNotActionable, "tap: the element is off the screen".into()));
+    assert_eq!(fails(Box::new(|| open(button(-100.0)))), (DriverErrorCode::ElementNotActionable, "tap: the element is off the screen".into()));
     assert_eq!(fails(Box::new(|| None)), (DriverErrorCode::ElementNotFound, "tap: the element is gone from the screen".into()));
     let held = wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_secs(60)), || Ok(open(button(10.0))));
     assert_eq!(held, Ok(Hold { rect: button(10.0), moves: false }));

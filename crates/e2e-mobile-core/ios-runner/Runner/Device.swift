@@ -38,6 +38,8 @@ final class Device {
       return try snapshot(app: r["app"] as? String, opened: r["opened"] as? String, levels: Int(n("levels")), behind: r["behind"] as? Bool ?? false)
     case "foreground_app":
       return foregroundApp(behind: r["app"] as? String)
+    case "elements_at":
+      return elementsAt(r["points"] as? [NSNumber] ?? [])
     case "screenshot":
       return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
 
@@ -46,14 +48,16 @@ final class Device {
       // to back on an iPhone on iOS 27, as those of XCTest's own double tap do, and React Native then misses the second.
       // Where XCTest cannot send a stream, each tap is an event of its own: testmanagerd plays one at a time and answers
       // some 200 ms after the lift, which is too late for a double tap that waits 200 ms for its second tap.
-      let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000)
+      let stroke = E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: max(n("holdMs", 30), 1) / 1000, slows: false)
       try touch([stroke], times: max(Int(n("count", 1)), 1))
       return done
     case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
-      // A carried element is held where it lands, so that it drops there and is not flung.
-      let rest = hold > 0 ? 0.1 : 0
-      try touch([E2EStroke(from: at("x", "y"), to: at("toX", "toY"), start: 0, hold: hold, move: move, lift: hold + move + rest)])
+      // A carried element is held where it lands, so that it drops there and is not flung. A finger that slows takes
+      // about as long to creep to where it lifts.
+      let slows = r["slows"] as? Bool ?? false
+      let rest = hold > 0 ? 0.1 : slows ? 0.12 : 0
+      try touch([E2EStroke(from: at("x", "y"), to: at("toX", "toY"), start: 0, hold: hold, move: move, lift: hold + move + rest, slows: slows)])
       return done
 
     case "type_text":
@@ -444,6 +448,34 @@ final class Device {
     out.text += ",\"orientation\":\(fast.contains("touch") ? front.interfaceOrientation() : 0),\"scale\":\(UIScreen.main.scale)"
     out.text += ",\"screen\":[\(UIScreen.main.bounds.width),\(UIScreen.main.bounds.height)],\"truncated\":\(truncated),\"keyboardTruncated\":\(keyboardTruncated),\"nodes\":[\(rows.text)]}"
     return out.text
+  }
+
+  /// What accessibility finds at each point, given as `x, y` one after another: a row `[type, x, y, width, height,
+  /// identifier, label]`, null where it finds nothing, or false where it did not answer in time or could not read the
+  /// element that it found. All of it is null when this Xcode cannot ask. Each element is read as a snapshot is, so there
+  /// is nothing to ask once that read turned out not to work.
+  private func elementsAt(_ points: [NSNumber]) -> Response {
+    let asked = stride(from: 0, to: points.count - 1, by: 2).map { NSValue(cgPoint: CGPoint(x: points[$0].doubleValue, y: points[$0 + 1].doubleValue)) }
+    guard fast.contains("hit"), fast.contains("snapshot") else { return Response(json: "null") }
+    var rows = JSON()
+    for item in E2EPrivate.elements(at: asked, before: Date(timeIntervalSinceNow: 2)) {
+      if !rows.text.isEmpty { rows.text += "," }
+      guard let node = item as? XCUIElementSnapshot else {
+        rows.text += item is NSNull ? "null" : "false"
+        continue
+      }
+      rows.text += "[\(node.elementType.rawValue)"
+      for value in [node.frame.minX, node.frame.minY, node.frame.width, node.frame.height] {
+        rows.text += ","
+        rows.number(value)
+      }
+      for text in [node.identifier, node.label] {
+        rows.text += ","
+        rows.string(text)
+      }
+      rows.text += "]"
+    }
+    return Response(json: "[\(rows.text)]")
   }
 
   private struct Captured {

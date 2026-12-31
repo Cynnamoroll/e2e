@@ -3,8 +3,9 @@
 //! The runner reports what accessibility says and decides nothing. What a tap reaches, what the keyboard covers, and
 //! what React Native means by a value are worked out here.
 
-use crate::ios_tree::{ElementType, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
-use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Point, RawNode, RawSnapshot, Rect, ViewportSize};
+use crate::ios_tree::{self, Asked, ElementType, Found, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
+use crate::settle::in_place;
+use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Outcome, Point, RawNode, RawSnapshot, Rect, ViewportSize};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
 use std::ops::Range;
@@ -115,6 +116,37 @@ fn leave_parts(rows: &mut [Row]) {
     }
 }
 
+/// How far the size of a scene may be from the size of the view that holds it.
+const SCENE_FIT: f64 = 1.0;
+
+/// Moves what another process draws in the app, as the share sheet is, to where it shows. The runner lists such a scene
+/// from a corner of its own: the view that fills the one that holds it reads at 0, 0, and all that is in it from there.
+fn place_scenes(rows: &mut [Row]) {
+    // The rows around the current one, and the scenes around it with their depth and how far each is moved.
+    let mut open: Vec<usize> = Vec::new();
+    let mut scenes: Vec<(u32, f64, f64)> = Vec::new();
+    for at in 0..rows.len() {
+        let (depth, listed) = (rows[at].depth, rows[at].rect);
+        while open.pop_if(|last| rows[*last].depth >= depth).is_some() {}
+        while scenes.pop_if(|(scene, ..)| *scene >= depth).is_some() {}
+        let (mut x, mut y) = scenes.last().map_or((0.0, 0.0), |(_, x, y)| (*x, *y));
+        let fills = |holder: &Rect| {
+            let same_size = (holder.width - listed.width).abs() <= SCENE_FIT && (holder.height - listed.height).abs() <= SCENE_FIT;
+            !listed.is_empty() && (listed.x, listed.y) == (0.0, 0.0) && same_size && (holder.x, holder.y) != (x, y)
+        };
+        if let Some(holder) = open.last().map(|holder| rows[*holder].rect).filter(fills) {
+            (x, y) = (holder.x, holder.y);
+            scenes.push((depth, x, y));
+        }
+        // A row that the runner gave no frame keeps none.
+        if listed != Rect::default() {
+            rows[at].rect.x += x;
+            rows[at].rect.y += y;
+        }
+        open.push(at);
+    }
+}
+
 /// A popover that hides the screen it opened on from VoiceOver, as the calendar of a compact date picker does. UIKit lists
 /// it alone then, with a button around it that dismisses it. A sheet has a view there that dims, and is larger than the
 /// screen.
@@ -153,6 +185,41 @@ fn in_view(rows: &[Row], screen: Rect, panel: Rect) -> Vec<bool> {
         open.push(at);
     }
     kept
+}
+
+/// What the runner answers to `elements_at`: for each point the element that accessibility finds there, as `[type, x, y,
+/// width, height, identifier, label]`, null where it finds nothing, or false where it did not answer. All of it is null
+/// when the runner cannot ask.
+#[derive(Debug, Deserialize)]
+pub struct Hits(Option<Vec<Option<Hit>>>);
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Hit {
+    Element(u32, Option<f64>, Option<f64>, Option<f64>, Option<f64>, String, String),
+    /// Whether accessibility answered. The runner says so only where it did not.
+    Answered(bool),
+}
+
+/// What accessibility finds at a point, which may be nothing, or no answer.
+pub type Answer = Option<Option<RawNode>>;
+
+impl Hits {
+    /// The answer for each of the `asked` points, with an element as a node of a tree would read.
+    pub fn into_answers(self, asked: usize) -> Vec<Answer> {
+        let text = |text: String| (!text.is_empty()).then_some(text);
+        let read = |hit: Option<Hit>| match hit {
+            None => Some(None),
+            Some(Hit::Answered(answered)) => answered.then_some(None),
+            Some(Hit::Element(kind, x, y, width, height, identifier, label)) => {
+                let rect = x.zip(y).zip(width.zip(height)).map(|((x, y), (width, height))| Rect { x, y, width, height }).unwrap_or_default();
+                Some(Some(node(0, Row { kind, rect, texts: [text(identifier), text(label), None, None], ..Row::default() })))
+            }
+        };
+        let mut answers: Vec<Answer> = self.0.unwrap_or_default().into_iter().map(read).collect();
+        answers.resize(asked, None);
+        answers
+    }
 }
 
 pub fn takes_text(role: &str) -> bool {
@@ -314,6 +381,7 @@ impl Capture {
         let screen = viewport.rect();
         let around = self.nodes.iter_mut().filter(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED));
         around.for_each(|row| row.rect = row.rect.clip(&screen));
+        place_scenes(&mut self.nodes);
         leave_parts(&mut self.nodes);
         let mut nodes: Vec<RawNode> = self.nodes.into_iter().enumerate().map(|(index, row)| node(index, row)).collect();
         let ends = subtree_ends(&nodes);
@@ -460,7 +528,7 @@ fn scroll_bar(node: &RawNode) -> Option<ScrollBar> {
     Some(ScrollBar { vertical: height > width, position, pages: pages.parse().ok()? })
 }
 
-/// Marks what a tap at its own center reaches.
+/// Marks what a tap reaches, at its center or on the part of it that shows.
 fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, keyboard: KeyboardInfo, behind_popover: &Range<usize>) {
     let alert = alert(nodes).map(|at| at..ends[at]);
     let bars: Vec<Bar> = (0..nodes.len()).filter_map(|at| Bar::at(nodes, ends, at, viewport)).collect();
@@ -470,9 +538,11 @@ fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, 
         while around.last().is_some_and(|(outer, ..)| *outer >= node.depth) {
             around.pop();
         }
+        let shown = shown_part(node.rect, viewport, &around);
+        let tap = shown.map_or(node.rect.center(), |shown| shown.center());
+        let under = is_under(node, at, !around.is_empty(), tap, keyboard, &bars);
         let behind_alert = alert.as_ref().is_some_and(|alert| !alert.contains(&at));
-        let shown = is_shown_at(node, at, node.rect.center(), (viewport, keyboard), &bars, &around);
-        node.hittable = node.enabled && shown && !behind_alert && !behind_popover.contains(&at);
+        node.hittable = node.enabled && shown.is_some() && !under && !behind_alert && !behind_popover.contains(&at);
         if node.scrollable && !node.rect.is_empty() {
             around.push((node.depth, node.rect, !node.overflows));
         }
@@ -482,24 +552,205 @@ fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, 
 /// A scroller around a node: its depth, its frame, and whether it clips to its bounds.
 type Scroller = (u32, Rect, bool);
 
-/// Whether a point of the node at `at` is on the screen with nothing of the screen's own over it: not the keyboard, nor a
-/// bar its scroller slides under, nor the edge of a scroller that cuts it off.
-fn is_shown_at(node: &RawNode, at: usize, point: Point, (viewport, keyboard): (ViewportSize, KeyboardInfo), bars: &[Bar], around: &[Scroller]) -> bool {
-    let under_keyboard = matches!(keyboard, KeyboardInfo::Visible { frame } if !node.on_keyboard && frame.contains(point));
-    let under_bar = !around.is_empty() && bars.iter().any(|bar| bar.covers(at, point));
-    let shown = !node.rect.is_empty() && viewport.contains(point) && around.iter().all(|(_, frame, clips)| !*clips || frame.contains(point));
-    shown && !under_keyboard && !under_bar
+/// What a tap aims at the middle of: the node, or the part of it that shows when the edge of the screen or of a scroller
+/// around it cuts its center off. Nothing when too little of it shows.
+fn shown_part(rect: Rect, viewport: ViewportSize, around: &[Scroller]) -> Option<Rect> {
+    let clip = shown_through(viewport, around);
+    if rect.is_empty() || clip.contains(rect.center()) {
+        return Some(rect).filter(|rect| !rect.is_empty());
+    }
+    Some(clip.clip(&rect)).filter(|shown| shown.width >= ios_tree::CLEAR_PART && shown.height >= ios_tree::CLEAR_PART)
 }
 
-/// Whether a tap at `point` reaches the node at `at` as one at its center does. One that never stops is touched ahead of
-/// where it was read, and `hittable` says of its center alone that nothing is over it.
+/// The part of the screen that shows what is in the scrollers `around` it: what none of those that clip cuts off.
+fn shown_through(viewport: ViewportSize, around: &[Scroller]) -> Rect {
+    around.iter().filter(|(.., clips)| *clips).fold(viewport.rect(), |clip, (_, frame, _)| clip.clip(frame))
+}
+
+/// Whether the keyboard takes a tap at `tap` that is meant for the node at `at`, or a bar that the node slides under in
+/// its scroller does.
+fn is_under(node: &RawNode, at: usize, in_scroller: bool, tap: Point, keyboard: KeyboardInfo, bars: &[Bar]) -> bool {
+    let under_keyboard = matches!(keyboard, KeyboardInfo::Visible { frame } if !node.on_keyboard && frame.contains(tap));
+    under_keyboard || in_scroller && bars.iter().any(|bar| bar.covers(at, tap))
+}
+
+/// The scrollers around the node at `at`.
+fn scrollers_around(nodes: &[RawNode], at: usize) -> Vec<Scroller> {
+    let mut around: Vec<Scroller> = Vec::new();
+    for node in &nodes[..at] {
+        while around.last().is_some_and(|(outer, ..)| *outer >= node.depth) {
+            around.pop();
+        }
+        if node.scrollable && !node.rect.is_empty() {
+            around.push((node.depth, node.rect, !node.overflows));
+        }
+    }
+    around.retain(|(outer, ..)| *outer < nodes[at].depth);
+    around
+}
+
+/// Where a tap on the node at `at` goes, which is where `mark_hittable` found that one reaches it.
+pub fn tap_point(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Point {
+    shown_part(nodes[at].rect, viewport, &scrollers_around(nodes, at)).unwrap_or(nodes[at].rect).center()
+}
+
+/// Whether a tap at `point` goes to the node at `at` of a screen, by what `mark_hittable` goes by at the point it marks:
+/// the screen and the scrollers that cut the node off, the keyboard, and a bar over its scroller. What it marked holds for
+/// that point, and a node that never stops is touched ahead of it.
 pub fn takes_tap_at(screen: &RawSnapshot, at: usize, point: Point) -> bool {
     let nodes = &screen.nodes;
     let ends = subtree_ends(nodes);
     let bars: Vec<Bar> = (0..nodes.len()).filter_map(|bar| Bar::at(nodes, &ends, bar, screen.viewport)).collect();
-    let scrolls = |outer: &usize| ends[*outer] > at && nodes[*outer].scrollable && !nodes[*outer].rect.is_empty();
-    let around: Vec<Scroller> = (0..at).filter(scrolls).map(|outer| (nodes[outer].depth, nodes[outer].rect, !nodes[outer].overflows)).collect();
-    nodes[at].hittable && is_shown_at(&nodes[at], at, point, (screen.viewport, screen.keyboard), &bars, &around)
+    let around = scrollers_around(nodes, at);
+    shown_through(screen.viewport, &around).contains(point) && !is_under(&nodes[at], at, !around.is_empty(), point, screen.keyboard, &bars)
+}
+
+/// Whether a node has a name, or takes a tap itself: one that accessibility can be asked about, unlike a view that only
+/// holds others, which the runner lists and accessibility does not find.
+fn is_named(node: &RawNode) -> bool {
+    node.label.is_some() || takes_text(&node.role) || matches!(node.role.as_str(), "Button" | "Link" | "Switch" | "Toggle" | "CheckBox" | "RadioButton")
+}
+
+/// Whether a node of the tree is an element that was read alone.
+fn is_same(node: &RawNode, hit: &RawNode) -> bool {
+    node.role == hit.role && node.identifier == hit.identifier && node.label == hit.label && in_place(&node.rect, &hit.rect)
+}
+
+fn found(nodes: &[RawNode], ends: &[usize], at: usize, hit: Option<&RawNode>) -> Found {
+    // Nothing is found where a view that is no element lies over the node, as the bar that SwiftUI pins over a list.
+    let Some(hit) = hit else { return Found::Other };
+    let mut places: Vec<usize> = (0..nodes.len()).filter(|place| is_same(&nodes[*place], hit)).collect();
+    if places.is_empty() && hit.role == "StaticText" {
+        // The runner lists a button without the text in it, and that text is what accessibility finds on the button.
+        let holds = |node: &&RawNode| {
+            let names = hit.label.as_ref().zip(node.label.as_ref()).is_some_and(|(text, label)| label.contains(text.as_str()));
+            names && in_place(&node.rect.clip(&hit.rect), &hit.rect)
+        };
+        let innermost = nodes.iter().filter(holds).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
+        places.extend(innermost.map(|node| node.index as usize));
+    }
+    if places.iter().any(|place| (at..ends[at]).contains(place)) {
+        return Found::Own;
+    }
+    let node = &nodes[at];
+    // A text is found for each link in it, and is listed beside them.
+    let reads_out = |holder: &RawNode| {
+        let names = node.label.as_ref().zip(holder.label.as_ref()).is_some_and(|(label, whole)| whole.contains(label.as_str()));
+        names && in_place(&holder.rect.clip(&node.rect), &node.rect)
+    };
+    let holds = |place: &usize| (*place < at && ends[*place] > at) || reads_out(&nodes[*place]);
+    if places.is_empty() || places.iter().any(holds) { Found::Around } else { Found::Other }
+}
+
+/// Where a tap reaches a node that reads as clear, by what accessibility finds on it: see `ios_tree::reached`. `hit` asks
+/// the runner about points, and has an answer for each. A page is left as it is: WebKit places its elements by
+/// rules of its own. So is a node of another app, such as a banner or the browser that a service draws inside the app:
+/// what is found there is compared with the tree of the app in front.
+///
+/// A view without a name is no element, and accessibility finds what it is in, so it is left as it is too. Unless it was
+/// looked for in an element, the one at `holder`, as the box of a checkbox is: a tap on it is for that element, and reaches
+/// it where that element is found.
+pub fn reached<Hit>(nodes: &[RawNode], at: usize, holder: Option<usize>, tap: Point, viewport: ViewportSize, hit: Hit) -> Outcome<Option<Point>>
+where
+    Hit: FnMut(&[Point]) -> Outcome<Vec<Answer>>,
+{
+    let node = &nodes[at];
+    let ends = subtree_ends(nodes);
+    let in_page = nodes[..at].iter().zip(&ends).any(|(holder, end)| *end > at && holder.role == "WebView");
+    let asked = if is_named(node) { Some(at) } else { holder.filter(|holder| is_named(&nodes[*holder])) };
+    let Some(asked) = asked.filter(|_| !(node.on_keyboard || in_page || node.bundle_id.is_some())) else { return Ok(Some(tap)) };
+    ios_tree::reached(viewport.rect().clip(&node.rect), tap, &mut Asking { nodes, ends, at: asked, hit })
+}
+
+/// Asks the runner about the node at `at`.
+struct Asking<'a, Hit> {
+    nodes: &'a [RawNode],
+    ends: Vec<usize>,
+    at: usize,
+    hit: Hit,
+}
+
+impl<Hit: FnMut(&[Point]) -> Outcome<Vec<Answer>>> Asked for Asking<'_, Hit> {
+    fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
+        let answers = (self.hit)(points)?;
+        let read = |answer: &Answer| answer.as_ref().map_or(Found::Unread, |hit| found(self.nodes, &self.ends, self.at, hit.as_ref()));
+        Ok(answers.iter().map(read).collect())
+    }
+
+    /// A part of the scroller that accessibility finds where the node is too says that it is the one in front.
+    fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>> {
+        let Self { nodes, ends, at, hit } = self;
+        let frame = nodes[*at].rect;
+        for (place, scroller) in nodes.iter().enumerate() {
+            let is_apart = !(place..ends[place]).contains(at) && !(*at..ends[*at]).contains(&place);
+            if !(is_apart && scroller.scrollable && scroller.rect.contains(tap)) {
+                continue;
+            }
+            let tells =
+                |part: &&RawNode| !part.rect.is_empty() && is_named(part) && frame.contains(part.rect.center()) && scroller.rect.contains(part.rect.center());
+            let Some(part) = nodes[place + 1..ends[place]].iter().find(tells) else { continue };
+            let found = hit(&[part.rect.center()])?.into_iter().next().flatten().flatten();
+            if found.is_some_and(|found| nodes[place..ends[place]].iter().any(|part| is_same(part, &found))) {
+                return Ok(Some(scroller.rect));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// How many nodes outside a view they are in are asked about in one read. Each costs some 8 ms in every read, so there is
+/// a limit. The rest stay as they were read, which is visible, and the order of the tree decides which they are. So the
+/// limit is well above the four that the fullest screen of the benchmark has.
+const MAX_OUTSIDE_PROBES: usize = 16;
+
+/// The nodes with a name that lie wholly outside a view they are in, on the screen. UIKit lists such a node the same
+/// whether that view cuts it off or lets it show, and only what accessibility finds where it lies tells the two apart.
+///
+/// A node of a page is left out, as it is where a tap asks: see `reached`. A page has many that lie outside what holds
+/// them, and they would take every turn there is.
+pub fn outside_candidates(nodes: &[RawNode], viewport: ViewportSize) -> Vec<usize> {
+    let screen = viewport.rect();
+    let mut open: Vec<usize> = Vec::new();
+    let mut candidates = Vec::new();
+    for (at, node) in nodes.iter().enumerate() {
+        while open.pop_if(|last| nodes[*last].depth >= node.depth).is_some() {}
+        let is_outside = |holder: &usize| !nodes[*holder].rect.is_empty() && !nodes[*holder].rect.overlaps(&node.rect);
+        let in_page = open.iter().any(|holder| nodes[*holder].role == "WebView");
+        let asked = is_named(node) && !in_page && !node.invisible && !node.on_keyboard && node.bundle_id.is_none() && screen.contains(node.rect.center());
+        if asked && open.iter().any(is_outside) && candidates.len() < MAX_OUTSIDE_PROBES {
+            candidates.push(at);
+        }
+        open.push(at);
+    }
+    candidates
+}
+
+/// Takes off the screen each of `candidates` where accessibility finds something else, and not what the node is in: a view
+/// cuts it off whole, so nothing of it shows though its frame is on the screen.
+///
+/// What is in such a node goes with it, since nothing of it was asked about. A node in it that was asked about tells of
+/// its own place, and the middle of the node around it tells nothing of that place: a badge may lie there, over a menu
+/// that shows. So one that is found where it lies is put back as it was read, with what is in it, and each node around it
+/// shows again, as one does that still shows a child. A node that something else was found on takes no tap for that.
+pub fn hide_cut_off(nodes: &mut [RawNode], candidates: &[usize], hits: &[Option<RawNode>]) {
+    let ends = subtree_ends(nodes);
+    let read: Vec<(bool, bool)> = nodes.iter().map(|node| (node.invisible, node.hittable)).collect();
+    // A node comes after each node around it, so what was found on it is the last word on it.
+    for (at, hit) in candidates.iter().zip(hits) {
+        let Some(hit) = hit else { continue };
+        match found(nodes, &ends, *at, Some(hit)) {
+            Found::Other => nodes[*at..ends[*at]].iter_mut().for_each(|node| (node.invisible, node.hittable) = (true, false)),
+            Found::Own => {
+                for place in *at..ends[*at] {
+                    (nodes[place].invisible, nodes[place].hittable) = read[place];
+                }
+                for around in (0..*at).filter(|around| ends[*around] > *at) {
+                    nodes[around].invisible = read[around].0;
+                }
+            }
+            Found::Around | Found::Unread => {}
+        }
+    }
 }
 
 /// Marks what is wholly scrolled away or off the screen, since iOS does not say so. What still shows a child is not.
@@ -595,9 +846,7 @@ pub fn over(app: Option<RawSnapshot>, mut system: RawSnapshot, alert: usize) -> 
 fn under_service(mut app: RawSnapshot, mut service: RawSnapshot) -> RawSnapshot {
     let owner = service.app_bundle_id.take();
     let windows: Vec<Rect> = service.nodes.iter().filter(|node| node.depth == 1 && !node.rect.is_empty()).map(|node| node.rect).collect();
-    for node in &mut app.nodes {
-        node.hittable &= !windows.iter().any(|window| window.contains(node.rect.center()));
-    }
+    leave_under(&mut app.nodes, app.viewport, |tap| windows.iter().any(|window| window.contains(tap)));
     app.nodes.extend(service.nodes.into_iter().skip(1).map(|node| RawNode { bundle_id: owner.clone(), ..node }));
     number(&mut app.nodes);
     app.truncated |= service.truncated;
@@ -639,11 +888,20 @@ pub fn is_on_banner(screen: &RawSnapshot, point: Point) -> bool {
 }
 
 /// Lists a banner in the window of the app that it is drawn over. It takes the touches where it is.
-pub fn under_banner(nodes: &mut Vec<RawNode>, mut banner: Vec<RawNode>) {
+pub fn under_banner(nodes: &mut Vec<RawNode>, viewport: ViewportSize, mut banner: Vec<RawNode>) {
     let Some(rect) = banner.first().map(|node| node.rect) else { return };
-    nodes.iter_mut().filter(|node| rect.contains(node.rect.center())).for_each(|node| node.hittable = false);
+    leave_under(nodes, viewport, |tap| rect.contains(tap));
     nodes.append(&mut banner);
     number(nodes);
+}
+
+/// Takes the tap from each node that reads as clear where `covers` says something of another process is drawn. That is
+/// asked of the point that a tap goes to, which is not the middle of a node that an edge cuts off: its middle can lie
+/// outside the screen and what shows of it under the cover.
+fn leave_under(nodes: &mut [RawNode], viewport: ViewportSize, covers: impl Fn(Point) -> bool) {
+    for at in 0..nodes.len() {
+        nodes[at].hittable = nodes[at].hittable && !covers(tap_point(nodes, at, viewport));
+    }
 }
 
 /// Leaves out what only holds text or layout. The nodes that stay close up, so each is under the nearest one that also stayed.
@@ -761,6 +1019,44 @@ mod tests {
         );
         assert_eq!(read.nodes[1].rect, Rect { x: 0.0, y: 0.0, width: 400.0, height: 800.0 });
         assert_eq!(read.nodes[3].rect, Rect { x: 20.0, y: 500.0, width: 300.0, height: 40.0 });
+    }
+
+    /// As an iPhone 16 with iOS 27.3 lists the share sheet: all that is in it from the corner of the sheet, which is at 9, 465.
+    #[test]
+    fn what_another_process_draws_in_the_app_is_placed_where_it_shows() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 393, 852, "", "Shop"],
+                [1, 4, 0, 0, 0, 393, 852],
+                [2, 1, 0, 0, 0, 393, 852],
+                [3, 1, 0, 0, 0, 393, 852, "PopoverDismissRegion", "dismiss popup"],
+                [3, 18, 0, 9, 465, 375, 378],
+                [4, 1, 0, 9, 465, 375, 378, "ShareSheet.RemoteContainerView"],
+                [5, 1, 0, 0, 0, 375, 378],
+                [6, 1, 0, 0, 0, 375, 378],
+                [7, 1, 0, 105, 48, 245, 20, "LP.CaptionBar.BottomCaption", "Benchmark share text"],
+                [7, 75, 0, 18, 244, 82, 134, "actionGroupCell", "Copy"],
+                [8, 43, 0, 0, 0, 0, 0],
+                [3, 1, 0, 0, 0, 200, 100, "", "In a corner of the screen"]
+            ]),
+        );
+        let placed: Vec<_> = read.nodes[5..].iter().map(|node| (node.rect.x, node.rect.y)).collect();
+        assert_eq!(placed, [(9.0, 465.0), (9.0, 465.0), (9.0, 465.0), (114.0, 513.0), (27.0, 709.0), (0.0, 0.0), (0.0, 0.0)]);
+        assert_eq!(outside_candidates(&read.nodes, read.viewport), [] as [usize; 0], "nothing in the sheet lies outside it");
+    }
+
+    /// A closed section keeps its rows, and each of them is asked about, not the first few in the tree.
+    #[test]
+    fn every_row_outside_the_view_that_holds_it_is_asked_about() {
+        let mut rows = vec![json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), json!([1, 1, 0, 0, 100, 400, 1])];
+        rows.extend((0..6).map(|row| json!([2, 9, 0, 0, 110 + 50 * row, 400, 44, "", format!("row {row}")])));
+        let read = snapshot(1, Value::Array(rows));
+        assert_eq!(outside_candidates(&read.nodes, read.viewport), [2, 3, 4, 5, 6, 7]);
+        // WebKit places the elements of a page by rules of its own, and what is found where one lies is not held against it.
+        let page = json!([[0, 2, 0, 0, 0, 400, 800, "", "Shop"], [1, 58, 0, 0, 0, 400, 800], [2, 1, 0, 0, 100, 400, 1], [3, 9, 0, 0, 110, 400, 44, "", "row"]]);
+        let read = snapshot(1, page);
+        assert_eq!(outside_candidates(&read.nodes, read.viewport), [] as [usize; 0], "no node of a page is asked about");
     }
 
     /// As an iPhone 16 with iOS 27.3 lists the calendar of a compact date picker: alone, and in a read of everything after
@@ -1149,6 +1445,32 @@ mod tests {
         );
         assert_eq!(hittable(&read), ["Row", "Vertical scroll bar, 3 pages", "Back", "In a sheet"]);
         assert_eq!((read.nodes[3].hidden_above, read.nodes[3].hidden_below), (false, true));
+    }
+
+    /// A read marks what a tap reaches at the point it goes to. A node that never stops is touched ahead of that, and all
+    /// that can take a tap from it is asked about for the point ahead: a bar over its scroller, the end of the scroller, and
+    /// the keyboard.
+    #[test]
+    fn a_point_of_a_node_takes_its_tap_only_where_nothing_takes_it_from_the_node() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800],
+                [1, 4, 0, 0, 0, 400, 800],
+                [2, 1, 0, 0, 0, 400, 800],
+                [3, 46, 0, 0, 0, 400, 700],
+                [4, 9, 0, 0, 60, 400, 680, "", "Row"],
+                [3, 21, 0, 0, 0, 400, 100],
+                [4, 9, 0, 0, 40, 60, 40, "", "Back"]
+            ]),
+        );
+        let takes = |read: &RawSnapshot, at: usize, y: f64| takes_tap_at(read, at, Point { x: 200.0, y });
+        assert!(read.nodes[4].hittable && takes(&read, 4, 400.0));
+        assert!(!takes(&read, 4, 80.0), "the bar is over it there");
+        assert!(!takes(&read, 4, 720.0), "its scroller has ended there");
+        let read = snapshot(1, json!([[0, 2, 0, 0, 0, 400, 800], [1, 9, 0, 0, 300, 400, 300, "", "Tall"], [1, 19, 0, 0, 500, 400, 300]]));
+        assert!(read.nodes[1].hittable && takes(&read, 1, 450.0));
+        assert!(!takes(&read, 1, 550.0), "the keyboard is over it there");
     }
 
     #[test]

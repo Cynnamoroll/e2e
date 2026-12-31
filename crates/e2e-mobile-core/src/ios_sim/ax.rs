@@ -7,7 +7,7 @@
 use super::device::{Device, SERVICE_STARTS, TICK, process_name};
 use super::objc::*;
 use super::tree::{
-    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, has_in_front_of_modal, kind, overflow_candidates, proves_overflow,
+    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates, proves_overflow,
     shows_what_is_behind,
 };
 use crate::call::Call;
@@ -30,6 +30,8 @@ mod request {
     pub const APPLICATION: u64 = 1;
     pub const ATTRIBUTE: u64 = 2;
     pub const FRONTMOST: u64 = 4;
+    /// What accessibility finds at a point of the screen.
+    pub const HIT_TEST: u64 = 6;
 }
 const USER_TESTING_SNAPSHOT: u64 = 52;
 
@@ -76,6 +78,10 @@ const BRIDGE_PATIENCE: Duration = Duration::from_secs(2);
 
 /// Shared time budget for optional scroll-overflow visibility probes so a slow probe never discards a read tree.
 const OVERFLOW_BUDGET: Duration = Duration::from_millis(250);
+
+/// How long a read may spend asking what lies where its elements are, which it can do without: a bridge that is slow to
+/// answer would hold every read for `PATIENCE` an element.
+const CUT_OFF_BUDGET: Duration = Duration::from_millis(250);
 
 /// How long a probed overflow result is reused for an unchanged layout before asking UIKit again.
 const OVERFLOW_CACHE_TTL: Duration = Duration::from_secs(1);
@@ -244,6 +250,29 @@ impl Accessibility {
         let all = Extent { max_children: MAX_CHILDREN, behind_modals: true };
         let Some(elements) = self.tree(&app.element, all, call)? else { return Ok(None) };
         self.whole(app, elements, all, call).map(Some)
+    }
+
+    /// The element that accessibility finds at a point of the screen, as VoiceOver does for a finger there. It sees no view
+    /// that is not an element, so a plain view in front of the one it names goes unnoticed.
+    pub fn element_at(&self, point: Point, call: &Call) -> Outcome<Option<Element>> {
+        let display = NSNumber::new_u32(0);
+        let at: Id = guard("naming a point", || Ok(unsafe { msg_send![class(c"NSValue")?, valueWithPoint: NSPoint { x: point.x, y: point.y }] }))?;
+        let Some(found) = self.request(request::HIT_TEST, 0, None, &dict(&[("displayId", &display), ("point", &at)]), call)? else { return Ok(None) };
+        let Some(root) = self.raw_tree(&found, &attribute::ALL, 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
+        guard("reading the element at a point", || {
+            let raw_attributes = as_dict(&root).and_then(|root| root.objectForKey(&self.keys.attributes));
+            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| element(attributes, 0)))
+        })
+    }
+
+    /// Marks the elements that a view they are in cuts off whole, by what accessibility finds where they lie. It can only
+    /// be asked while `element_at` can: see where a tap asks. Once one does not answer, or `CUT_OFF_BUDGET` is spent, all
+    /// of them stay as they were read.
+    pub fn mark_cut_off(&self, list: &mut [Element], call: &Call) -> Outcome<()> {
+        let asking = call.capped(CUT_OFF_BUDGET);
+        let mut is_open = false;
+        mark_cut_off(list, |point| self.element_at(point, &asking).map_err(|_| is_open = true).ok());
+        if is_open { call.check() } else { Ok(()) }
     }
 
     fn whole(&self, app: &App, mut elements: Elements, extent: Extent, call: &Call) -> Outcome<Elements> {
@@ -643,6 +672,8 @@ fn element(attributes: &Dict, depth: u32) -> Element {
         },
         overflows: false,
         system: false,
+        cut_off: false,
+        in_place: false,
     }
 }
 

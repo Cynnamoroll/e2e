@@ -587,6 +587,34 @@ fn a_tap_goes_where_the_element_is_once_it_holds_still() {
     assert_eq!(runner.requests().pop().unwrap(), json!({ "op": "tap", "x": 200.0, "y": 320.0 }));
 }
 
+/// The last row of a list that ends 10 points into it, as the home list of the benchmark app does on an iPhone 16.
+#[test]
+fn a_tap_on_a_row_that_an_edge_cuts_off_goes_to_the_part_that_shows() {
+    let rows = || {
+        vec![json!([2, 46, 0, 0, 100, 400, 700]), json!([3, 9, 0, 0, 790, 400, 44, "about", "About"]), json!([3, 9, 0, 0, 796, 400, 44, "sliver", "Sliver"])]
+    };
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => Answer::Json(screen("com.example.shop", rows())),
+        _ => Answer::Json(Value::Null),
+    });
+    let target = |identifier: &str, label: &str, y: f64| NodeTarget {
+        role: "Button".into(),
+        identifier: Some(identifier.into()),
+        label: Some(label.into()),
+        rect: Rect { x: 0.0, y, width: 400.0, height: 44.0 },
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let mut session = runner.session();
+    session.tap(&TapParams { point: Point { x: 200.0, y: 812.0 }, target: Some(target("about", "About", 790.0)) }, &call(5000)).unwrap();
+    assert_eq!(runner.requests().pop().unwrap(), json!({ "op": "tap", "x": 200.0, "y": 795.0 }));
+    let sliver = session.tap(&TapParams { point: Point { x: 200.0, y: 818.0 }, target: Some(target("sliver", "Sliver", 796.0)) }, &call(600));
+    assert_eq!(sliver.unwrap_err().code, DriverErrorCode::ElementNotActionable, "4 points are too few to aim at");
+}
+
 #[test]
 fn a_program_that_took_the_runners_port_never_sees_the_token() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -699,6 +727,405 @@ fn target(role: &str, identifier: &str, rect: Rect) -> NodeTarget {
         content: None,
         by_identifier: false,
     }
+}
+
+/// Frames like those of the Visibility Edges screen of the benchmark app. A frame cuts its boxes off at 324 points, a pad
+/// lies behind it, and a view lies over one box, of which accessibility finds the text, which the runner does not list. The
+/// tree reads the same for a box that shows and for one that does not.
+#[test]
+fn a_tap_goes_where_accessibility_finds_the_node() {
+    let rows = || {
+        vec![
+            json!([2, 1, 0, 0, 144, 400, 320, "miss-pad", "Miss pad"]),
+            json!([2, 1, 0, 0, 144, 400, 180]),
+            json!([3, 9, 0, 180, 304, 80, 80, "box-quarter", "1/4"]),
+            json!([3, 9, 0, 290, 170, 80, 80, "box-under", "under"]),
+            json!([3, 9, 0, 20, 364, 80, 80, "box-outside", "outside"]),
+            json!([3, 9, 0, 20, 600, 80, 80, "box-nowhere", "nowhere"]),
+            json!([3, 1, 0, 280, 160, 100, 100, "cover", "Cover"]),
+            json!([2, 48, 0, 12, 500.67, 300, 48, "", "Agree to the Terms and the Privacy Policy."]),
+            json!([2, 42, 0, 129.09, 524.67, 99.02, 24, "", "Privacy Policy"]),
+        ]
+    };
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => Answer::Json(screen("com.example.shop", rows())),
+        Some("elements_at") => {
+            let found = |point: &[Value]| match (point[0].as_f64().unwrap(), point[1].as_f64().unwrap()) {
+                (280.0..380.0, 160.0..260.0) => json!([48, 310, 200, 40, 16, "", "Cover"]),
+                (180.0..260.0, 304.0..324.0) => json!([9, 180, 304, 80, 80, "box-quarter", "1/4"]),
+                (_, 144.0..464.0) => json!([1, 0, 144, 400, 320, "miss-pad", "Miss pad"]),
+                (_, 500.0..549.0) => json!([48, 12, 500.67, 300, 48, "", "Agree to the Terms and the Privacy Policy."]),
+                _ => Value::Null,
+            };
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(found).collect())
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let tap = |identifier: &str, label: &str, x: f64, y: f64| {
+        let named = NodeTarget { label: Some(label.into()), ..target("Button", identifier, Rect { x, y, width: 80.0, height: 80.0 }) };
+        TapParams { point: Point { x: x + 40.0, y: y + 40.0 }, target: Some(named) }
+    };
+    session.tap(&tap("box-quarter", "1/4", 180.0, 304.0), &call(5000)).unwrap();
+    assert_eq!(runner.requests().pop().unwrap(), json!({ "op": "tap", "x": 220.0, "y": 312.0 }), "the middle of the part that the frame lets show");
+    let link =
+        NodeTarget { label: Some("Privacy Policy".into()), identifier: None, ..target("Link", "", Rect { x: 129.09, y: 524.67, width: 99.02, height: 24.0 }) };
+    session.tap(&TapParams { point: Point { x: 178.6, y: 536.67 }, target: Some(link) }, &call(5000)).unwrap();
+    assert_eq!(runner.requests().pop().unwrap(), json!({ "op": "tap", "x": 178.6, "y": 536.67 }), "a link in a text, for which the text is found");
+    let under = session.tap(&tap("box-under", "under", 290.0, 170.0), &call(600)).unwrap_err();
+    assert_eq!((under.code, under.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert_eq!(under.message, "tap: something covers the element");
+    let fill_under = FillParams { target: tap("box-under", "under", 290.0, 170.0).target, ..fill("new") };
+    assert_eq!(session.fill(&fill_under, &call(600)).unwrap_err().message, under.message, "a fill is aimed as a tap is");
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let outside = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("box-outside")).unwrap();
+    assert!(outside.invisible && !outside.hittable, "the pad is found where the box would be");
+    let hidden: Vec<_> = shown.nodes.iter().filter(|node| node.role == "Button" && node.invisible).filter_map(|node| node.identifier.as_deref()).collect();
+    assert_eq!(hidden, ["box-outside"], "a box where nothing is found is under a view that is no element, and shows as far as that tells");
+}
+
+/// The runner gives the points of one request two seconds between them, and answers nothing when they run out. Five points
+/// found the cover by then, so the 25 that went unanswered do not say that the node is clear.
+#[test]
+fn points_that_go_unanswered_after_a_cover_was_found_leave_the_node_covered_until_the_next_look() {
+    let mut grids = 0;
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => {
+            let rows = vec![json!([2, 9, 0, 290, 170, 80, 80, "box-under", "under"]), json!([2, 1, 0, 280, 160, 70, 100, "cover", "Cover"])];
+            Answer::Json(screen("com.example.shop", rows))
+        }
+        Some("elements_at") => {
+            let points = request["points"].as_array().unwrap();
+            grids += usize::from(points.len() == 50);
+            if points.len() == 50 && grids == 1 {
+                return Answer::Json(Value::Null);
+            }
+            let found = |point: &[Value]| match point[0].as_f64().unwrap() {
+                ..350.0 => json!([1, 280, 160, 70, 100, "cover", "Cover"]),
+                _ => json!([9, 290, 170, 80, 80, "box-under", "under"]),
+            };
+            Answer::Json(points.chunks(2).map(found).collect())
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let under = NodeTarget { label: Some("under".into()), ..target("Button", "box-under", Rect { x: 290.0, y: 170.0, width: 80.0, height: 80.0 }) };
+    runner.session().tap(&TapParams { point: Point { x: 330.0, y: 210.0 }, target: Some(under) }, &call(5000)).unwrap();
+    let requests = runner.requests();
+    let asked: Vec<usize> =
+        requests.iter().filter(|request| request["op"] == "elements_at").map(|request| request["points"].as_array().unwrap().len() / 2).collect();
+    assert_eq!(asked, [5, 25, 5, 25], "the second look asks again");
+    assert_eq!(requests.last().unwrap(), &json!({ "op": "tap", "x": 362.0, "y": 210.0 }), "the part beside the cover");
+}
+
+/// The cover is found at the point of the tap, and a read at a point beside it fails, or is left out for want of a
+/// deadline. The answer that did come still says that the node is covered there.
+#[test]
+fn a_read_that_fails_after_a_cover_was_found_does_not_send_the_tap_to_the_cover() {
+    let tapped = |cover_width: f64| {
+        let runner = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("snapshot") => {
+                let rows = vec![json!([2, 9, 0, 290, 170, 80, 80, "box-under", "under"]), json!([2, 1, 0, 280, 160, cover_width, 100, "cover", "Cover"])];
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            Some("elements_at") => {
+                let found = |(at, point): (usize, &[Value])| match point[0].as_f64().unwrap() {
+                    _ if at % 5 == 1 => json!(false),
+                    x if x < 280.0 + cover_width => json!([1, 280, 160, cover_width, 100, "cover", "Cover"]),
+                    _ => json!([9, 290, 170, 80, 80, "box-under", "under"]),
+                };
+                Answer::Json(request["points"].as_array().unwrap().chunks(2).enumerate().map(found).collect())
+            }
+            _ => Answer::Json(Value::Null),
+        });
+        let under = NodeTarget { label: Some("under".into()), ..target("Button", "box-under", Rect { x: 290.0, y: 170.0, width: 80.0, height: 80.0 }) };
+        let outcome = runner.session().tap(&TapParams { point: Point { x: 330.0, y: 210.0 }, target: Some(under) }, &call(600));
+        (outcome.map_err(|failure| failure.message), taps(&runner))
+    };
+    assert_eq!(tapped(70.0), (Ok(()), vec![(362.0, 210.0)]), "the part beside the cover");
+    assert_eq!(tapped(100.0), (Err("tap: something covers the element".to_owned()), vec![]), "the cover is all over it");
+}
+
+/// The badge is found on the menu, and the row in it that shows could not be read. Hidden by the one answer, the row would
+/// go with the menu.
+#[test]
+fn a_node_is_hidden_only_once_each_one_that_was_asked_about_has_an_answer() {
+    let shows = |row: Value| {
+        let runner = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("snapshot") => {
+                let rows = vec![
+                    json!([2, 1, 0, 20, 100, 200, 44]),
+                    json!([3, 1, 0, 20, 150, 200, 220, "menu", "Menu"]),
+                    json!([4, 9, 0, 20, 150, 200, 44, "row", "Alpha"]),
+                    json!([2, 1, 0, 100, 250, 40, 20, "badge", "Badge"]),
+                ];
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            Some("elements_at") => Answer::Json(json!([[1, 100, 250, 40, 20, "badge", "Badge"], row.clone()])),
+            _ => Answer::Json(Value::Null),
+        });
+        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let asked = runner.requests().iter().filter(|request| request["op"] == "elements_at").count();
+        (asked, shown.nodes[3..5].iter().map(|node| !node.invisible).collect::<Vec<_>>())
+    };
+    assert_eq!(shows(json!(false)), (1, vec![true, true]));
+    assert_eq!(shows(json!([1, 100, 250, 40, 20, "badge", "Badge"])), (1, vec![false, false]), "both have an answer");
+}
+
+/// Both questions of the first look found the cover all over the node. A question that goes unanswered after that, for
+/// a read that failed or ran out of time, does not say that the cover has gone.
+#[test]
+fn a_question_that_goes_unanswered_leaves_a_node_under_what_was_found_all_over_it() {
+    let mut asked = 0;
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => {
+            let rows = vec![json!([2, 9, 0, 290, 170, 80, 80, "box-under", "under"]), json!([2, 1, 0, 280, 160, 100, 100, "cover", "Cover"])];
+            Answer::Json(screen("com.example.shop", rows))
+        }
+        Some("elements_at") => {
+            asked += 1;
+            if asked > 2 {
+                return Answer::Json(Value::Null);
+            }
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 280, 160, 100, 100, "cover", "Cover"])).collect())
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let under = NodeTarget { label: Some("under".into()), ..target("Button", "box-under", Rect { x: 290.0, y: 170.0, width: 80.0, height: 80.0 }) };
+    let tapped = runner.session().tap(&TapParams { point: Point { x: 330.0, y: 210.0 }, target: Some(under) }, &call(600));
+    let requests = runner.requests();
+    let sent: Vec<&Value> = requests.iter().filter(|request| request["op"] == "tap").collect();
+    assert_eq!((tapped.map_err(|failure| failure.message), sent), (Err("tap: something covers the element".to_owned()), vec![]));
+    assert!(requests.iter().filter(|request| request["op"] == "elements_at").count() > 2, "it was asked again");
+}
+
+/// A point is asked about as the app has it, which is as the screen has it only while the phone stands upright, and the
+/// frames of the home screen are turned once read. What accessibility would answer there says nothing of the node.
+#[test]
+fn accessibility_is_asked_about_no_point_on_the_home_screen_or_with_the_phone_on_its_side() {
+    let rows = || {
+        vec![
+            json!([2, 1, 0, 0, 100, 300, 100]),
+            json!([3, 9, 0, 20, 300, 80, 80, "box-outside", "outside"]),
+            json!([2, 1, 0, 0, 250, 300, 200, "miss-pad", "Miss pad"]),
+        ]
+    };
+    let read = |app: &'static str, orientation: u8| {
+        let runner = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("snapshot") => {
+                let mut read = screen(app, rows());
+                read["orientation"] = json!(orientation);
+                Answer::Json(read)
+            }
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": app, "pid": 1 })),
+            // Where the node lies, the pad on the home screen, and with the phone on its side nothing at all.
+            Some("elements_at") if orientation == 1 => {
+                Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 0, 250, 300, 200, "miss-pad", "Miss pad"])).collect())
+            }
+            Some("elements_at") => Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| Value::Null).collect()),
+            _ => Answer::Json(Value::Null),
+        });
+        let mut session = runner.session();
+        let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let outside = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("box-outside")).unwrap().clone();
+        let named = NodeTarget { label: outside.label.clone(), ..target("Button", "box-outside", outside.rect) };
+        let tapped = session.tap(&TapParams { point: outside.rect.center(), target: Some(named) }, &call(600)).map_err(|failure| failure.message);
+        let asked = runner.requests().iter().filter(|request| request["op"] == "elements_at").count();
+        (outside.invisible, tapped, asked)
+    };
+    assert_eq!(read("com.apple.springboard", 1), (false, Ok(()), 0), "the home screen");
+    assert_eq!(read("com.example.shop", 3), (false, Ok(()), 0), "on its side");
+    let upright = read("com.example.shop", 1);
+    assert!(upright.0 && upright.2 > 0, "upright, the app is asked, and the node that the pad is found on is cut off: {upright:?}");
+}
+
+/// A menu opens below the view that holds it, which does not clip, and a badge lies over the middle of the menu. The badge
+/// is all that the middle tells of, so each row that accessibility finds where it lies shows. One that the badge is found
+/// on does not, and neither does one where the app behind the menu is found. A panel that a view does cut off holds
+/// nothing with a name, and stays hidden whole.
+#[test]
+fn a_node_that_is_found_where_it_lies_shows_in_a_view_that_something_is_found_on() {
+    let runner = Runner::start(|request, _| match request["op"].as_str() {
+        Some("snapshot") => {
+            let rows = vec![
+                json!([2, 1, 0, 0, 560, 400, 240, "pad", "Pad"]),
+                json!([2, 1, 0, 20, 100, 200, 44]),
+                json!([3, 1, 0, 20, 150, 200, 220, "menu", "Menu"]),
+                json!([4, 1, 0, 20, 150, 200, 220]),
+                json!([4, 9, 0, 20, 150, 200, 44, "row-a", "Alpha"]),
+                json!([5, 1, 0, 30, 160, 24, 24]),
+                json!([4, 9, 0, 20, 238, 200, 44, "row-b", "Beta"]),
+                json!([4, 9, 0, 20, 282, 200, 44, "row-c", "Gamma"]),
+                json!([4, 9, 0, 20, 326, 200, 44, "row-d", "Delta"]),
+                json!([2, 1, 0, 20, 510, 200, 44]),
+                json!([3, 1, 0, 20, 570, 200, 88, "closed", "Closed"]),
+                json!([4, 1, 0, 20, 570, 200, 44]),
+                json!([2, 1, 0, 100, 250, 40, 20, "badge", "Badge"]),
+            ];
+            Answer::Json(screen("com.example.shop", rows))
+        }
+        Some("elements_at") => {
+            let found = |point: &[Value]| match point[1].as_f64().unwrap() {
+                150.0..194.0 => json!([9, 20, 150, 200, 44, "row-a", "Alpha"]),
+                250.0..270.0 => json!([1, 100, 250, 40, 20, "badge", "Badge"]),
+                282.0..326.0 => json!([9, 20, 282, 200, 44, "row-c", "Gamma"]),
+                326.0..370.0 => json!([2, 0, 0, 400, 800, "", "Shop"]),
+                560.0..800.0 => json!([1, 0, 560, 400, 240, "pad", "Pad"]),
+                _ => Value::Null,
+            };
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(found).collect())
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let read = |from: usize, to: usize| shown.nodes[from..to].iter().map(|node| (!node.invisible, node.hittable)).collect::<Vec<_>>();
+    assert_eq!(read(4, 6), [(true, false), (false, false)], "the menu shows and takes no tap, and what has no name in it stays hidden");
+    assert_eq!(read(6, 8), [(true, true), (true, true)], "the row that is found, with what it holds");
+    assert_eq!(read(8, 11), [(false, false), (true, true), (false, false)], "under the badge, found, and where the app is found");
+    assert_eq!(read(12, 14), [(false, false), (false, false)], "nothing of the panel that is cut off shows");
+}
+
+/// A node that was found under something once may take no tap for another reason by the time the call runs out.
+#[test]
+fn a_node_that_was_covered_once_fails_for_what_keeps_it_from_a_tap_at_the_end() {
+    let refused_as = |then: Value| {
+        let mut asked = false;
+        let runner = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("snapshot") if asked => Answer::Json(screen("com.example.shop", vec![then.clone()])),
+            Some("snapshot") => {
+                let rows = vec![json!([2, 9, 0, 290, 170, 80, 80, "box-under", "under"]), json!([2, 1, 0, 280, 160, 100, 100, "cover", "Cover"])];
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            Some("elements_at") => {
+                asked = true;
+                Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 280, 160, 100, 100, "cover", "Cover"])).collect())
+            }
+            _ => Answer::Json(Value::Null),
+        });
+        let under = NodeTarget { label: Some("under".into()), ..target("Button", "box-under", Rect { x: 290.0, y: 170.0, width: 80.0, height: 80.0 }) };
+        let failure = runner.session().tap(&TapParams { point: Point { x: 330.0, y: 210.0 }, target: Some(under) }, &call(1000)).unwrap_err();
+        assert!(runner.requests().iter().all(|request| request["op"] != "tap"));
+        failure.message
+    };
+    assert_eq!(refused_as(json!([2, 9, 1, 290, 170, 80, 80, "box-under", "under"])), "tap: the element is disabled");
+    assert_eq!(refused_as(json!([2, 9, 0, 290, 900, 80, 80, "box-under", "under"])), "tap: the element is off the screen");
+}
+
+/// The box of a checkbox is a view without a name. Accessibility finds the checkbox where it is, and nothing under a view
+/// that is no element, which is where the checkbox alone is refused.
+#[test]
+fn a_tap_on_the_box_of_a_checkbox_goes_where_accessibility_finds_the_checkbox() {
+    let covered = Arc::new(AtomicBool::new(false));
+    let is_covered = covered.clone();
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => {
+            Answer::Json(screen("com.example.shop", vec![json!([2, 1, 0, 12, 318, 300, 44, "agree", "Accept the terms"]), json!([3, 1, 0, 12, 328, 24, 24])]))
+        }
+        Some("elements_at") if is_covered.load(Ordering::SeqCst) => {
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| Value::Null).collect())
+        }
+        Some("elements_at") => {
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 12, 318, 300, 44, "agree", "Accept the terms"])).collect())
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let checkbox = NodeTargetParent {
+        role: "Other".into(),
+        identifier: Some("agree".into()),
+        label: Some("Accept the terms".into()),
+        by_identifier: false,
+        content: None,
+    };
+    let target = NodeTarget { identifier: None, parent: Some(checkbox), ..target("Other", "", Rect { x: 12.0, y: 328.0, width: 24.0, height: 24.0 }) };
+    let tap = TapParams { point: Point { x: 24.0, y: 340.0 }, target: Some(target) };
+    let mut session = runner.session();
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(runner.requests().pop().unwrap(), json!({ "op": "tap", "x": 24.0, "y": 340.0 }));
+    covered.store(true, Ordering::SeqCst);
+    assert_eq!(session.tap(&tap, &call(600)).unwrap_err().message, "tap: something covers the element");
+    assert!(runner.requests().iter().all(|request| request["op"] != "tap"));
+}
+
+/// The box is a plain view, which never reads as disabled. A tap on it is for the checkbox, so it waits while the app has
+/// the checkbox disabled, and goes out once the app has enabled it.
+#[test]
+fn a_tap_on_the_box_of_a_checkbox_waits_while_the_checkbox_is_disabled() {
+    let disabled = Arc::new(AtomicBool::new(true));
+    let is_disabled = disabled.clone();
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => {
+            let flags = u8::from(is_disabled.load(Ordering::SeqCst));
+            let row = json!([2, 1, flags, 12, 318, 300, 44, "agree", "Accept the terms"]);
+            Answer::Json(screen("com.example.shop", vec![row, json!([3, 1, 0, 12, 328, 24, 24])]))
+        }
+        Some("elements_at") => {
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 12, 318, 300, 44, "agree", "Accept the terms"])).collect())
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let checkbox = NodeTargetParent {
+        role: "Other".into(),
+        identifier: Some("agree".into()),
+        label: Some("Accept the terms".into()),
+        by_identifier: false,
+        content: None,
+    };
+    let target = NodeTarget { identifier: None, parent: Some(checkbox), ..target("Other", "", Rect { x: 12.0, y: 328.0, width: 24.0, height: 24.0 }) };
+    let tap = TapParams { point: Point { x: 24.0, y: 340.0 }, target: Some(target) };
+    let mut session = runner.session();
+    let failure = session.tap(&tap, &call(600)).unwrap_err();
+    assert_eq!((failure.message.as_str(), failure.delivered), ("tap: the element is disabled", false));
+    assert_eq!(taps(&runner), []);
+    disabled.store(false, Ordering::SeqCst);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(taps(&runner), [(24.0, 340.0)]);
+}
+
+/// A box that was found under something is looked at once more, where one read tells whether it is still as it was. The
+/// checkbox that the app has disabled since is not as it was, though its box is.
+#[test]
+fn a_tap_on_the_box_of_a_checkbox_that_was_disabled_under_a_cover_is_not_sent() {
+    let (mut asked, mut disabled) = (false, false);
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        // The first read after the box was asked about has the checkbox disabled.
+        Some("snapshot") => {
+            disabled = asked;
+            let row = json!([2, 1, u8::from(disabled), 12, 318, 300, 44, "agree", "Accept the terms"]);
+            Answer::Json(screen("com.example.shop", vec![row, json!([3, 1, 0, 12, 328, 24, 24])]))
+        }
+        // Nothing is found on the box until then, and the checkbox from then on.
+        Some("elements_at") if !disabled => {
+            asked = true;
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| Value::Null).collect())
+        }
+        Some("elements_at") => {
+            Answer::Json(request["points"].as_array().unwrap().chunks(2).map(|_| json!([1, 12, 318, 300, 44, "agree", "Accept the terms"])).collect())
+        }
+        _ => Answer::Json(Value::Null),
+    });
+    let checkbox = NodeTargetParent {
+        role: "Other".into(),
+        identifier: Some("agree".into()),
+        label: Some("Accept the terms".into()),
+        by_identifier: false,
+        content: None,
+    };
+    let target = NodeTarget { identifier: None, parent: Some(checkbox), ..target("Other", "", Rect { x: 12.0, y: 328.0, width: 24.0, height: 24.0 }) };
+    let tap = TapParams { point: Point { x: 24.0, y: 340.0 }, target: Some(target) };
+    assert_eq!(runner.session().tap(&tap, &call(600)).unwrap_err().message, "tap: the element is disabled");
+    assert_eq!(taps(&runner), []);
+}
+
+/// A list on the phone coasts some 250 points after a finger that lifts at speed, which is how a step of
+/// `scrollUntilVisible` went past a row.
+#[test]
+fn a_swipe_as_long_as_a_step_through_a_list_slows_to_a_stop() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let swipe = |duration_ms| SwipeParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 160.0 }, duration_ms };
+    session.swipe(&swipe(800), &call(5000)).unwrap();
+    assert_eq!(runner.requests().pop().unwrap()["slows"], true, "a step");
+    session.swipe(&swipe(300), &call(5000)).unwrap();
+    assert_eq!(runner.requests().pop().unwrap()["slows"], false, "a fling");
 }
 
 #[test]
@@ -877,6 +1304,97 @@ fn a_text_for_a_field_that_never_stops_goes_to_no_field_that_took_its_tap() {
     let runner = gliding_field("name");
     let _ = runner.session().fill(&name(), &call(5000));
     assert!(runner.ops().contains(&"type_text".into()), "the field itself got the focus");
+}
+
+fn card() -> TapParams {
+    let rect = Rect { x: 20.0, y: 100.0, width: 360.0, height: 60.0 };
+    TapParams { point: rect.center(), target: Some(NodeTarget { label: Some("Card".into()), ..target("Button", "card", rect) }) }
+}
+
+/// Where the taps so far went.
+fn taps(runner: &Runner) -> Vec<(f64, f64)> {
+    let sent = runner.requests().into_iter().filter(|request| request["op"] == "tap");
+    sent.map(|tap| (tap["x"].as_f64().unwrap(), tap["y"].as_f64().unwrap())).collect()
+}
+
+/// A card that drifts out of its scroller is tapped on the part of it that still shows there, moved as the card has moved
+/// since it was read. Its center has left the scroller by then, and something else lies there.
+#[test]
+fn a_node_that_never_stops_is_tapped_on_the_part_of_it_that_its_scroller_shows() {
+    let began = Instant::now();
+    let runner = Runner::start(move |request, _| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        // It goes left by 20 points a second, from where its center is 10 points inside the scroller.
+        let x = 60.0 - 20.0 * began.elapsed().as_secs_f64();
+        Answer::Json(screen("com.example.shop", vec![json!([2, 46, 0, 100, 100, 300, 300]), json!([3, 9, 0, x, 200, 100, 60, "card", "Card"])]))
+    });
+    runner.session().tap(&card(), &call(4000)).unwrap();
+    let taps = taps(&runner);
+    assert!(matches!(taps[..], [(x, y)] if (100.0..140.0).contains(&x) && y == 230.0), "{taps:?}");
+}
+
+/// Whether a touch stays on a node that never stops is reckoned from where the touch goes. Here that is the 12 points at
+/// its bottom that its scroller shows, which a touch sent 6 points from the edge has left by the time it lands, at 500
+/// points a second. Its center would still be on it.
+#[test]
+fn a_node_that_is_too_fast_for_the_part_of_it_that_shows_is_not_met_on_its_way() {
+    let began = Instant::now();
+    let runner = Runner::start(move |request, _| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        let y = 500.0 * began.elapsed().as_secs_f64();
+        Answer::Json(screen("com.example.shop", vec![json!([2, 46, 0, 0, y + 48.0, 400, 800]), json!([3, 9, 0, 20, y, 360, 60, "card", "Card"])]))
+    });
+    let failure = runner.session().tap(&card(), &call(1400)).unwrap_err();
+    assert!(failure.message.ends_with("the element never stopped moving"), "{}", failure.message);
+    assert_eq!(taps(&runner), []);
+}
+
+/// A card that glides down by 100 points a second for `glides`, in a scroller that ends half a point below its center, and
+/// is as `later` says from then on: its flags, and whether its scroller still ends there.
+fn card_above_the_end_of_its_scroller(glides: Duration, later: (u32, bool)) -> Runner {
+    let began = Instant::now();
+    Runner::start(move |request, _| {
+        if request["op"] != "snapshot" {
+            return Answer::Json(Value::Null);
+        }
+        let is_later = began.elapsed() >= glides;
+        let y = 100.0 + 100.0 * began.elapsed().min(glides).as_secs_f64();
+        let (flags, ends) = if is_later { later } else { (0, true) };
+        let bottom = if ends { y + 30.5 } else { 800.0 };
+        Answer::Json(screen("com.example.shop", vec![json!([2, 46, 0, 0, 0, 400, bottom]), json!([3, 9, flags, 20, y, 360, 60, "card", "Card"])]))
+    })
+}
+
+/// A read says of a node whether its scroller shows the point that a tap on it goes to. One that never stops is touched
+/// ahead of that, where the scroller has ended and something else takes the tap. So it is read again, and is a covered
+/// element when the time runs out.
+#[test]
+fn a_node_that_never_stops_takes_no_tap_where_its_scroller_has_ended_ahead_of_it() {
+    let runner = card_above_the_end_of_its_scroller(Duration::from_secs(60), (0, true));
+    let failure = runner.session().tap(&card(), &call(2500)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.contains("something covers the element"), "{}", failure.message);
+    assert_eq!(taps(&runner), []);
+    // The scroller ends at the bottom of the screen once the card has glided for a second and a half.
+    let runner = card_above_the_end_of_its_scroller(Duration::from_millis(1500), (0, false));
+    runner.session().tap(&card(), &call(5000)).unwrap();
+    let taps = taps(&runner);
+    assert!(matches!(taps[..], [(200.0, y)] if (270.0..290.0).contains(&y)), "nothing is over it where it stopped: {taps:?}");
+}
+
+/// What was over a node where it was heading is why it took no tap only while it is still on its way. One that the app has
+/// disabled since took none because it is disabled.
+#[test]
+fn a_node_that_was_covered_ahead_and_is_disabled_since_took_no_tap_for_being_disabled() {
+    let runner = card_above_the_end_of_its_scroller(Duration::from_millis(1600), (1, true));
+    let failure = runner.session().tap(&card(), &call(2200)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.message.ends_with("the element is disabled"), "{}", failure.message);
+    assert_eq!(taps(&runner), []);
 }
 
 #[test]
@@ -1370,6 +1888,9 @@ fn an_alert_that_the_app_has_only_just_asked_for_is_waited_for() {
     let mut answered = false;
     let runner = Runner::start(move |request, count| {
         answered |= request["op"] == "tap";
+        if request["op"] == "elements_at" {
+            return Answer::Json(Value::Null);
+        }
         let up = count >= 5 && !answered;
         let alert = vec![json!([2, 7, 0, 60, 300, 280, 180, "", "Delete?"]), json!([3, 9, 0, 70, 430, 120, 40, "", "OK"])];
         Answer::Json(screen("com.example.shop", if up { alert } else { vec![] }))
@@ -1387,6 +1908,9 @@ fn an_alert_is_answered_only_once_it_is_gone_or_another_one_is_up() {
             if request["op"] == "tap" {
                 taps += 1;
                 message = next.filter(|_| taps > dropped).unwrap_or(message);
+                return Answer::Json(Value::Null);
+            }
+            if request["op"] == "elements_at" {
                 return Answer::Json(Value::Null);
             }
             let rows = vec![
@@ -1465,6 +1989,9 @@ fn a_sheet_that_a_tap_beside_it_dismisses_is_never_dismissed_with_one_of_its_act
                 up = false;
                 return Answer::Json(Value::Null);
             }
+            if request["op"] == "elements_at" {
+                return Answer::Json(Value::Null);
+            }
             let sheet = vec![
                 json!([2, 1, 0, 0, 0, 400, 800, "PopoverDismissRegion", "dismiss popup"]),
                 json!([2, 18, 0, 80, 346, 240, 180]),
@@ -1489,6 +2016,9 @@ fn a_sheet_that_a_tap_beside_it_dismisses_is_never_dismissed_with_one_of_its_act
 fn a_sheet_on_a_phone_on_its_side_is_dismissed_beside_it_where_there_is_room() {
     let mut up = true;
     let runner = Runner::start(move |request, _| {
+        if request["op"] == "elements_at" {
+            return Answer::Json(Value::Null);
+        }
         if request["op"] == "tap" {
             up = false;
             return Answer::Json(Value::Null);
@@ -1767,8 +2297,42 @@ fn the_browser_that_a_service_draws_inside_the_app_is_listed_over_it_and_takes_t
     assert_eq!(listed, expected);
     let done = NodeTarget { bundle_id: Some(SERVICE.into()), label: Some("Done".into()), ..target("Button", "Close", shown.nodes[4].rect) };
     session.tap(&TapParams { point: Point { x: 0.0, y: 0.0 }, target: Some(done) }, &call(5000)).unwrap();
-    let tap = runner.requests().into_iter().find(|request| request["op"] == "tap").unwrap();
+    let requests = runner.requests();
+    let tap = requests.iter().find(|request| request["op"] == "tap").unwrap();
     assert_eq!((tap["x"].as_f64(), tap["y"].as_f64()), (Some(38.0), Some(84.0)));
+    assert!(!requests.iter().any(|request| request["op"] == "elements_at"), "what is found on the browser is not in the app's tree");
+}
+
+/// The edge of the screen cuts a button of the app off, so its middle is off the screen and a tap goes to the part that
+/// shows. That part is under the browser, which fills the screen. With the phone on its side no point is asked about.
+#[test]
+fn a_node_that_the_screen_cuts_off_takes_no_tap_under_the_browser_that_a_service_draws() {
+    const SHOP: &str = "com.example.shop";
+    const SERVICE: &str = "com.apple.SafariViewService";
+    let sideways = |app: &str, row: Value| {
+        let nodes = json!([[0, 2, 0, 0, 0, 800, 400, "", "Shop"], [1, 4, 0, 0, 0, 800, 400], row]);
+        json!({ "app": app, "orientation": 3, "scale": 3.0, "screen": [400, 800], "truncated": false, "nodes": nodes })
+    };
+    let runner = Runner::start(move |request, _| match request["op"].as_str().unwrap() {
+        "snapshot" => {
+            let mut app = sideways(SHOP, json!([2, 9, 0, 780, 100, 80, 44, "next", "Next"]));
+            if request["app"].is_null() {
+                app["over"] = sideways(SERVICE, json!([2, 9, 0, 16, 20, 44, 44, "Close", "Done"]));
+            }
+            Answer::Json(app)
+        }
+        "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(10_000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let next = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("next")).unwrap();
+    let named = NodeTarget { bundle_id: Some(SHOP.into()), label: Some("Next".into()), ..target("Button", "next", next.rect) };
+    let tapped = session.tap(&TapParams { point: next.rect.center(), target: Some(named) }, &call(600));
+    let sent: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] == "tap").collect();
+    assert_eq!((next.hittable, tapped.map_err(|failure| failure.message), sent), (false, Err("tap: the element is off the screen".to_owned()), vec![]));
 }
 
 /// SpringBoard lists the banner twice, and takes no press on one that is still coming in.
@@ -1795,7 +2359,15 @@ fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it
                 Answer::Json(screen("com.apple.springboard", [vec![holder.clone()], banner(), vec![holder], banner()].concat()))
             }
             "snapshot" if own => Answer::Json(screen("com.apple.springboard", Vec::new())),
-            "snapshot" => Answer::Json(screen(SHOP, vec![json!([2, 9, 0, 20, 70, 360, 40, "", "Back"]), json!([2, 9, 0, 20, 300, 360, 40, "", "Buy"])])),
+            "snapshot" => {
+                let rows = vec![
+                    json!([2, 9, 0, 20, 70, 360, 40, "", "Back"]),
+                    json!([2, 9, 0, 20, 300, 360, 40, "", "Buy"]),
+                    json!([2, 46, 0, 0, 100, 400, 600]),
+                    json!([3, 9, 0, 20, -20, 360, 130, "", "Cut off"]),
+                ];
+                Answer::Json(screen(SHOP, rows))
+            }
             "foreground_app" => Answer::Json(json!({ "bundleId": SHOP, "pid": 42 })),
             _ => Answer::Json(Value::Null),
         }
@@ -1808,6 +2380,7 @@ fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it
     assert!(title.hittable && title.bundle_id.as_deref() == Some("com.apple.springboard"));
     let hittable = |label: &str| shown.nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap().hittable;
     assert_eq!((hittable("Back"), hittable("Buy")), (false, true), "the banner takes the touches where it is");
+    assert!(!hittable("Cut off"), "a row that its list cuts off takes a tap on the part that shows, which is under the banner");
     let target = NodeTarget { label: title.label.clone(), bundle_id: title.bundle_id.clone(), ..target("StaticText", "NotificationTitle", title.rect) };
     session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(20_000)).unwrap();
     assert_eq!(runner.ops().iter().filter(|op| *op == "tap").count(), 2);
@@ -1907,7 +2480,10 @@ fn the_banner_of_a_notification_is_listed_over_the_browser_that_a_service_draws_
 
 #[test]
 fn an_alert_that_took_the_place_of_the_one_that_was_read_is_not_answered() {
-    let runner = Runner::start(|_, count| {
+    let runner = Runner::start(|request, count| {
+        if request["op"] == "elements_at" {
+            return Answer::Json(Value::Null);
+        }
         let message = if count == 0 { "Save the file?" } else { "Delete the file?" };
         let rows = vec![
             json!([2, 7, 0, 60, 300, 280, 180, "", "Shop"]),

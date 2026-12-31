@@ -65,6 +65,23 @@ fn a_prompt_over_an_app_does_not_take_its_place() {
     assert_eq!(read(&tree(vec![prompt]), false).app_bundle_id.as_deref(), Some("com.android.permissioncontroller"));
 }
 
+/// A sheet that rests over the last row of a list takes no click, and a screen reader stops at it. The panel of an open
+/// drawer scrolls, and lies over all but a strip of the dimmed area that closes the drawer.
+#[test]
+fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
+    let drawn = |order: u16, bits: u32, bounds: [i32; 4]| Node { drawing_order: order, ..node(1, bits, bounds) };
+    let one = |nodes: Vec<Node>| tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, [vec![node(0, 0, [0, 0, 1080, 2400])], nodes].concat())]);
+    let hittable = |tree: &Tree| read(tree, false).nodes.iter().map(|node| node.hittable).collect::<Vec<_>>();
+    let sheet = one(vec![drawn(1, bits::CLICKABLE, [0, 2160, 1080, 2400]), drawn(2, bits::FOCUSABLE, [0, 2110, 1080, 2400])]);
+    assert_eq!(hittable(&sheet), [true, false, true], "the row under the sheet takes no tap");
+    let dimmed = Node { view: 7, ..drawn(1, bits::CLICKABLE, [0, 0, 1080, 2400]) };
+    let drawer = one(vec![dimmed, drawn(2, bits::SCROLLABLE, [0, 0, 908, 2400])]);
+    assert_eq!(hittable(&drawer), [true, true, true]);
+    let beside = |tree: &Tree| shown_beside(tree, &Geometry::new(tree.display, AndroidCoordinates::Dp)).1;
+    assert_eq!(beside(&drawer), [None, Some((994, 1200)), None]);
+    assert_eq!(beside(&sheet), [None, None, None], "a view that nothing lies over takes the tap at its center, and one under a sheet takes none");
+}
+
 #[test]
 fn a_tap_reaches_what_nothing_covers() {
     let button = |order: u16, bounds: [i32; 4]| Node { drawing_order: order, ..node(1, bits::CLICKABLE, bounds) };
