@@ -43,7 +43,7 @@ export async function retryWhileCommitting<T>(
   }
 }
 
-type PageEvent = 'close' | 'crash' | 'load' | 'document' | 'navigate';
+type PageEvent = 'close' | 'crash' | 'load' | 'document' | 'navigate' | 'arrive';
 
 export function thrown(details: { readonly text: string; readonly exception?: { readonly description?: string } }): string {
   return details.exception?.description ?? details.text;
@@ -69,6 +69,7 @@ export class PageTarget implements InputTarget {
   private withinDocument = 0;
   private inChildFrames = 0;
   private loaded = false;
+  private pendingNavigation = false;
   private failedUrl: string | undefined;
   private gestures: Promise<unknown> = Promise.resolve();
   private keyboardFocus: ((check: () => void) => Promise<void>) | undefined;
@@ -228,6 +229,30 @@ export class PageTarget implements InputTarget {
     this.inChildFrames += 1;
   }
 
+  get navigating(): boolean {
+    return this.pendingNavigation;
+  }
+
+  navigationPending(pending: boolean): void {
+    const arrived = this.pendingNavigation && !pending;
+    this.pendingNavigation = pending;
+    if (arrived) this.emit('arrive');
+  }
+
+  pendingNavigationEnd(timeoutMs: number): Promise<void> {
+    if (!this.pendingNavigation) return Promise.resolve();
+    return new Promise((resolve) => {
+      const end = (): void => {
+        clearTimeout(timer);
+        stop();
+        resolve();
+      };
+      const timer = setTimeout(end, timeoutMs);
+      timer.unref();
+      const stop = this.on('arrive', end);
+    });
+  }
+
   get hasLoaded(): boolean {
     return this.loaded;
   }
@@ -251,6 +276,7 @@ export class PageTarget implements InputTarget {
     this.documentChanged();
     this.bindings.clear();
     this.rendererCrashed = true;
+    this.navigationPending(false);
     this.gestures = Promise.resolve();
     this.keyboard.reset();
     this.mouse.reset();

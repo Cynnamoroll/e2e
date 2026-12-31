@@ -9,6 +9,14 @@ function startHoppingServer(): Promise<{ server: Server; origin: string }> {
     const url = new URL(request.url ?? '/', 'http://host');
     const hop = Number(url.searchParams.get('n') ?? '0');
     response.writeHead(200, { 'content-type': 'text/html' });
+    if (url.pathname === '/pending') {
+      submitted();
+      return;
+    }
+    if (url.pathname === '/form') {
+      response.end('<!doctype html><style>body { margin: 0; background: #00f; }</style><form action="/pending"></form>');
+      return;
+    }
     if (url.pathname === '/still') {
       response.end('<!doctype html><style>body { margin: 0; background: #00f; }</style>');
       return;
@@ -23,6 +31,7 @@ function startHoppingServer(): Promise<{ server: Server; origin: string }> {
   });
 }
 
+let submitted: () => void = () => undefined;
 const operation = (timeoutMs = 10_000) => call({ timeoutMs });
 const viewport = { width: 320, height: 200 };
 let server: Server;
@@ -33,6 +42,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
@@ -72,6 +82,58 @@ it('captures the new document when Chromium leaves the capture unanswered across
     await expectShot(handle);
   } finally {
     vi.restoreAllMocks();
+    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+  }
+});
+
+it('starts the next screenshot at once after a cancelled one gives up on a page that never holds still', async () => {
+  const { worker } = await startWorker({ app: { url: `${origin}/still` }, viewport });
+  try {
+    const { handle } = await openHandle(worker);
+    await handle.navigate({ url: `${origin}/still` }, operation());
+    const { session } = handle.target(undefined).page;
+    const send = session.send.bind(session);
+    let reached: () => void = () => undefined;
+    const holding = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let held = false;
+    vi.spyOn(session, 'send').mockImplementation((method, ...params) => {
+      if (method === 'Runtime.evaluate' && !held && JSON.stringify(params).includes('devicePixelRatio')) {
+        held = true;
+        reached();
+        return new Promise(() => undefined);
+      }
+      return send(method, ...params as Parameters<typeof send> extends [unknown, ...infer Rest] ? Rest : never);
+    });
+    const cancel = new AbortController();
+    const cancelled = blobBytes(handle.artifacts.screenshot({ fullPage: true }, call({ signal: cancel.signal, timeoutMs: 30_000 })));
+    await holding;
+    cancel.abort();
+    await expect(cancelled).rejects.toThrow();
+    const image = decodePng(await blobBytes(handle.artifacts.screenshot({}, operation(5_000))));
+    expect(image.pixelAt(160, 100)).toEqual([0, 0, 255, 255]);
+  } finally {
+    vi.restoreAllMocks();
+    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+  }
+});
+
+it('captures the document showing while a form submission waits for its response', async () => {
+  const { worker } = await startWorker({ app: { url: `${origin}/form` }, viewport });
+  try {
+    const { handle } = await openHandle(worker);
+    await handle.navigate({ url: `${origin}/form` }, operation());
+    const waiting = new Promise<void>((resolve) => {
+      submitted = resolve;
+    });
+    const { page } = handle.target(undefined);
+    await page.session.send('Runtime.evaluate', { expression: "document.querySelector('form').requestSubmit()" });
+    await waiting;
+    await vi.waitFor(() => expect(page.navigating).toBe(true));
+    const image = decodePng(await blobBytes(handle.artifacts.screenshot({}, operation())));
+    expect(image.pixelAt(160, 100)).toEqual([0, 0, 255, 255]);
+  } finally {
     await worker.dispose({ signal: AbortSignal.timeout(10_000) });
   }
 });

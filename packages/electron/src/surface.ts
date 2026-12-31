@@ -685,7 +685,7 @@ export class ElectronSurface {
   async screenshot(options: EngineScreenshotOptions, operation: EngineCall): Promise<Blob> {
     const window = this.requireWindow(operation);
     const region = options.fullPage === true || options.clip !== undefined ? options : undefined;
-    const png = await withBudget(operation, 'screenshot', () => screenshotBytes(window, region));
+    const png = await withBudget(operation, 'screenshot', (budget) => screenshotBytes(window, region, budget.deadline));
     return new Blob([png], { type: 'image/png' });
   }
 

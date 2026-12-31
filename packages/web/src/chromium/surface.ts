@@ -1856,7 +1856,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         const generation = page.generation;
         try {
           const loader = page.frame(page.mainFrame)?.loaderId;
-          if (!loader || this.painted.get(page.session) !== loader) {
+          if (!page.navigating && (!loader || this.painted.get(page.session) !== loader)) {
             await page.evaluateIsolated(page.mainFrame, waitForPaint);
             check();
             if (page.generation !== generation) continue;

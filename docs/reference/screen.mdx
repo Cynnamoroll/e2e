@@ -558,6 +558,10 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
   files too.
 - `label` names the step and joins the file name.
 - A screenshot taken while the page navigates captures the document showing.
+  While the next page's response is on its way, Chromium and Electron wait up
+  to 2 seconds for it, then capture the page still showing as it is, with
+  its animations not jumped to their end. A `fullPage` or `clip` screenshot
+  doesn't capture the page still showing.
 - On the web, a screenshot, `locator.screenshot()` included, jumps each finite
   time-based animation to its end and leaves it there. A CSS animation fires
   `animationend`, a Web Animation fires `finish`, and `finished` resolves, so

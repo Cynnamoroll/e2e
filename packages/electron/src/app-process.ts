@@ -399,6 +399,7 @@ export class AppProcess {
         return;
       }
       mainFrame = frame.id;
+      page.navigationPending(false);
       page.documentChanged();
       page.navigatedToDocument(frame.unreachableUrl);
       navigatedTo(frame.url + (frame.urlFragment ?? ''));
@@ -408,8 +409,15 @@ export class AppProcess {
         if (mainFrame !== undefined) page.navigatedInChildFrame();
         return;
       }
+      page.navigationPending(false);
       page.navigatedWithinDocument();
       navigatedTo(url);
+    });
+    session.on('Page.frameStartedLoading', ({ frameId }) => {
+      if (frameId === mainFrame) page.navigationPending(true);
+    });
+    session.on('Page.frameStoppedLoading', ({ frameId }) => {
+      if (frameId === mainFrame) page.navigationPending(false);
     });
     const { touchscreen } = this.options;
     const recordTouchFailure = (scope: 'window' | 'frame', cause: unknown): void => {

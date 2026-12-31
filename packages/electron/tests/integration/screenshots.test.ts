@@ -156,6 +156,36 @@ describe('the part of the page captured', () => {
     expect(await visible()).toEqual([false, false]);
     expect(inspectFile(await blue.screenshot()).at(0, 0)).toEqual([0, 0, 255]);
   });
+
+  it('captures a window while a form submission waits for its response, whether the response comes during the capture or never', async () => {
+    await using context = await launchApp(`const server = require('node:http').createServer((request, response) => {
+      globalThis.requested = request.url;
+      const page = (colour, action) => '<body style="margin:0;background:' + colour + '"><form action="' + action + '"></form>';
+      const send = (html) => {
+        response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+        response.end(html);
+      };
+      if (request.url.startsWith('/later')) setTimeout(() => send(page('rgb(0,128,0)', '/pending')), 1000);
+      else if (!request.url.startsWith('/pending')) send(page('rgb(0,0,255)', '/later'));
+    });
+    server.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadURL('http://127.0.0.1:' + server.address().port + '/')));`);
+    await context.app.open();
+    const submit = async (path: string): Promise<void> => {
+      await context.screen.evaluate(() => {
+        setTimeout(() => document.querySelector('form')?.requestSubmit(), 0);
+      });
+      await expect.poll(() => context.app.evaluate(() => (globalThis as { requested?: string }).requested), { timeout: 10_000 }).toMatch(new RegExp(`^${path}`));
+    };
+
+    await submit('/later');
+
+    expect([[0, 0, 255], [0, 128, 0]]).toContainEqual(inspectFile(await context.screen.screenshot()).at(150, 100));
+
+    await context.screen.waitForURL(/\/later/);
+    await submit('/pending');
+
+    expect(inspectFile(await context.screen.screenshot()).at(150, 100)).toEqual([0, 128, 0]);
+  });
 });
 
 describe('whole-page screenshots', () => {

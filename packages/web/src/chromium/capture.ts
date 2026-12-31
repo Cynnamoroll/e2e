@@ -5,7 +5,7 @@ import type { Protocol } from 'devtools-protocol';
 import { BROWSER_TITLES } from '../browser-connection.ts';
 import { isDisconnectedError, stale, translateCdpError } from './errors.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
-import type { CdpPage } from './page.ts';
+import { COMMITTING_PAGE, type CdpPage } from './page.ts';
 
 const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
 
@@ -116,7 +116,33 @@ async function settleFonts(page: CdpPage, budget: CallBudget, wholeTimeout: bool
   await withTimeout(raceAbort(ready, budget.call.signal, 'screenshot fonts'), timeoutMs, busy).catch(() => undefined);
 }
 
-async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'device', budget: CallBudget, wholeFontWait: boolean): Promise<Shot & { readonly generation: number }> {
+function unlessReplaced<T>(page: CdpPage, loader: string | undefined, taking: Promise<T>, budget: CallBudget, abort: AbortSignal): Promise<T> {
+  taking.catch(() => undefined);
+  const timeoutMs = Math.max(1, budget.deadline.remaining());
+  const replaced = loader === undefined
+    ? new Promise<never>(() => undefined)
+    : page.waitForLoadState('commit', timeoutMs, abort, loader).then(
+      () => Promise.reject(stale('the page loaded another document while the screenshot was taken')),
+      () => new Promise<never>(() => undefined),
+    );
+  return withTimeout(raceAbort(Promise.race([taking, replaced]), budget.call.signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
+}
+
+async function captureShowing(page: CdpPage, budget: CallBudget): Promise<Uint8Array<ArrayBuffer>> {
+  const loader = page.frame(page.mainFrame)?.loaderId;
+  const shotAbort = new AbortController();
+  try {
+    const taking = page.session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true }).catch((cause: unknown) => {
+      throw cause instanceof ProtocolError && COMMITTING_PAGE.test(cause.message) ? stale('the page loaded another document while the screenshot was taken', cause) : cause;
+    });
+    const { data } = await unlessReplaced(page, loader, taking, budget, shotAbort.signal);
+    return Buffer.from(data, 'base64');
+  } finally {
+    shotAbort.abort();
+  }
+}
+
+async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'device', budget: CallBudget, wholeFontWait: boolean, showingFallback: boolean): Promise<Shot & { readonly generation: number }> {
   const generation = page.generation;
   const loader = page.frame(page.mainFrame)?.loaderId;
   await settleFonts(page, budget, wholeFontWait);
@@ -125,29 +151,25 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
   const { signal } = budget.call;
   const children = childFrames(page);
   const childMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
-  const main = inFrame<Viewport>(page, page.mainFrame, HOLD_STILL, budget.deadline.remaining());
+  const main = inFrame<Viewport>(page, page.mainFrame, HOLD_STILL, showingFallback && page.navigating ? childMs : budget.deadline.remaining());
+  let mainHeld = false;
+  main.then(() => {
+    mainHeld = true;
+  }, () => undefined);
   const held = Promise.all(children.map((frameId) => inFrame(page, frameId, HOLD_STILL, childMs).then(() => true, () => false)));
   const shotAbort = new AbortController();
   try {
     const [viewport] = await raceAbort(Promise.all([main, held]), signal, 'screenshot');
     budget.check();
-    const taking = takeShot(page, region, scale, viewport, shotAbort.signal);
-    taking.catch(() => undefined);
-    const timeoutMs = Math.max(1, budget.deadline.remaining());
-    const replaced = loader === undefined
-      ? new Promise<never>(() => undefined)
-      : page.waitForLoadState('commit', timeoutMs, shotAbort.signal, loader).then(
-        () => Promise.reject(stale('the page loaded another document while the screenshot was taken')),
-        () => new Promise<never>(() => undefined),
-      );
-    const shot = await withTimeout(raceAbort(Promise.race([taking, replaced]), signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
+    const shot = await unlessReplaced(page, loader, takeShot(page, region, scale, viewport, shotAbort.signal), budget, shotAbort.signal);
     return { ...shot, generation };
   } finally {
     shotAbort.abort();
     const letGo = (frameId: string): Promise<unknown> => inFrame(page, frameId, LET_GO, FRAME_TIMEOUT_MS).catch(() => undefined);
     const released = [page.mainFrame, ...children].map(letGo);
-    const answered = await held;
-    await Promise.all(released.filter((_, index) => index === 0 || answered[index - 1] === true));
+    const childrenHeld = await held;
+    const answered = [mainHeld, ...childrenHeld];
+    await Promise.all(released.filter((_, index) => answered[index] === true));
   }
 }
 
@@ -219,7 +241,7 @@ export function capturePixels(
 ): Promise<PixelCapture> {
   const budget = new CallBudget({ ...call, timeoutMs: Math.max(1, Math.min(call.timeoutMs, PIXEL_CAPTURE_TIMEOUT_MS)) }, 'observation screenshot', translateCdpError);
   return budget.run(async () => {
-    const shot = await inTurn(page, budget, () => captureStill(page, { fullPage }, scale, budget, false));
+    const shot = await inTurn(page, budget, () => captureStill(page, { fullPage }, scale, budget, false, false));
     return {
       pixels: {
         data: shot.image,
@@ -237,7 +259,18 @@ export function captureScreenshot(page: CdpPage, options: EngineScreenshotOption
   const budget = new CallBudget(call, 'screenshot', translateCdpError);
   return budget.run(async () => {
     const region: Region = { fullPage: options.fullPage === true || options.clip !== undefined, ...(options.clip === undefined ? {} : { clip: options.clip }) };
-    const { image } = await inTurn(page, budget, () => captureStill(page, region, 'device', budget, true));
+    const image = await inTurn(page, budget, async () => {
+      const showingFallback = !region.fullPage;
+      const generation = page.generation;
+      try {
+        return (await captureStill(page, region, 'device', budget, true, showingFallback)).image;
+      } catch (cause) {
+        if (!showingFallback || !(cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT')) throw cause;
+        if (page.generation !== generation) throw stale('the page loaded another document while the screenshot was taken', cause);
+        if (!page.navigating) throw cause;
+        return await captureShowing(page, budget);
+      }
+    });
     return new Blob([image], { type: 'image/png' });
   });
 }

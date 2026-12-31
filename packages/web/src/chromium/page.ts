@@ -39,7 +39,7 @@ const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
 const REPLACEMENT_PROBE_MS = 500;
 
-const COMMITTING_PAGE = /Not attached to an active page/;
+export const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
 
 const ARM_DRAG_PROBE = `function () {
@@ -850,6 +850,10 @@ export class CdpPage {
 
   hasOpenDialog(): boolean {
     return this.openDialogs.some((dialog) => dialog.open);
+  }
+
+  get navigating(): boolean {
+    return this.mainFrameNavigating;
   }
 
   get mainFrame(): string {
