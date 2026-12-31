@@ -240,3 +240,19 @@ describe('observing a window that navigates', () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(180);
   });
 });
+
+describe('tapping a point while the window navigates', () => {
+  it('fails as not actionable, with nothing sent, when the window loads another document while it is drawn', async () => {
+    const surface = testSurface();
+    vi.spyOn(surface['app'], 'running', 'get').mockReturnValue(true);
+    const sent: string[] = [];
+    const window = openWindow(surface['windowList'], '1', (method) => {
+      sent.push(method);
+      if (method === 'Page.captureScreenshot') window.page.documentChanged();
+      return {};
+    });
+
+    await expect(surface.performAt({ x: 5, y: 5 }, { kind: 'tap' }, call(5_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(sent.filter((method) => method.startsWith('Input.'))).toEqual([]);
+  });
+});

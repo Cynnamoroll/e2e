@@ -35,7 +35,7 @@ import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import { checkLaunchOptions, type ElectronAppOptions, type LaunchExtra, type ResolvedElectronOptions } from './options.ts';
-import { retryWhileCommitting } from './page.ts';
+import { retryWhileCommitting, type PageTarget } from './page.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
@@ -50,6 +50,8 @@ const CRASH_RELOAD_WAIT_MS = 2_000;
 const WINDOW_POLL_MS = 50;
 
 const TRACE_READ_MS = 1_000;
+
+const DRAW_MS = 1_000;
 
 const TITLE_MS = 1_000;
 const TITLE_FLOOR_MS = 100;
@@ -110,6 +112,7 @@ export class ElectronSurface {
   private disposed: Promise<void> | undefined;
   private readonly devtools = new DevTools();
   private readonly windowList = new Windows();
+  private readonly drawnFrames = new WeakMap<PageTarget, string>();
   private readonly dialogs: DialogRouter;
   private readonly app: AppProcess;
   private readonly events: AppEvents;
@@ -421,7 +424,18 @@ export class ElectronSurface {
 
   async performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
-    await this.act(operation, action.kind, window, (budget) => performAtPoint(this.actions(operation), window, point, action, budget));
+    await this.act(operation, action.kind, window, async (budget) => {
+      const { page } = window;
+      const { generation } = page;
+      const drawn = `${generation} ${page.childFrameNavigations}`;
+      if (this.drawnFrames.get(page) !== drawn) {
+        await page.captured(() => answerWithin(page.session.send('Page.captureScreenshot', { format: 'jpeg', quality: 1 }), Math.min(DRAW_MS, budget.deadline.remaining() / 2)));
+        if (page.isCrashed()) throw crashed();
+        if (page.generation !== generation) throw notActionable(`the window loaded another document before ${action.kind} was sent, so nothing was sent`);
+        this.drawnFrames.set(page, drawn);
+      }
+      await performAtPoint(this.actions(operation), window, point, action, budget);
+    });
   }
 
   async typeText(text: string, options: { readonly replace: boolean }, operation: EngineCall): Promise<void> {

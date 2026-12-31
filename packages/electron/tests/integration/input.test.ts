@@ -72,6 +72,26 @@ const DRAG_PAGE = `<title>Drag</title><body style="margin:0">
     });
   </script></body>`;
 
+describe('pointer input to a cross-origin frame', () => {
+  it('delivers screen.tapAt() to a cross-origin frame right after a reload', async () => {
+    await using context = await launchApp(`const http = require('node:http');
+const serve = (html) => http.createServer((_request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(html); });
+const inner = serve('<body style="margin:0"><button style="width:200px;height:60px">Frame</button><script>document.querySelector("button").onclick = () => parent.postMessage(1, "*")</script>');
+inner.listen(0, '127.0.0.1', () => {
+  const outer = serve('<title>Framed</title><body style="margin:0"><p id="log">taps:</p><script>onmessage = () => { log.textContent += "x" }</script><iframe src="http://localhost:' + inner.address().port + '/" style="width:300px;height:80px;border:0;position:fixed;left:0;top:100px"></iframe>');
+  outer.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + outer.address().port + '/')));
+});`);
+    await context.app.open();
+    const { screen } = context;
+
+    for (const taps of ['taps:x', 'taps:x', 'taps:x']) {
+      await screen.reload();
+      await screen.tapAt({ x: 45, y: 130 });
+      await expect(screen.getByText(taps)).toBeVisible();
+    }
+  });
+});
+
 describe('HTML drag through screen.mouse', () => {
   it('drops on a zone that one move after the drag start reaches', async () => {
     await using context = await launchApp(oneWindow(DRAG_PAGE));
