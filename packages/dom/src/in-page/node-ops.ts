@@ -1297,7 +1297,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
       if (aria === 'true') return true;
-      return aria === 'false' || aria === 'mixed' ? false : 'unstated';
+      if (aria === 'false' || aria === 'mixed') return false;
+      const internalsChecked = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.internalsChecked')];
+      return internalsChecked?.(target) === true ? true : 'unstated';
     },
     checkSelect(wanted) {
       const matched = live();

@@ -118,4 +118,25 @@ test.describe('page check', { platforms: ['web'], tags: ['playwright'] }, () => 
     await screen.locator('#box').check();
     expect(await screen.evaluate('document.querySelector("#box").checked')).toBe(true);
   });
+
+  test('unchecks and checks a role checkbox whose state only ElementInternals holds', async ({ screen }) => {
+    await screen.navigate(content(`
+      <x-terms role=checkbox tabindex=0>Terms</x-terms>
+      <script>
+        customElements.define('x-terms', class extends HTMLElement {
+          constructor() {
+            super();
+            const internals = this.attachInternals();
+            internals.ariaChecked = 'true';
+            this.addEventListener('click', () => { internals.ariaChecked = this.dataset.state = String(internals.ariaChecked !== 'true'); });
+          }
+        });
+      </script>
+    `));
+    const terms = screen.getByRole('checkbox', 'Terms');
+    await terms.uncheck();
+    await expect(terms).toHaveAttribute('data-state', 'false');
+    await terms.check();
+    await expect(terms).toHaveAttribute('data-state', 'true');
+  });
 });
