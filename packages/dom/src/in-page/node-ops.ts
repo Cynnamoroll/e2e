@@ -730,8 +730,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     target.dispatchEvent(new NativeEvent('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new NativeEvent('change', { bubbles: true }));
   };
+  const transitionCovers = (doc: Document): boolean => {
+    const root = doc.documentElement;
+    if (!('activeViewTransition' in doc) || doc.activeViewTransition === null || root === null) return false;
+    return getComputedStyle(root, '::view-transition').width === 'auto';
+  };
   const hitTestFor = (element: Element, x: number, y: number): Readiness => {
-    const hit = deepAt(ownerDocOf(element), x, y);
+    const doc = ownerDocOf(element);
+    const hit = transitionCovers(doc) ? doc.documentElement : deepAt(doc, x, y);
     if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
     const control = elMatches(element, 'input, textarea, select') || isEditableEl(element) ? element : (elClosest(element, 'button, [role=button], a, [role=link]') ?? element);
     for (let at: Element | null = hit; at !== null; at = flatParent(at)) {

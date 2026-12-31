@@ -93,4 +93,21 @@ test.describe('actions on moving elements', { platforms: ['web'] }, () => {
     expect(error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('still moving') });
     expect(await screen.evaluate('[window.clicks ?? 0, document.querySelector("#pane").scrollTop]')).toEqual([0, 0]);
   });
+
+  test('tap waits for a view transition whose update callback is still running', async ({ screen }) => {
+    await screen.navigate(content(`
+      <style>::view-transition { pointer-events: none; }</style>
+      <button id=next>Checkout</button><button id=buy>Place order</button><output></output>
+      <script>
+        const log = (entry) => { document.querySelector('output').textContent += entry + ';'; };
+        document.querySelector('#next').onclick = () => {
+          document.startViewTransition(() => new Promise((resolve) => setTimeout(resolve, 500))).finished.then(() => log('finished'));
+        };
+        document.querySelector('#buy').onclick = () => log('ordered');
+      </script>
+    `));
+    await screen.getByRole('button', 'Checkout').tap();
+    await screen.getByRole('button', 'Place order').tap();
+    await expect(screen.locator('output')).toHaveText(/ordered;/);
+  });
 });
