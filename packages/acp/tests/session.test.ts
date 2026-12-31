@@ -268,8 +268,8 @@ describe('Antigravity preset tool names', () => {
     expect(ownTool).not.toHaveBeenCalled();
   });
 
-  const offloadedFile = (sessionDir: string, step: string, file: string) =>
-    join(homedir(), '.gemini', 'antigravity-cli', 'brain', sessionDir, '.system_generated', 'steps', step, file);
+  const offloadedFile = (sessionDir: string, step: string, file: string, home = homedir()) =>
+    join(home, '.gemini', 'antigravity-cli', 'brain', sessionDir, '.system_generated', 'steps', step, file);
   const offloadedLine = (filePath: string) => `[Resource offloaded to ${pathToFileURL(filePath).href}]`;
 
   it('allows read_file for trailing offloaded resources from completed Antigravity MCP step tools', async () => {
@@ -292,6 +292,17 @@ describe('Antigravity preset tool names', () => {
     expect(report.ran).toEqual([]);
     expect(report.rejected).toEqual([]);
     expect(ownTool).not.toHaveBeenCalled();
+
+    const customHome = join(homedir(), 'custom-agy-home');
+    const customFile = offloadedFile('s1', '10', 'media_0.png', customHome);
+    const homeVar = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+    const custom = await turn([
+      { ran: 'Observe default', kind: 'other', name: 'mcp_{server}_observe', status: 'completed', rawOutput: offloadedLine(first) },
+      { ran: 'Observe custom', kind: 'other', name: 'mcp_{server}_observe', status: 'completed', rawOutput: offloadedLine(customFile) },
+      { ran: 'Read custom', name: 'read_file', kind: 'read', rawInput: { Path: customFile } },
+      { ran: 'Read default home', name: 'read_file', kind: 'read', rawInput: { Path: first } },
+    ], tools, antigravityLaunch({ env: { [homeVar]: customHome } }));
+    expect(custom.report.ran).toEqual(['Read default home']);
   });
 
   it('rejects unoffloaded, spoofed, non-trailing, non-completed, malformed, and cross-session read_file calls', async () => {

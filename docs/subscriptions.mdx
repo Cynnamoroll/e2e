@@ -366,8 +366,10 @@ e2e gives the ACP session a temporary working directory and provides no ACP
 filesystem or terminal access. The agent process itself still starts in the
 runner's working directory with your OS permissions and can load its own tools
 and settings. e2e approves calls it recognizes as requests to its own MCP
-server or tool discovery; if the agent reports running another tool without
-asking, e2e fails the step with `POLICY_DENIED` and closes the session.
+server or tool discovery, plus `antigravity()` `read_file` calls for exact
+offloaded MCP resource paths in the active session's steps directory; if the
+agent reports running another tool without asking, e2e fails the step with
+`POLICY_DENIED` and closes the session.
 
 - `claudeCode()` disables built-in tools, user/project settings, user MCP
   servers, saved sessions, and permission-prompt bypass.

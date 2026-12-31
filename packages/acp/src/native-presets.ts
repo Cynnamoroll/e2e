@@ -19,6 +19,7 @@ export function devinLaunch(options: NativeAcpOptions): AgentLaunch {
 }
 
 export function antigravityLaunch(options: NativeAcpOptions): AgentLaunch {
+  const home = homeDir(options.env);
   return {
     command: 'agy',
     args: [...(options.args ?? []), 'acp'],
@@ -27,15 +28,28 @@ export function antigravityLaunch(options: NativeAcpOptions): AgentLaunch {
     effort: options.effort,
     signIn: 'run `agy acp --login`',
     toolMeta: { 'antigravity/alwaysLoad': true },
-    toolPolicy: antigravityToolPolicy,
+    toolPolicy: (server, tools, sessionId) => antigravityToolPolicy(server, tools, sessionId, home),
   };
 }
 
 const OFFLOADED_LINE = /^\[Resource offloaded to (file:\/\/[^\]]+)\]$/;
 
-function antigravityToolPolicy(server: string, tools: ReadonlySet<string>, sessionId: string): ToolPolicy {
+function homeDir(overrides: Readonly<Record<string, string>> | undefined, platform = process.platform): string {
+  if (overrides !== undefined) {
+    const keys = platform === 'win32' ? ['USERPROFILE', 'HOME'] : ['HOME'];
+    for (const target of keys) {
+      const value = platform === 'win32'
+        ? Object.entries(overrides).find(([name]) => name.toUpperCase() === target)?.[1]
+        : overrides[target];
+      if (value !== undefined && value !== '') return value;
+    }
+  }
+  return homedir();
+}
+
+function antigravityToolPolicy(server: string, tools: ReadonlySet<string>, sessionId: string, home: string): ToolPolicy {
   const stepsRoot = isSegment(sessionId)
-    ? resolve(homedir(), '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'steps')
+    ? resolve(home, '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'steps')
     : undefined;
   const offloaded = new Set<string>();
   return {
