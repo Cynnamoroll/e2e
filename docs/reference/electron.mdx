@@ -384,7 +384,12 @@ Every async member is a recorded step named `app.<method>`. The
 Launches the app when it isn't running, with arguments and variables of the
 test's own added to the target's. The engine waits for a window to load.
 A running app is left as it is; `restart: true` quits it and launches it
-fresh on the same user-data directory.
+fresh on the same user-data directory. An app that is quitting counts as
+closed: if the main process opened its inspector, `app.open()` waits for
+the app to exit and launches it again. When the
+app calls `event.preventDefault()` on a quit, for example to clean up first,
+`app.open()` waits until 3 seconds after that call for the app to quit, and
+then leaves the app running if it has not quit.
 
 ```ts
 open(options?: ElectronAppOpenOptions): Promise<void>;

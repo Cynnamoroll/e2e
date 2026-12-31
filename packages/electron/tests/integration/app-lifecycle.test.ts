@@ -350,6 +350,7 @@ describe('closing the app', () => {
     ['quits while the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
     ['ends with app.exit()', `app.on('window-all-closed', () => app.exit(0));`, 'window.close()'],
     ['ends with process.exit()', `app.on('window-all-closed', () => process.exit(0));`, 'window.close()'],
+    ['puts off the quit to clean up first', `let cleaned = false; app.on('before-quit', (event) => { if (cleaned) return; event.preventDefault(); setTimeout(() => { cleaned = true; app.quit(); }, 500); }); app.on('window-all-closed', () => app.quit());`, 'window.close()'],
   ])('opens the app again when a tap closes its last window and the app %s', async (_case, quit, onclick) => {
     await using context = await launchApp(`${quit} ${oneWindow(`<title>Loaded</title><button onclick="${onclick}">Quit</button>`)}`);
     await context.app.open();

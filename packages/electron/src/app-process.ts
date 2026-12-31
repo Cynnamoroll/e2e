@@ -49,6 +49,8 @@ const ANSWER_MS = 500;
 
 const QUIT_POLL_MS = 100;
 
+const QUIT_SETTLE_MS = 3_000;
+
 const EXIT_WAIT_MS = 2_000;
 
 const FORCE_EXIT_MS = 1_000;
@@ -81,6 +83,7 @@ interface RunningApp {
   wakeLaunch?: () => void;
   readonly held: HeldInput;
   quitting: boolean;
+  settledAt: number;
 }
 
 interface AppReport {
@@ -120,14 +123,20 @@ export class AppProcess {
     await Promise.all(this.windows.open().map(({ page }) => closing(app, page, budget, exited)));
     while (this.app === app) {
       budget.check();
-      const probe = main.evaluate(() => new Promise<boolean>((resolve) => setImmediate(() => resolve(Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true))), undefined).catch((cause: unknown) => {
+      const probe = main.evaluate((_electron, settleMs) => new Promise<{ quitting: boolean; settleMs: number }>((resolve) => setImmediate(() => {
+        const vetoed: unknown = Reflect.get(globalThis, Symbol.for('e2e.quitVetoed'));
+        resolve({ quitting: Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true, settleMs: typeof vetoed === 'number' ? Math.max(0, vetoed + settleMs - Date.now()) : 0 });
+      })), QUIT_SETTLE_MS).catch((cause: unknown) => {
         if (!closedWindow(cause)) throw cause;
-        return true;
+        return { quitting: true, settleMs: 0 };
       });
       const answer = await answerWithin(Promise.race([probe, exited]), Math.min(ANSWER_MS, budget.deadline.remaining()));
       if (answer === 'exited') break;
-      if (answer !== undefined) app.quitting = answer;
-      if (!app.quitting) break;
+      if (answer !== undefined) {
+        app.quitting = answer.quitting;
+        app.settledAt = Math.max(app.settledAt, Date.now() + answer.settleMs);
+      }
+      if (!app.quitting && Date.now() >= app.settledAt) break;
       if ((await answerWithin(exited, Math.min(QUIT_POLL_MS, budget.deadline.remaining()))) === 'exited') break;
     }
     budget.check();
@@ -246,7 +255,7 @@ export class AppProcess {
     const main = Promise.race([connected, none]);
     process.onWaitingForInspector(() => void connected.then((client) => client?.release(ANSWER_MS)));
     void process.exited.then(() => connected.then((client) => client?.close()));
-    const app: RunningApp = { process, main, withoutMain, pages: new Map(), held: new HeldInput(), quitting: false };
+    const app: RunningApp = { process, main, withoutMain, pages: new Map(), held: new HeldInput(), quitting: false, settledAt: 0 };
     const watched = this.watch(app, setup.events, hold?.release);
     return { app, launched: watched.launched, attached: watched.attached };
   }
@@ -843,11 +852,13 @@ async function watchQuit(app: RunningApp, main: MainProcess, withinMs: number): 
   await answerWithin(
     (async () => {
       await main.bind(QUITTING_BINDING, (payload) => {
-        app.quitting = payload === 'true';
+        if (payload === 'vetoed') app.settledAt = Date.now() + QUIT_SETTLE_MS;
+        else app.quitting = payload === 'true';
       }).catch(() => undefined);
       await main.evaluate(({ app: electronApp, BrowserWindow }, binding) => {
         const quitting = Symbol.for('e2e.quitting');
-        const state = globalThis as { [quitting]?: boolean };
+        const vetoed = Symbol.for('e2e.quitVetoed');
+        const state = globalThis as { [quitting]?: boolean; [vetoed]?: number };
         const report = Reflect.get(globalThis, binding) as ((payload: string) => void) | undefined;
         const set = (value: boolean): void => {
           if (state[quitting] === value) return;
@@ -856,7 +867,14 @@ async function watchQuit(app: RunningApp, main: MainProcess, withinMs: number): 
         };
         state[quitting] = false;
         const veto = (event: { readonly defaultPrevented: boolean }): void => {
-          queueMicrotask(() => { if (event.defaultPrevented) set(false); });
+          queueMicrotask(() => {
+            if (!event.defaultPrevented) return;
+            if (state[quitting] === true) {
+              state[vetoed] = Date.now();
+              report?.('vetoed');
+            }
+            set(false);
+          });
         };
         electronApp.prependListener('before-quit', (event: Electron.Event) => {
           set(true);

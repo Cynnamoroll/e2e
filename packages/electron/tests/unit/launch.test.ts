@@ -161,7 +161,7 @@ it('does not wait for exit when a blocked main process never said it quit', asyn
     const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
     const blocked = new Promise<never>(() => undefined);
     const evaluate = vi.fn(() => blocked);
-    Object.assign(app, { app: { main: { evaluate }, process: { exited: blocked }, quitting: false } });
+    Object.assign(app, { app: { main: { evaluate }, process: { exited: blocked }, quitting: false, settledAt: 0 } });
     const budget = new Budget({ timeoutMs: 3_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
     const wait = expect(budget.run(() => app.waitForPendingExit(budget))).resolves.toBeUndefined();
     await vi.advanceTimersByTimeAsync(3_000);
@@ -174,14 +174,15 @@ it('does not wait for exit when a blocked main process never said it quit', asyn
 
 it.each([
   { said: 'reported its quit', reported: true, answers: [] },
-  { said: 'answered once that it was quitting, with no binding to report it on', reported: false, answers: [true] },
+  { said: 'answered once that it was quitting, with no binding to report it on', reported: false, answers: [{ quitting: true, settleMs: 0 }] },
+  { said: 'put off its quit', reported: false, answers: [{ quitting: false, settleMs: 3_000 }] },
 ])('waits until exit for a main process that $said and is then too busy to answer', async ({ reported, answers }) => {
   vi.useFakeTimers();
   try {
     const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
     const exited = new Promise<void>((resolve) => setTimeout(resolve, 2_000));
     const evaluate = () => (answers.length > 0 ? Promise.resolve(answers.shift()) : new Promise<never>(() => undefined));
-    const running = { main: { evaluate }, process: { exited }, quitting: false };
+    const running = { main: { evaluate }, process: { exited }, quitting: false, settledAt: 0 };
     Object.assign(app, { app: running });
     const budget = new Budget({ timeoutMs: 5_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
     const finished = vi.fn();
@@ -204,7 +205,7 @@ it('waits for process exit when the inspector disconnects before the first quit 
     const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
     const exited = new Promise<void>((resolve) => setTimeout(resolve, 50));
     const evaluate = vi.fn().mockRejectedValue(new Error('connection closed'));
-    Object.assign(app, { app: { main: { evaluate }, process: { exited }, quitting: false } });
+    Object.assign(app, { app: { main: { evaluate }, process: { exited }, quitting: false, settledAt: 0 } });
     const budget = new Budget({ timeoutMs: 3_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
     const finished = vi.fn();
     const wait = budget.run(() => app.waitForPendingExit(budget)).then(finished);
@@ -225,7 +226,7 @@ it('keeps waiting for a confirmed quit past two seconds, until exit, veto or cal
     let resolveExited!: (value: object) => void;
     const exited = new Promise<object>((resolve) => { resolveExited = resolve; });
     let quitting = true;
-    Object.assign(app, { app: { main: { evaluate: async () => quitting }, process: { exited }, quitting: false } });
+    Object.assign(app, { app: { main: { evaluate: async () => ({ quitting, settleMs: 0 }) }, process: { exited }, quitting: false, settledAt: 0 } });
     const wait = (timeoutMs: number) => {
       const budget = new Budget({ timeoutMs, signal: new AbortController().signal, origin: 'test' }, 'app.open');
       return budget.run(() => app.waitForPendingExit(budget));
